@@ -8,7 +8,10 @@ use super::notices::ApkPackage;
 const APK_DB: &str = "lib/apk/db/installed";
 
 /// The packages recorded in the distro tarball's apk database, sorted by name.
-pub fn packages_in_tarball(tarball: &Path) -> anyhow::Result<Vec<ApkPackage>> {
+pub fn packages_in_tarball(
+    tarball: &Path,
+    arch: crate::arch::Arch,
+) -> anyhow::Result<Vec<ApkPackage>> {
     let file = File::open(tarball).with_context(|| format!("cannot open {}", tarball.display()))?;
     let mut archive = tar::Archive::new(GzDecoder::new(file));
     let entries = archive
@@ -24,6 +27,16 @@ pub fn packages_in_tarball(tarball: &Path) -> anyhow::Result<Vec<ApkPackage>> {
         entry
             .read_to_string(&mut text)
             .with_context(|| format!("{APK_DB} in {} is not UTF-8", tarball.display()))?;
+        let machine = match arch {
+            crate::arch::Arch::X64 => "A:x86_64",
+            crate::arch::Arch::Arm64 => "A:aarch64",
+        };
+        anyhow::ensure!(
+            text.lines().any(|line| line == machine),
+            "{} does not contain Alpine packages for {}",
+            tarball.display(),
+            arch.label()
+        );
         return Ok(parse_installed(&text));
     }
     bail!("{} has no {APK_DB}", tarball.display())
@@ -97,7 +110,7 @@ mod tests {
             file,
             flate2::Compression::fast(),
         ));
-        let body = b"P:tini\nV:0.19.0-r3\nL:MIT\no:tini\n\n";
+        let body = b"P:tini\nV:0.19.0-r3\nA:aarch64\nL:MIT\no:tini\n\n";
         let mut header = tar::Header::new_gnu();
         header.set_size(body.len() as u64);
         header.set_mode(0o644);
@@ -106,7 +119,8 @@ mod tests {
             .append_data(&mut header, "./lib/apk/db/installed", &body[..])
             .unwrap();
         builder.into_inner().unwrap().finish().unwrap();
-        let packages = packages_in_tarball(&path).unwrap();
+        assert!(packages_in_tarball(&path, crate::arch::Arch::X64).is_err());
+        let packages = packages_in_tarball(&path, crate::arch::Arch::Arm64).unwrap();
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].name, "tini");
     }

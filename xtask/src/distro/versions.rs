@@ -66,6 +66,33 @@ impl Apk {
 }
 
 impl Versions {
+    pub fn for_arch(root: &Path, arch: crate::arch::Arch) -> anyhow::Result<Self> {
+        let mut versions = Self::load(&root.join("distro/versions.toml"))?;
+        if arch == crate::arch::Arch::Arm64 {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Pins {
+                minirootfs: Artifact,
+                bundle: Artifact,
+            }
+            let pins: Pins = toml::from_str(include_str!("../../../distro/arm64.toml"))?;
+            versions.alpine.minirootfs = pins.minirootfs;
+            versions.moby.bundle = pins.bundle;
+            versions.validate()?;
+            for (artifact, version) in [
+                (&versions.alpine.minirootfs, &versions.alpine.version),
+                (&versions.moby.bundle, &versions.moby.version),
+            ] {
+                ensure!(
+                    artifact.url.contains("/aarch64/") && artifact.file_name().contains(version),
+                    "{} does not match ARM64 pin {version}",
+                    artifact.url
+                );
+            }
+        }
+        Ok(versions)
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
@@ -112,6 +139,13 @@ impl Versions {
 mod tests {
     use super::*;
     use crate::util::workspace_root;
+
+    #[test]
+    fn arm64_root_and_engine_match_the_version_pins() {
+        let arm = Versions::for_arch(&workspace_root(), crate::arch::Arch::Arm64).unwrap();
+        assert!(arm.alpine.minirootfs.url.contains("/aarch64/"));
+        assert!(arm.moby.bundle.url.contains("/aarch64/"));
+    }
 
     #[test]
     fn repository_versions_file_is_valid() {

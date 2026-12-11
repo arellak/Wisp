@@ -24,7 +24,7 @@ pub struct BuildInfo {
 }
 
 /// Writes everything distro/setup.sh needs as one tar stream. The stream and setup.sh do not
-/// depend on WSL: any x86_64 Alpine root that unpacks the stream to STAGE_DIR and runs
+/// depend on WSL: any matching Alpine root that unpacks the stream to STAGE_DIR and runs
 /// `sh STAGE_DIR/setup.sh` produces the same rootfs.
 pub fn write_inputs(
     writer: impl Write,

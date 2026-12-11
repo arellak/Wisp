@@ -33,6 +33,9 @@ use wxs::{MsiVersion, UPGRADE_CODE};
 
 #[derive(clap::Args)]
 pub struct PackageArgs {
+    /// Release architecture. ARM64 outputs default to dist/arm64.
+    #[arg(long, value_enum, default_value = "x64")]
+    arch: crate::arch::Arch,
     /// Use this distro tarball [default: dist/wisp-distro-<version>.tar.gz from build-distro]
     #[arg(long, value_name = "PATH")]
     distro: Option<PathBuf>,
@@ -57,22 +60,23 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
     if !cfg!(windows) {
         bail!("the MSI is built on Windows");
     }
+    args.arch.require_native()?;
     if let Some(jobs) = args.jobs {
         set_jobs(jobs);
     }
     let root = workspace_root();
     let out_dir = match args.out {
         Some(dir) => std::path::absolute(dir)?,
-        None => root.join("dist"),
+        None => args.arch.dir(root.join("dist")),
     };
-    let cache = root.join(".cache");
+    let cache = args.arch.dir(root.join(".cache"));
     let downloads = cache.join("downloads");
     let work = cache.join("package");
     let version = env!("CARGO_PKG_VERSION");
     let msi_version = MsiVersion::from_cargo(version)?;
     let distro_tarball = match args.distro {
         Some(path) => std::path::absolute(path)?,
-        None => distro::default_tarball()?,
+        None => distro::default_tarball(args.arch)?,
     };
     if !distro_tarball.is_file() {
         bail!(
@@ -82,13 +86,20 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
     }
     fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
 
-    let release = crates::metadata(None)?.target_directory.join("release");
+    let target = crates::metadata(None)?.target_directory;
+    let release = match args.arch {
+        crate::arch::Arch::X64 => target.join("release"),
+        crate::arch::Arch::Arm64 => target.join(args.arch.windows()).join("release"),
+    };
     if args.no_build {
-        step("use the release binaries in target/release");
+        step(&format!("use release binaries in {}", release.display()));
     } else {
         step("build release binaries");
         let mut cmd = cargo();
         cmd.args(["build", "--release", "--locked"]);
+        if args.arch == crate::arch::Arch::Arm64 {
+            cmd.args(["--target", args.arch.windows()]);
+        }
         for package in PACKAGES {
             cmd.args(["-p", package]);
         }
@@ -98,11 +109,11 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
     }
 
     step("fetch the docker CLI bundle");
-    fetch_cli::run(FetchCliArgs::into_dir(out_dir.clone()))?;
+    fetch_cli::run(FetchCliArgs::into_dir(out_dir.clone(), args.arch))?;
 
     step("write THIRD_PARTY_NOTICES.md");
     let notices_path = work.join("THIRD_PARTY_NOTICES.md");
-    let notices = gather_notices(&root, &downloads, &distro_tarball, version)?;
+    let notices = gather_notices(&root, &downloads, &distro_tarball, version, args.arch)?;
     fs::write(&notices_path, notices::render(&notices))
         .with_context(|| format!("cannot write {}", notices_path.display()))?;
 
@@ -115,6 +126,11 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
         distro: distro_tarball,
         notices: notices_path,
     });
+    for entry in &entries {
+        if entry.name.ends_with(".exe") {
+            args.arch.check_exe(&entry.source)?;
+        }
+    }
     stage::stage(&entries, &stage_dir)?;
     let staged = stage::scan(&stage_dir)?;
 
@@ -135,8 +151,9 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
     let installer = InstallerVersions::load(&root.join("installer").join("versions.toml"))?;
     let toolset = WixToolset::prepare(&installer.wix, &downloads, &cache)?;
     fs::create_dir_all(&out_dir)?;
-    let msi = out_dir.join(format!("Wisp-{msi_version}-x64.msi"));
+    let msi = out_dir.join(format!("Wisp-{msi_version}-{}.msi", args.arch.label()));
     toolset.build(
+        args.arch,
         &[root.join("installer").join("wisp.wxs"), files_wxs],
         &[
             ("Version", msi_version.to_string()),
@@ -176,6 +193,7 @@ fn gather_notices(
     downloads: &Path,
     distro_tarball: &Path,
     version: &str,
+    arch: crate::arch::Arch,
 ) -> anyhow::Result<Notices> {
     let pins = Pins::load(root)?;
     let third_party = ThirdParty::load(&root.join("installer").join("third-party.toml"))?;
@@ -208,9 +226,9 @@ fn gather_notices(
         wisp_version: version.to_owned(),
         programs,
         alpine_version: distro.alpine.version,
-        apk_packages: alpine::packages_in_tarball(distro_tarball)?,
+        apk_packages: alpine::packages_in_tarball(distro_tarball, arch)?,
         licenses,
-        crates: crates::shipped_crates()?,
+        crates: crates::shipped_crates(arch)?,
     })
 }
 

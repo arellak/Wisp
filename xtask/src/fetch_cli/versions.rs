@@ -33,6 +33,27 @@ pub struct ZippedTool {
 }
 
 impl CliVersions {
+    pub fn for_arch(root: &Path, arch: crate::arch::Arch) -> anyhow::Result<Self> {
+        let mut versions = Self::load(&root.join("cli/versions.toml"))?;
+        if arch == crate::arch::Arch::Arm64 {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Pins {
+                docker: Artifact,
+                compose: Artifact,
+                buildx: Artifact,
+                wincred: Artifact,
+            }
+            let pins: Pins = toml::from_str(include_str!("../../../cli/arm64.toml"))?;
+            versions.docker.archive = pins.docker;
+            versions.compose.binary = pins.compose;
+            versions.buildx.binary = pins.buildx;
+            versions.credential_helpers.binary = pins.wincred;
+            versions.validate()?;
+        }
+        Ok(versions)
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
@@ -93,6 +114,19 @@ mod tests {
 
     fn repository_text() -> String {
         std::fs::read_to_string(workspace_root().join("cli/versions.toml")).unwrap()
+    }
+
+    #[test]
+    fn arm64_tools_match_the_shared_version_pins() {
+        let v = CliVersions::for_arch(&workspace_root(), crate::arch::Arch::Arm64).unwrap();
+        for artifact in [
+            &v.docker.archive,
+            &v.compose.binary,
+            &v.buildx.binary,
+            &v.credential_helpers.binary,
+        ] {
+            assert!(artifact.url.contains("aarch64") || artifact.url.contains("arm64"));
+        }
     }
 
     #[test]

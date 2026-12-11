@@ -40,6 +40,9 @@ const ENGINE_PROCESSES: &str =
 
 #[derive(clap::Args)]
 pub struct AgentAcceptanceArgs {
+    /// Release architecture. ARM64 outputs default to dist/arm64.
+    #[arg(long, value_enum, default_value = "x64")]
+    arch: crate::arch::Arch,
     /// Distro tarball from `cargo xtask build-distro` [default: dist/wisp-distro-<version>.tar.gz]
     #[arg(long, value_name = "PATH")]
     tarball: Option<PathBuf>,
@@ -72,7 +75,7 @@ impl Report {
 pub fn run(args: AgentAcceptanceArgs) -> anyhow::Result<()> {
     let tarball = match args.tarball {
         Some(path) => std::path::absolute(path)?,
-        None => distro::default_tarball()?,
+        None => distro::default_tarball(args.arch)?,
     };
     if !tarball.is_file() {
         bail!(
