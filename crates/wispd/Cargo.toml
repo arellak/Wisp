@@ -12,6 +12,16 @@ name = "wispd"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync"] }
+tracing.workspace = true
+wisp-core.workspace = true
+wisp-ipc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

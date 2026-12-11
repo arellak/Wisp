@@ -4,10 +4,12 @@ pub mod error;
 pub mod logging;
 pub mod paths;
 pub mod size;
+pub mod state;
 
 pub use config::Config;
 pub use error::{ErrorCode, HasErrorCode};
 pub use paths::Paths;
 pub use size::ByteSize;
+pub use state::EngineState;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

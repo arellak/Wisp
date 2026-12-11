@@ -1,0 +1,464 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode};
+
+pub type RequestId = u64;
+
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolVersion {
+    pub major: u16,
+    pub minor: u16,
+}
+
+impl ProtocolVersion {
+    pub fn is_compatible_with(self, other: Self) -> bool {
+        self.major == other.major
+    }
+}
+
+impl fmt::Display for ProtocolVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerInfo {
+    pub name: String,
+    pub version: String,
+}
+
+impl PeerInfo {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: wisp_core::VERSION.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_version: ProtocolVersion,
+    pub client: PeerInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloAck {
+    pub protocol_version: ProtocolVersion,
+    pub server: PeerInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Hello(Hello),
+    Request { id: RequestId, method: Method },
+    Subscribe { id: RequestId, topic: Topic },
+    Unsubscribe { id: RequestId, topic: Topic },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    HelloAck(HelloAck),
+    Response(Response),
+    Event(Event),
+    Error { error: ErrorPayload },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub id: RequestId,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Result(Reply),
+    Error(ErrorPayload),
+}
+
+impl From<Result<Reply, ErrorPayload>> for Outcome {
+    fn from(result: Result<Reply, ErrorPayload>) -> Self {
+        match result {
+            Ok(reply) => Self::Result(reply),
+            Err(error) => Self::Error(error),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "params", rename_all = "snake_case")]
+pub enum Method {
+    GetState,
+    StartEngine,
+    StopEngine,
+    RestartEngine,
+    GetConfig,
+    SetConfig(Box<Config>),
+    GetVersion,
+    Shutdown,
+    ShowGui,
+}
+
+impl Method {
+    pub const NAMES: &[&str] = &[
+        "get_state",
+        "start_engine",
+        "stop_engine",
+        "restart_engine",
+        "get_config",
+        "set_config",
+        "get_version",
+        "shutdown",
+        "show_gui",
+    ];
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::GetState => "get_state",
+            Self::StartEngine => "start_engine",
+            Self::StopEngine => "stop_engine",
+            Self::RestartEngine => "restart_engine",
+            Self::GetConfig => "get_config",
+            Self::SetConfig(_) => "set_config",
+            Self::GetVersion => "get_version",
+            Self::Shutdown => "shutdown",
+            Self::ShowGui => "show_gui",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Ok,
+    State(EngineState),
+    Config(Box<Config>),
+    Version(VersionInfo),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionInfo {
+    pub version: String,
+    pub protocol_version: ProtocolVersion,
+}
+
+impl VersionInfo {
+    pub fn current() -> Self {
+        Self {
+            version: wisp_core::VERSION.to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    EngineState,
+    Log,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "topic", content = "payload", rename_all = "snake_case")]
+pub enum Event {
+    EngineState(EngineState),
+    Log(LogLine),
+}
+
+impl Event {
+    pub fn topic(&self) -> Topic {
+        match self {
+            Self::EngineState(_) => Topic::EngineState,
+            Self::Log(_) => Topic::Log,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub level: LogLevel,
+    pub target: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{message} ({code})")]
+pub struct ErrorPayload {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl ErrorPayload {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn from_error<E: HasErrorCode + fmt::Display>(error: &E) -> Self {
+        Self::new(error.code(), error.to_string())
+    }
+}
+
+impl HasErrorCode for ErrorPayload {
+    fn code(&self) -> ErrorCode {
+        self.code
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rejection {
+    pub id: Option<RequestId>,
+    pub error: ErrorPayload,
+}
+
+pub fn decode_client_message(frame: &[u8]) -> Result<ClientMessage, Rejection> {
+    let value: Value = serde_json::from_slice(frame).map_err(|e| Rejection {
+        id: None,
+        error: ErrorPayload::new(
+            ErrorCode::IpcProtocol,
+            format!("frame is not valid JSON: {e}"),
+        ),
+    })?;
+    ClientMessage::deserialize(&value).map_err(|e| classify_rejection(&value, &e))
+}
+
+fn classify_rejection(value: &Value, error: &serde_json::Error) -> Rejection {
+    let id = value.get("id").and_then(Value::as_u64);
+    let error = match value.get("type").and_then(Value::as_str) {
+        Some("request") => {
+            let name = value
+                .get("method")
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str);
+            match name {
+                Some(name) if Method::NAMES.contains(&name) => ErrorPayload::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid parameters for method `{name}`: {error}"),
+                ),
+                Some(name) => {
+                    ErrorPayload::new(ErrorCode::UnknownMethod, format!("unknown method `{name}`"))
+                }
+                None => ErrorPayload::new(
+                    ErrorCode::IpcProtocol,
+                    format!("request without a method name: {error}"),
+                ),
+            }
+        }
+        Some("subscribe" | "unsubscribe") => ErrorPayload::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid topic: {error}"),
+        ),
+        _ => ErrorPayload::new(ErrorCode::IpcProtocol, format!("invalid message: {error}")),
+    };
+    Rejection { id, error }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn all_methods() -> Vec<Method> {
+        vec![
+            Method::GetState,
+            Method::StartEngine,
+            Method::StopEngine,
+            Method::RestartEngine,
+            Method::GetConfig,
+            Method::SetConfig(Box::default()),
+            Method::GetVersion,
+            Method::Shutdown,
+            Method::ShowGui,
+        ]
+    }
+
+    #[test]
+    fn method_names_match_wire_names() {
+        let methods = all_methods();
+        assert_eq!(methods.len(), Method::NAMES.len());
+        for method in methods {
+            let json = serde_json::to_value(&method).unwrap();
+            assert_eq!(json["name"], method.name());
+            assert!(Method::NAMES.contains(&method.name()));
+        }
+    }
+
+    #[test]
+    fn request_wire_format() {
+        let message = ClientMessage::Request {
+            id: 3,
+            method: Method::GetState,
+        };
+        assert_eq!(
+            serde_json::to_value(&message).unwrap(),
+            json!({ "type": "request", "id": 3, "method": { "name": "get_state" } }),
+        );
+    }
+
+    #[test]
+    fn response_wire_format() {
+        let ok = ServerMessage::Response(Response {
+            id: 4,
+            outcome: Outcome::Result(Reply::State(EngineState::Stopped)),
+        });
+        let json = serde_json::to_value(&ok).unwrap();
+        assert_eq!(
+            json,
+            json!({ "type": "response", "id": 4, "result": { "state": { "status": "stopped" } } }),
+        );
+        assert_eq!(serde_json::from_value::<ServerMessage>(json).unwrap(), ok);
+
+        let err = ServerMessage::Response(Response {
+            id: 5,
+            outcome: Outcome::Error(ErrorPayload::new(ErrorCode::EngineBusy, "busy")),
+        });
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "type": "response",
+                "id": 5,
+                "error": { "code": "engine_busy", "message": "busy" },
+            }),
+        );
+        assert_eq!(serde_json::from_value::<ServerMessage>(json).unwrap(), err);
+    }
+
+    #[test]
+    fn event_wire_format() {
+        let event = ServerMessage::Event(Event::EngineState(EngineState::Running));
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            json!({ "type": "event", "topic": "engine_state", "payload": { "status": "running" } }),
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(json).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        let config = Box::new(Config::default());
+        let client = [
+            ClientMessage::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client: PeerInfo::new("test"),
+            }),
+            ClientMessage::Request {
+                id: 1,
+                method: Method::SetConfig(config.clone()),
+            },
+            ClientMessage::Subscribe {
+                id: 2,
+                topic: Topic::Log,
+            },
+            ClientMessage::Unsubscribe {
+                id: 3,
+                topic: Topic::EngineState,
+            },
+        ];
+        for message in client {
+            let bytes = serde_json::to_vec(&message).unwrap();
+            assert_eq!(decode_client_message(&bytes).unwrap(), message);
+        }
+        let server = [
+            ServerMessage::HelloAck(HelloAck {
+                protocol_version: PROTOCOL_VERSION,
+                server: PeerInfo::new("wispd"),
+            }),
+            ServerMessage::Response(Response {
+                id: 1,
+                outcome: Outcome::Result(Reply::Config(config)),
+            }),
+            ServerMessage::Response(Response {
+                id: 2,
+                outcome: Outcome::Result(Reply::Version(VersionInfo::current())),
+            }),
+            ServerMessage::Event(Event::Log(LogLine {
+                level: LogLevel::Warn,
+                target: "wispd".to_owned(),
+                message: "hello".to_owned(),
+            })),
+            ServerMessage::Error {
+                error: ErrorPayload::new(ErrorCode::IpcProtocol, "bad"),
+            },
+        ];
+        for message in server {
+            let json = serde_json::to_string(&message).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ServerMessage>(&json).unwrap(),
+                message,
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_method_is_rejected_with_its_id() {
+        let frame = br#"{"type":"request","id":7,"method":{"name":"frobnicate"}}"#;
+        let rejection = decode_client_message(frame).unwrap_err();
+        assert_eq!(rejection.id, Some(7));
+        assert_eq!(rejection.error.code, ErrorCode::UnknownMethod);
+        assert!(rejection.error.message.contains("frobnicate"));
+    }
+
+    #[test]
+    fn bad_params_are_invalid_argument() {
+        let frame =
+            br#"{"type":"request","id":8,"method":{"name":"set_config","params":{"bogus":1}}}"#;
+        let rejection = decode_client_message(frame).unwrap_err();
+        assert_eq!(rejection.id, Some(8));
+        assert_eq!(rejection.error.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn unknown_topic_is_invalid_argument() {
+        let frame = br#"{"type":"subscribe","id":9,"topic":"weather"}"#;
+        let rejection = decode_client_message(frame).unwrap_err();
+        assert_eq!(rejection.id, Some(9));
+        assert_eq!(rejection.error.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn garbage_is_a_protocol_error() {
+        let rejection = decode_client_message(b"not json").unwrap_err();
+        assert_eq!(rejection.id, None);
+        assert_eq!(rejection.error.code, ErrorCode::IpcProtocol);
+
+        let rejection = decode_client_message(br#"{"type":"dance"}"#).unwrap_err();
+        assert_eq!(rejection.error.code, ErrorCode::IpcProtocol);
+    }
+
+    #[test]
+    fn major_version_decides_compatibility() {
+        let v1_0 = ProtocolVersion { major: 1, minor: 0 };
+        let v1_4 = ProtocolVersion { major: 1, minor: 4 };
+        let v2_0 = ProtocolVersion { major: 2, minor: 0 };
+        assert!(v1_0.is_compatible_with(v1_4));
+        assert!(!v1_4.is_compatible_with(v2_0));
+        assert_eq!(v1_4.to_string(), "1.4");
+    }
+}

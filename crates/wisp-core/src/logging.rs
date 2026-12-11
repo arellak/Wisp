@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 
 use tracing_appender::{non_blocking::WorkerGuard, rolling};
-use tracing_subscriber::{
-    EnvFilter, Layer, filter::LevelFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt,
-};
+pub use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::{EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 pub const LOG_ENV: &str = "WISP_LOG";
 const KEEP_FILES: usize = 7;
