@@ -1,10 +1,12 @@
 //! Starting wispd on demand from the GUI and the CLI (ADR-003): a hidden, detached process,
 //! then polling the control endpoint until it answers.
 
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
 use std::{
+    ffi::OsStr,
     io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -49,16 +51,11 @@ impl DaemonLauncher {
     }
 
     pub fn launch(&self) -> io::Result<()> {
-        let mut command = Command::new(&self.program);
+        let mut args = Vec::new();
         if let Some(endpoint) = &self.endpoint {
-            command.args(["--endpoint", endpoint]);
+            args.extend([OsStr::new("--endpoint"), OsStr::new(endpoint)]);
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        detach(&mut command);
-        command.spawn().map(drop)
+        spawn_detached(&self.program, &args).map(drop)
     }
 }
 
@@ -122,16 +119,62 @@ pub async fn connect_or_launch(
     }
 }
 
+/// Starts a hidden process that outlives the caller and inherits none of its handles (GH-82).
 #[cfg(windows)]
-fn detach(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
+    crate::win32::spawn_detached(program, &command_line(program, args))
 }
 
 #[cfg(not(windows))]
-fn detach(_command: &mut Command) {}
+fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|child| child.id())
+}
+
+/// Quotes the arguments the way `CommandLineToArgvW` and the C runtime split them again.
+#[cfg(windows)]
+fn command_line(program: &Path, args: &[&OsStr]) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let mut line = vec![QUOTE];
+    line.extend(program.as_os_str().encode_wide());
+    line.push(QUOTE);
+    for arg in args {
+        line.push(u16::from(b' '));
+        let wide: Vec<u16> = arg.encode_wide().collect();
+        let plain = !wide.is_empty()
+            && !wide
+                .iter()
+                .any(|&c| c == QUOTE || c == u16::from(b' ') || c == u16::from(b'\t'));
+        if plain {
+            line.extend(wide);
+            continue;
+        }
+        line.push(QUOTE);
+        let mut backslashes = 0;
+        for c in wide {
+            if c == BACKSLASH {
+                backslashes += 1;
+            } else {
+                if c == QUOTE {
+                    line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+                }
+                backslashes = 0;
+            }
+            line.push(c);
+        }
+        line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+        line.push(QUOTE);
+    }
+    line
+}
 
 #[cfg(test)]
 mod tests {
@@ -157,6 +200,67 @@ mod tests {
             .unwrap();
         assert!(matches!(err, LaunchError::NoDaemon), "{err}");
         assert_eq!(err.code(), ErrorCode::IpcUnavailable);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn arguments_are_quoted_for_the_c_runtime() {
+        let line = command_line(
+            Path::new(r"C:\Program Files\Wisp\wispd.exe"),
+            &[
+                "--endpoint",
+                "a b",
+                r#"say "hi""#,
+                r"C:\dir with space\",
+                r"back\slash",
+                "",
+            ]
+            .map(OsStr::new),
+        );
+        assert_eq!(
+            String::from_utf16(&line).unwrap(),
+            r#""C:\Program Files\Wisp\wispd.exe" --endpoint "a b" "say \"hi\"" "C:\dir with space\\" back\slash """#,
+        );
+    }
+
+    /// GH-82: run as `out=$(wisp start)`, the caller must return while the launched process
+    /// keeps running. This test runs itself again as that caller, with its output captured.
+    #[cfg(windows)]
+    #[test]
+    fn a_launched_process_does_not_keep_the_callers_output_open() {
+        const CALLER: &str = "WISP_TEST_LAUNCH_CALLER";
+        const NAME: &str =
+            "launcher::tests::a_launched_process_does_not_keep_the_callers_output_open";
+        if std::env::var_os(CALLER).is_some() {
+            let ping =
+                PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+            let pid = spawn_detached(&ping, &["-n", "10", "127.0.0.1"].map(OsStr::new)).unwrap();
+            println!("launched {pid}");
+            return;
+        }
+        let started = std::time::Instant::now();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env(CALLER, "1")
+            .output()
+            .unwrap();
+        let elapsed = started.elapsed();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let pid = stdout
+            .lines()
+            .find_map(|line| line.split_once("launched "))
+            .map(|(_, pid)| pid.trim().to_owned());
+        if let Some(pid) = &pid {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", pid, "/F"])
+                .output();
+        }
+        assert!(output.status.success(), "{output:?}");
+        assert!(pid.is_some(), "{stdout}");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the caller's captured output stayed open for {elapsed:?}, until the child ended",
+        );
     }
 
     #[tokio::test]

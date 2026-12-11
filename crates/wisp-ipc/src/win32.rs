@@ -1,11 +1,11 @@
 #![allow(unsafe_code)]
 
-use std::{ffi::OsStr, io, os::windows::io::AsRawHandle};
+use std::{ffi::OsStr, io, os::windows::io::AsRawHandle, path::Path};
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HLOCAL, LocalFree},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -14,10 +14,16 @@ use windows::{
             GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
             SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        System::Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW,
+            GetCurrentProcess, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+            STARTF_USESHOWWINDOW, STARTUPINFOW,
+        },
     },
-    core::{HSTRING, PWSTR},
+    core::{HSTRING, PCWSTR, PWSTR},
 };
+
+const SW_HIDE: u16 = 0;
 
 pub(crate) fn current_user_sid() -> io::Result<String> {
     let mut token = HANDLE::default();
@@ -129,4 +135,55 @@ pub(crate) fn owned_by_current_user(handle: &impl AsRawHandle) -> io::Result<boo
     let owner = sid_to_string(owner);
     unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
     Ok(owner? == current_user_sid()?)
+}
+
+/// Starts `program` hidden, in its own process group and without inheriting any handle, so a
+/// caller that captures our output does not wait for the child (GH-82). Where the job we run in
+/// allows it, the child also leaves the job, so closing the caller's terminal does not end it.
+pub(crate) fn spawn_detached(program: &Path, command_line: &[u16]) -> io::Result<u32> {
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    match create_process(program, command_line, flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            create_process(program, command_line, flags)
+        }
+        result => result,
+    }
+    .map_err(io::Error::from)
+}
+
+fn create_process(
+    program: &Path,
+    command_line: &[u16],
+    flags: PROCESS_CREATION_FLAGS,
+) -> windows::core::Result<u32> {
+    let application = HSTRING::from(program.as_os_str());
+    let mut command_line: Vec<u16> = command_line.iter().copied().chain([0]).collect();
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESHOWWINDOW,
+        wShowWindow: SW_HIDE,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+    // SAFETY: the strings are NUL-terminated and outlive the call, and the command line buffer is
+    // writable, as CreateProcessW requires.
+    unsafe {
+        CreateProcessW(
+            &application,
+            Some(PWSTR(command_line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            flags,
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut process,
+        )
+    }?;
+    unsafe {
+        let _ = CloseHandle(process.hThread);
+        let _ = CloseHandle(process.hProcess);
+    }
+    Ok(process.dwProcessId)
 }
