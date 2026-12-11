@@ -138,6 +138,7 @@ pub struct BindMounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub wsl: Result<WslInfo, Problem>,
+    pub wsl_settings: Result<String, String>,
     pub default_distro: Result<Option<String>, String>,
     pub distro: DistroFacts,
     pub config: Result<Vec<String>, Problem>,

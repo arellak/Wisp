@@ -33,6 +33,7 @@ pub fn healthy() -> Facts {
             default_version: Some(2),
             virtualization: Some(true),
         }),
+        wsl_settings: Ok("memory=8GB".to_owned()),
         default_distro: Ok(Some("Ubuntu".to_owned())),
         distro: DistroFacts {
             name: "wisp".to_owned(),

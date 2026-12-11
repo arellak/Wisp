@@ -10,6 +10,7 @@ mod host_paths;
 mod lxss;
 pub mod network;
 mod output;
+pub mod settings;
 #[cfg(windows)]
 mod win32;
 #[cfg(not(windows))]

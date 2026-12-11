@@ -177,6 +177,13 @@ pub enum ConfigCommand {
     },
     /// Change a setting, e.g. `wisp config set resources.memory_max 4GiB`
     Set { key: String, value: String },
+    /// Preview a shared WSL setting. Use --apply to request interactive confirmation
+    Wsl {
+        key: String,
+        value: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Print the path of config.toml
     Path,
 }
