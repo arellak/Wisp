@@ -28,7 +28,8 @@ Repository: https://github.com/arellak/Wisp
 
 The owner's machine is the dev machine. Keep it usable.
 
-- Never run `wsl --shutdown`. It kills every distro the owner runs.
+- Never run `wsl --shutdown`. It kills every distro the owner runs. (The owner may approve it to recover a broken WSL; ask first.)
+- Never touch the shared WSL utility VM's global state during development: no `nsenter -t 1`, no writes to the root cgroup or to global sysctls outside a Wisp-owned cgroup subtree. Only one agent at a time runs WSL experiments that change VM-global state (#78).
 - Never touch WSL distros other than `wisp` and `wisp-test-*`. Never start, stop or modify Docker Desktop or its distros (`docker-desktop`, `docker-desktop-data`); migration code reads its data only through documented, read-only paths.
 - Migration (#57) is tested against a second `wisp-test-*` engine standing in for Docker Desktop's engine (both speak the same Docker API). Running the real Docker Desktop scenarios from `docs/research/docker-desktop-layout.md` needs the owner's explicit go-ahead each time.
 - Never create or edit `%USERPROFILE%\.wslconfig` without the owner's explicit confirmation (#34).
