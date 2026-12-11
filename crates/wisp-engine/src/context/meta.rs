@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     ContextError, DEFAULT_CONTEXT,
-    fs_util::{read_optional, write_atomic},
+    fs_util::{Expected, read_optional, write_atomic_checked},
     validate_name,
 };
 
@@ -36,8 +36,15 @@ pub struct ContextMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub description: Option<String>,
+    /// Set on contexts that Wisp created or adopted. The docker CLI keeps unknown metadata.
+    #[serde(rename = "WispManaged", default, skip_serializing_if = "is_false")]
+    pub wisp_managed: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -87,6 +94,12 @@ pub fn read_context(config_dir: &Path, name: &str) -> Result<Option<ContextMeta>
         .transpose()
 }
 
+fn read_context_bytes(path: &Path) -> Result<Option<(Vec<u8>, ContextMeta)>, ContextError> {
+    read_optional(path)?
+        .map(|bytes| parse_meta(path, &bytes).map(|meta| (bytes, meta)))
+        .transpose()
+}
+
 fn parse_meta(path: &Path, bytes: &[u8]) -> Result<ContextMeta, ContextError> {
     serde_json::from_slice(bytes).map_err(|source| ContextError::Parse {
         path: path.to_path_buf(),
@@ -97,12 +110,18 @@ fn parse_meta(path: &Path, bytes: &[u8]) -> Result<ContextMeta, ContextError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnsureOutcome {
     Created,
-    Updated { previous_host: Option<String> },
+    Updated {
+        previous_host: Option<String>,
+    },
+    /// The context already pointed at `host` without Wisp's marker; the marker was added.
+    Adopted,
     Unchanged,
 }
 
 /// Creates the context or points its docker endpoint at `host`. Other endpoints, metadata
-/// and unknown keys are kept.
+/// and unknown keys are kept. A context of that name that Wisp did not create and that points
+/// elsewhere belongs to the user: it is never changed, and
+/// [`ContextError::ForeignContext`] is returned.
 pub fn ensure_context(
     config_dir: &Path,
     name: &str,
@@ -114,12 +133,14 @@ pub fn ensure_context(
         return Err(ContextError::ReservedName(name.to_owned()));
     }
     let path = meta_path(config_dir, name);
-    let (meta, outcome) = match read_context(config_dir, name)? {
+    let existing = read_context_bytes(&path)?;
+    let (meta, outcome) = match &existing {
         None => (
             ContextMeta {
                 name: name.to_owned(),
                 metadata: ContextMetadata {
                     description: Some(description.to_owned()),
+                    wisp_managed: true,
                     other: Map::new(),
                 },
                 endpoints: Endpoints {
@@ -134,9 +155,19 @@ pub fn ensure_context(
             },
             EnsureOutcome::Created,
         ),
-        Some(mut meta) => {
+        Some((_, meta)) if !meta.metadata.wisp_managed && meta.docker_host() != Some(host) => {
+            return Err(ContextError::ForeignContext {
+                name: name.to_owned(),
+                host: meta.docker_host().map(str::to_owned),
+            });
+        }
+        Some((_, meta)) => {
+            let mut meta = meta.clone();
+            let adopted = !meta.metadata.wisp_managed;
+            meta.metadata.wisp_managed = true;
             let endpoint = meta.endpoints.docker.get_or_insert_with(Default::default);
-            if meta.name == name
+            if !adopted
+                && meta.name == name
                 && endpoint.host.as_deref() == Some(host)
                 && !endpoint.skip_tls_verify
             {
@@ -145,14 +176,23 @@ pub fn ensure_context(
             let previous_host = endpoint.host.replace(host.to_owned());
             endpoint.skip_tls_verify = false;
             meta.name = name.to_owned();
-            (meta, EnsureOutcome::Updated { previous_host })
+            let outcome = if adopted {
+                EnsureOutcome::Adopted
+            } else {
+                EnsureOutcome::Updated { previous_host }
+            };
+            (meta, outcome)
         }
     };
     let bytes = serde_json::to_vec(&meta).map_err(|source| ContextError::Encode {
         path: path.clone(),
         source,
     })?;
-    write_atomic(&path, &bytes)?;
+    let expected = match &existing {
+        Some((bytes, _)) => Expected::Bytes(bytes),
+        None => Expected::Absent,
+    };
+    write_atomic_checked(&path, &bytes, expected, || Ok(()))?;
     Ok(outcome)
 }
 
@@ -207,6 +247,8 @@ fn collect(dir: &Path, found: &mut StoredContexts) -> Result<(), ContextError> {
 
 #[cfg(test)]
 mod tests {
+    use wisp_core::HasErrorCode;
+
     use super::*;
 
     const DESKTOP_LINUX_META: &str = r#"{"Name":"desktop-linux","Metadata":{"Description":"Docker Desktop"},"Endpoints":{"docker":{"Host":"npipe:////./pipe/dockerDesktopLinuxEngine","SkipTLSVerify":false}}}"#;
@@ -251,34 +293,86 @@ mod tests {
         .unwrap();
         assert_eq!(
             written,
-            r#"{"Name":"wisp","Metadata":{"Description":"Wisp"},"Endpoints":{"docker":{"Host":"npipe:////./pipe/wisp_engine","SkipTLSVerify":false}}}"#,
+            r#"{"Name":"wisp","Metadata":{"Description":"Wisp","WispManaged":true},"Endpoints":{"docker":{"Host":"npipe:////./pipe/wisp_engine","SkipTLSVerify":false}}}"#,
         );
         let again =
             ensure_context(dir.path(), "wisp", "npipe:////./pipe/wisp_engine", "Wisp").unwrap();
         assert_eq!(again, EnsureOutcome::Unchanged);
     }
 
-    #[test]
-    fn updates_only_the_docker_host() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = meta_path(dir.path(), "wisp");
+    fn write_meta(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = meta_path(dir, name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            r#"{"Name":"wisp","Metadata":{"Description":"mine"},"Endpoints":{"docker":{"Host":"tcp://old:2375","SkipTLSVerify":true}},"Keep":1}"#,
-        )
-        .unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn updates_only_the_docker_host_of_its_own_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_meta(
+            dir.path(),
+            "wisp",
+            r#"{"Name":"wisp","Metadata":{"Description":"mine","WispManaged":true},"Endpoints":{"docker":{"Host":"npipe:////./pipe/old","SkipTLSVerify":true}},"Keep":1}"#,
+        );
         let outcome =
             ensure_context(dir.path(), "wisp", "npipe:////./pipe/wisp_engine", "Wisp").unwrap();
         assert_eq!(
             outcome,
             EnsureOutcome::Updated {
-                previous_host: Some("tcp://old:2375".to_owned()),
+                previous_host: Some("npipe:////./pipe/old".to_owned()),
             },
         );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            r#"{"Name":"wisp","Metadata":{"Description":"mine"},"Endpoints":{"docker":{"Host":"npipe:////./pipe/wisp_engine","SkipTLSVerify":false}},"Keep":1}"#,
+            r#"{"Name":"wisp","Metadata":{"Description":"mine","WispManaged":true},"Endpoints":{"docker":{"Host":"npipe:////./pipe/wisp_engine","SkipTLSVerify":false}},"Keep":1}"#,
+        );
+    }
+
+    #[test]
+    fn never_takes_over_a_users_own_wisp_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = r#"{"Name":"wisp","Metadata":{"Description":"my remote box"},"Endpoints":{"docker":{"Host":"tcp://10.0.0.5:2376","SkipTLSVerify":false}},"Storage":{"TLSPath":"tls"}}"#;
+        let path = write_meta(dir.path(), "wisp", original);
+        let err =
+            ensure_context(dir.path(), "wisp", "npipe:////./pipe/wisp_engine", "Wisp").unwrap_err();
+        assert!(matches!(
+            &err,
+            ContextError::ForeignContext { name, host: Some(host) }
+                if name == "wisp" && host == "tcp://10.0.0.5:2376",
+        ));
+        assert_eq!(err.code(), wisp_core::ErrorCode::Conflict);
+        assert!(err.to_string().contains("tcp://10.0.0.5:2376"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        let without_endpoint = r#"{"Name":"wisp","Metadata":{},"Endpoints":{}}"#;
+        fs::write(&path, without_endpoint).unwrap();
+        assert!(matches!(
+            ensure_context(dir.path(), "wisp", "npipe:////./pipe/wisp_engine", "Wisp"),
+            Err(ContextError::ForeignContext { host: None, .. }),
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), without_endpoint);
+    }
+
+    #[test]
+    fn adopts_an_unmarked_context_that_already_points_at_wisp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_meta(
+            dir.path(),
+            "wisp",
+            r#"{"Name":"wisp","Metadata":{"Description":"Wisp"},"Endpoints":{"docker":{"Host":"npipe:////./pipe/wisp_engine","SkipTLSVerify":false}}}"#,
+        );
+        assert_eq!(
+            ensure_context(dir.path(), "wisp", "npipe:////./pipe/wisp_engine", "Wisp").unwrap(),
+            EnsureOutcome::Adopted,
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"Name":"wisp","Metadata":{"Description":"Wisp","WispManaged":true},"Endpoints":{"docker":{"Host":"npipe:////./pipe/wisp_engine","SkipTLSVerify":false}}}"#,
+        );
+        assert_eq!(
+            ensure_context(dir.path(), "wisp", "npipe:////./pipe/wisp_engine", "Wisp").unwrap(),
+            EnsureOutcome::Unchanged,
         );
     }
 

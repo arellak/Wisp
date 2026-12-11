@@ -5,10 +5,12 @@ use serde_json::{Map, Value};
 
 use super::{
     ContextError,
-    fs_util::{read_optional, write_atomic, write_backup},
+    fs_util::{Expected, read_optional, write_atomic_checked, write_backup},
 };
 
 pub const CONFIG_FILE: &str = "config.json";
+/// How often [`ConfigFile::update`] reloads after another writer won the race.
+pub const UPDATE_ATTEMPTS: u32 = 3;
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -61,6 +63,7 @@ struct Format {
     layout: Layout,
     indent: Vec<u8>,
     bom: bool,
+    crlf: bool,
     trailing_newline: bool,
 }
 
@@ -71,6 +74,7 @@ impl Default for Format {
             layout: Layout::Indented,
             indent: b"\t".to_vec(),
             bom: false,
+            crlf: false,
             trailing_newline: false,
         }
     }
@@ -82,11 +86,13 @@ impl Format {
         let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
         let trimmed = body.trim_ascii_end();
         let trailing_newline = trimmed.len() < body.len() && body.ends_with(b"\n");
+        let crlf = body.windows(2).any(|pair| pair == b"\r\n");
         if !trimmed.contains(&b'\n') {
             return Self {
                 layout: Layout::Compact,
                 indent: Vec::new(),
                 bom,
+                crlf,
                 trailing_newline,
             };
         }
@@ -108,25 +114,33 @@ impl Format {
             layout: Layout::Indented,
             indent,
             bom,
+            crlf,
             trailing_newline,
         }
     }
 
     fn render(&self, document: &Map<String, Value>) -> Result<Vec<u8>, serde_json::Error> {
-        let mut out = Vec::new();
-        if self.bom {
-            out.extend_from_slice(UTF8_BOM);
-        }
+        let mut json = Vec::new();
         match self.layout {
-            Layout::Compact => serde_json::to_writer(&mut out, document)?,
+            Layout::Compact => serde_json::to_writer(&mut json, document)?,
             Layout::Indented => {
                 let formatter = serde_json::ser::PrettyFormatter::with_indent(&self.indent);
-                let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
+                let mut serializer = serde_json::Serializer::with_formatter(&mut json, formatter);
                 document.serialize(&mut serializer)?;
             }
         }
         if self.trailing_newline {
-            out.push(b'\n');
+            json.push(b'\n');
+        }
+        let mut out = Vec::with_capacity(json.len() + UTF8_BOM.len());
+        if self.bom {
+            out.extend_from_slice(UTF8_BOM);
+        }
+        for &byte in &json {
+            if byte == b'\n' && self.crlf {
+                out.push(b'\r');
+            }
+            out.push(byte);
         }
         Ok(out)
     }
@@ -138,8 +152,14 @@ pub enum SaveOutcome {
     Written { backup: Option<PathBuf> },
 }
 
-/// A loaded `config.json`. Saving keeps the original key order and formatting, writes
-/// nothing when no value changed, and backs the old file up first.
+/// A loaded `config.json`. Saving writes nothing when no value changed and backs the old file
+/// up first. It keeps the key order, indentation, BOM, line endings and trailing newline.
+/// Values are re-serialized, though: inline objects such as `{"a": 1}` are expanded to the
+/// file's indentation, and escapes such as `\u0026` become the plain character. Both read
+/// the same for the docker CLI.
+///
+/// Saving refuses to replace a file that changed since it was loaded (`docker login` running
+/// at the same time); [`ConfigFile::update`] reloads and reapplies the change instead.
 #[derive(Debug, Clone)]
 pub struct ConfigFile {
     path: PathBuf,
@@ -205,6 +225,25 @@ impl ConfigFile {
         self.original.is_some()
     }
 
+    /// Loads, applies `change` and saves. When another writer changed the file in between,
+    /// it reloads and applies `change` again, up to [`UPDATE_ATTEMPTS`] times.
+    pub fn update<T>(
+        config_dir: &Path,
+        mut change: impl FnMut(&mut DockerConfig) -> Result<T, ContextError>,
+    ) -> Result<(T, SaveOutcome), ContextError> {
+        let mut attempt = 1;
+        loop {
+            let mut file = Self::load(config_dir)?;
+            let value = change(&mut file.config)?;
+            match file.save() {
+                Err(ContextError::ConcurrentModification { .. }) if attempt < UPDATE_ATTEMPTS => {
+                    attempt += 1;
+                }
+                saved => return saved.map(|saved| (value, saved)),
+            }
+        }
+    }
+
     pub fn save(&mut self) -> Result<SaveOutcome, ContextError> {
         let updated = match serde_json::to_value(&self.config) {
             Ok(Value::Object(map)) => map,
@@ -237,11 +276,17 @@ impl ConfigFile {
                 path: self.path.clone(),
                 source,
             })?;
-        let backup = match &self.original {
-            Some(original) => Some(write_backup(&self.path, &original.bytes)?),
-            None => None,
+        let mut backup = None;
+        let expected = match &self.original {
+            Some(original) => Expected::Bytes(&original.bytes),
+            None => Expected::Absent,
         };
-        write_atomic(&self.path, &bytes)?;
+        write_atomic_checked(&self.path, &bytes, expected, || {
+            if let Some(original) = &self.original {
+                backup = Some(write_backup(&self.path, &original.bytes)?);
+            }
+            Ok(())
+        })?;
         self.original = Some(Original {
             bytes,
             document,
@@ -331,7 +376,7 @@ mod tests {
             fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
             DESKTOP_FIXTURE.replace(
                 "\"currentContext\": \"default\"",
-                "\"currentContext\": \"wisp\""
+                "\"currentContext\": \"wisp\"",
             ),
         );
     }
@@ -370,7 +415,7 @@ mod tests {
         let mut file = ConfigFile::load(dir.path()).unwrap();
         assert!(!file.exists());
         file.config.current_context = Some("wisp".to_owned());
-        assert_eq!(file.save().unwrap(), SaveOutcome::Written { backup: None },);
+        assert_eq!(file.save().unwrap(), SaveOutcome::Written { backup: None });
         assert_eq!(
             fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
             "{\n\t\"currentContext\": \"wisp\"\n}",
@@ -398,5 +443,98 @@ mod tests {
         write_config(dir.path(), "");
         let file = ConfigFile::load(dir.path()).unwrap();
         assert_eq!(file.config, DockerConfig::default());
+    }
+
+    #[test]
+    fn keeps_crlf_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "{\r\n\t\"auths\": {\r\n\t\t\"r.example\": {}\r\n\t},\r\n\t\"credsStore\": \"desktop\"\r\n}\r\n";
+        write_config(dir.path(), text);
+        let mut file = ConfigFile::load(dir.path()).unwrap();
+        file.config.current_context = Some("wisp".to_owned());
+        file.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
+            "{\r\n\t\"auths\": {\r\n\t\t\"r.example\": {}\r\n\t},\r\n\t\"credsStore\": \"desktop\",\r\n\t\"currentContext\": \"wisp\"\r\n}\r\n",
+        );
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_a_concurrent_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), DESKTOP_FIXTURE);
+        let mut file = ConfigFile::load(dir.path()).unwrap();
+        let edited = DESKTOP_FIXTURE.replace("\"auths\": {", "\"auths\": {\"new.example\": {},");
+        write_config(dir.path(), &edited);
+        file.config.current_context = Some("wisp".to_owned());
+        assert!(matches!(
+            file.save(),
+            Err(ContextError::ConcurrentModification { .. }),
+        ));
+        assert_eq!(
+            fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
+            edited,
+        );
+        assert!(backups(dir.path()).is_empty());
+
+        let mut file = ConfigFile::load(dir.path()).unwrap();
+        write_config(dir.path(), "{}");
+        file.config.current_context = Some("wisp".to_owned());
+        assert!(file.save().is_err());
+
+        fs::remove_file(dir.path().join(CONFIG_FILE)).unwrap();
+        let mut file = ConfigFile::load(dir.path()).unwrap();
+        write_config(dir.path(), "{}");
+        file.config.current_context = Some("wisp".to_owned());
+        assert!(matches!(
+            file.save(),
+            Err(ContextError::ConcurrentModification { .. }),
+        ));
+    }
+
+    #[test]
+    fn update_reapplies_the_change_after_a_concurrent_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), DESKTOP_FIXTURE);
+        let mut calls = 0;
+        let ((), saved) = ConfigFile::update(dir.path(), |config| {
+            calls += 1;
+            if calls == 1 {
+                write_config(
+                    dir.path(),
+                    &DESKTOP_FIXTURE.replace("\"auths\": {", "\"auths\": {\"new.example\": {},"),
+                );
+            }
+            config.current_context = Some("wisp".to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert!(matches!(saved, SaveOutcome::Written { backup: Some(_) }));
+        let file = ConfigFile::load(dir.path()).unwrap();
+        assert_eq!(file.config.current_context(), Some("wisp"));
+        assert!(file.config.other["auths"].get("new.example").is_some());
+    }
+
+    #[test]
+    fn update_gives_up_when_the_file_keeps_changing() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "{}");
+        let mut calls = 0;
+        let result = ConfigFile::update(dir.path(), |config| {
+            calls += 1;
+            write_config(dir.path(), &format!("{{\"n\": {calls}}}"));
+            config.current_context = Some("wisp".to_owned());
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(ContextError::ConcurrentModification { .. }),
+        ));
+        assert_eq!(calls, UPDATE_ATTEMPTS);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
+            format!("{{\"n\": {UPDATE_ATTEMPTS}}}"),
+        );
     }
 }

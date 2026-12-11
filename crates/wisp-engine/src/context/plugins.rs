@@ -1,15 +1,20 @@
 use std::{
     cmp::Ordering,
     fmt, fs,
+    io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
 
 use super::{
-    ContextError,
+    CONFIG_FILE, ContextError,
     config_file::{ConfigFile, SaveOutcome},
+    fs_util::new_temp_sibling,
 };
 
 /// A plugin version as reported by `docker-cli-plugin-metadata`, e.g. `v2.23.3-desktop.2`.
@@ -17,7 +22,23 @@ use super::{
 pub struct PluginVersion {
     raw: String,
     numbers: Vec<u64>,
-    pre_release: Option<String>,
+    pre_release: Option<Vec<PreRelease>>,
+}
+
+/// A semver pre-release identifier. Numeric ones sort numerically and before alphanumeric ones.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PreRelease {
+    Numeric(u64),
+    Alphanumeric(String),
+}
+
+impl PreRelease {
+    fn parse(identifier: &str) -> Self {
+        match identifier.parse() {
+            Ok(number) if identifier.bytes().all(|b| b.is_ascii_digit()) => Self::Numeric(number),
+            _ => Self::Alphanumeric(identifier.to_owned()),
+        }
+    }
 }
 
 impl PluginVersion {
@@ -26,7 +47,7 @@ impl PluginVersion {
         let bare = trimmed.strip_prefix('v').unwrap_or(trimmed);
         let without_build = bare.split('+').next().unwrap_or(bare);
         let (core, pre_release) = match without_build.split_once('-') {
-            Some((core, pre)) => (core, Some(pre.to_owned())),
+            Some((core, pre)) => (core, Some(pre.split('.').map(PreRelease::parse).collect())),
             None => (without_build, None),
         };
         let numbers = core
@@ -148,9 +169,24 @@ pub trait PluginProbe {
     fn version(&self, path: &Path) -> Option<PluginVersion>;
 }
 
-/// Asks the plugin itself, as the docker CLI does when it lists plugins.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MetadataProbe;
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_METADATA_LEN: u64 = 64 * 1024;
+
+/// Asks the plugin itself, as the docker CLI does when it lists plugins. This runs every
+/// plugin binary found in user-writable directories, so never call it from an elevated
+/// process. A plugin that does not answer within `timeout` is killed and counts as unknown.
+#[derive(Debug, Clone, Copy)]
+pub struct MetadataProbe {
+    pub timeout: Duration,
+}
+
+impl Default for MetadataProbe {
+    fn default() -> Self {
+        Self {
+            timeout: DEFAULT_PROBE_TIMEOUT,
+        }
+    }
+}
 
 impl PluginProbe for MetadataProbe {
     fn version(&self, path: &Path) -> Option<PluginVersion> {
@@ -161,19 +197,60 @@ impl PluginProbe for MetadataProbe {
         }
 
         let mut cmd = Command::new(path);
-        cmd.arg("docker-cli-plugin-metadata")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = cmd.output().ok().filter(|out| out.status.success())?;
-        let metadata: Metadata = serde_json::from_slice(&output.stdout).ok()?;
+        cmd.arg("docker-cli-plugin-metadata");
+        let stdout = run_with_timeout(cmd, self.timeout)?;
+        let metadata: Metadata = serde_json::from_slice(&stdout).ok()?;
         PluginVersion::parse(&metadata.version)
     }
+}
+
+/// The stdout of a successful run, or `None` when it fails or outlives `timeout` (then the
+/// process is killed).
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd.spawn().ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        kill(&mut child);
+        return None;
+    };
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout
+            .take(MAX_METADATA_LEN)
+            .read_to_end(&mut out)
+            .map(|_| out);
+        tx.send(read).ok();
+    });
+    let output = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let Ok(Ok(output)) = output else {
+        kill(&mut child);
+        return None;
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success().then_some(output),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => {
+                kill(&mut child);
+                return None;
+            }
+        }
+    }
+}
+
+fn kill(child: &mut Child) {
+    child.kill().ok();
+    child.wait().ok();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,6 +410,10 @@ pub struct PluginReport {
 
 /// Plans with [`plan_plugins`] and applies the plan: copies plugins from `wisp_dir` into the
 /// user directory and updates `cliPluginsExtraDirs` (with a backup of `config.json`).
+///
+/// Probing can take seconds, so `config.json` is reloaded afterwards and only
+/// `cliPluginsExtraDirs` is changed; edits made in the meantime survive. When
+/// `cliPluginsExtraDirs` itself changed, the plan is stale and nothing is written to it.
 pub fn configure_plugins(
     config_dir: &Path,
     wisp_dir: &Path,
@@ -340,8 +421,8 @@ pub fn configure_plugins(
     system_dirs: &[PathBuf],
     probe: &dyn PluginProbe,
 ) -> Result<PluginReport, ContextError> {
-    let mut file = ConfigFile::load(config_dir)?;
-    let dirs = plugin_dirs(config_dir, &file.config, system_dirs);
+    let planned_from = ConfigFile::load(config_dir)?.config;
+    let dirs = plugin_dirs(config_dir, &planned_from, system_dirs);
     let plan = plan_plugins(&dirs, wisp_dir, bundled, probe);
 
     let user_dir = user_plugin_dir(config_dir);
@@ -353,11 +434,18 @@ pub fn configure_plugins(
         installed.push(dest);
     }
 
-    if plan.extra_dirs.as_slice() != file.config.extra_plugin_dirs() {
-        file.config.cli_plugins_extra_dirs =
-            (!plan.extra_dirs.is_empty()).then(|| plan.extra_dirs.clone());
-    }
-    let config = file.save()?;
+    let ((), config) = ConfigFile::update(config_dir, |config| {
+        if config.extra_plugin_dirs() != planned_from.extra_plugin_dirs() {
+            return Err(ContextError::ConcurrentModification {
+                path: config_dir.join(CONFIG_FILE),
+            });
+        }
+        if plan.extra_dirs.as_slice() != config.extra_plugin_dirs() {
+            config.cli_plugins_extra_dirs =
+                (!plan.extra_dirs.is_empty()).then(|| plan.extra_dirs.clone());
+        }
+        Ok(())
+    })?;
     Ok(PluginReport {
         plan,
         installed,
@@ -366,22 +454,23 @@ pub fn configure_plugins(
 }
 
 fn copy_atomic(source: &Path, dest: &Path) -> Result<(), ContextError> {
-    let write_error = |source| ContextError::Write {
-        path: dest.to_path_buf(),
-        source,
+    let read_error = |err| ContextError::Read {
+        path: source.to_path_buf(),
+        source: err,
     };
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(write_error)?;
-    }
-    let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".wisp-tmp-{}", std::process::id()));
-    let tmp = dest.with_file_name(tmp_name);
-    fs::copy(source, &tmp)
-        .and_then(|_| fs::rename(&tmp, dest))
-        .map_err(|err| {
-            fs::remove_file(&tmp).ok();
-            write_error(err)
-        })
+    let write_error = |err| ContextError::Write {
+        path: dest.to_path_buf(),
+        source: err,
+    };
+    let mut input = fs::File::open(source).map_err(read_error)?;
+    let permissions = input.metadata().map_err(read_error)?.permissions();
+    let mut tmp = new_temp_sibling(dest)?;
+    io::copy(&mut input, &mut tmp)
+        .and_then(|_| tmp.as_file().set_permissions(permissions))
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(write_error)?;
+    tmp.persist(dest).map_err(|err| write_error(err.error))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -487,6 +576,49 @@ mod tests {
         assert_eq!(v("1.2"), v("1.2.0"));
         assert_eq!(v("v1.0.0+build.5").as_str(), "v1.0.0+build.5");
         assert!(PluginVersion::parse("dev").is_none());
+    }
+
+    #[test]
+    fn orders_pre_releases_like_semver() {
+        assert!(v("v2.23.3-desktop.10") > v("v2.23.3-desktop.2"));
+        assert!(v("1.0.0-alpha") < v("1.0.0-alpha.1"));
+        assert!(v("1.0.0-alpha.1") < v("1.0.0-alpha.beta"));
+        assert!(v("1.0.0-beta.2") < v("1.0.0-beta.11"));
+        assert!(v("1.0.0-1") < v("1.0.0-alpha"));
+        assert!(v("1.0.0-rc.1") < v("1.0.0"));
+        assert!(v("1.0.0-9") < v("1.0.0-10"));
+        assert_eq!(v("1.0.0-rc.1+b1"), v("1.0.0-rc.1+b2"));
+    }
+
+    #[test]
+    fn a_hanging_probe_is_killed_after_the_timeout() {
+        let cmd = if cfg!(windows) {
+            let mut cmd = Command::new("ping");
+            cmd.args(["-n", "30", "127.0.0.1"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        };
+        let started = Instant::now();
+        assert_eq!(run_with_timeout(cmd, Duration::from_millis(300)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_quick_probe_returns_its_output() {
+        let cmd = if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "echo {\"Version\":\"v1.2.3\"}"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "echo '{\"Version\":\"v1.2.3\"}'"]);
+            cmd
+        };
+        let out = run_with_timeout(cmd, Duration::from_secs(10)).unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("v1.2.3"));
     }
 
     #[test]
@@ -623,7 +755,99 @@ mod tests {
         let compose = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../dist/cli-plugins")
             .join(plugin_file_name("compose"));
-        let version = MetadataProbe.version(&compose).unwrap();
+        let version = MetadataProbe::default().version(&compose).unwrap();
         assert!(version.as_str().starts_with('v'));
+    }
+
+    struct EditingProbe {
+        inner: FakeProbe,
+        config: PathBuf,
+        edit: String,
+    }
+
+    impl PluginProbe for EditingProbe {
+        fn version(&self, path: &Path) -> Option<PluginVersion> {
+            fs::write(&self.config, &self.edit).unwrap();
+            self.inner.version(path)
+        }
+    }
+
+    fn older_compose_in_an_extra_dir() -> (Fixture, PathBuf, String) {
+        let mut fx = Fixture::new(1);
+        let extra = fx.extra[0].clone();
+        fx.plugin(&extra, "compose", "v2.23.3-desktop.2");
+        fs::create_dir_all(&fx.config_dir).unwrap();
+        let original = format!(
+            "{{\n\t\"credsStore\": \"wincred\",\n\t\"cliPluginsExtraDirs\": [\n\t\t{}\n\t]\n}}",
+            serde_json::to_string(&extra).unwrap(),
+        );
+        fs::write(fx.config_dir.join(CONFIG_FILE), &original).unwrap();
+        (fx, extra, original)
+    }
+
+    #[test]
+    fn configure_keeps_a_login_that_happens_while_probing() {
+        let (fx, extra, original) = older_compose_in_an_extra_dir();
+        let config_path = fx.config_dir.join(CONFIG_FILE);
+        let edit = original.replace(
+            "{\n",
+            "{\n\t\"auths\": {\n\t\t\"registry.example.com\": {}\n\t},\n",
+        );
+        let probe = EditingProbe {
+            inner: FakeProbe(fx.versions.clone()),
+            config: config_path.clone(),
+            edit: edit.clone(),
+        };
+
+        let report = configure_plugins(
+            &fx.config_dir,
+            &fx.wisp_dir,
+            &bundled(),
+            std::slice::from_ref(&fx.system_dir),
+            &probe,
+        )
+        .unwrap();
+
+        let SaveOutcome::Written {
+            backup: Some(backup),
+        } = report.config
+        else {
+            panic!("config.json was not rewritten with a backup");
+        };
+        assert_eq!(fs::read_to_string(backup).unwrap(), edit);
+        let saved = ConfigFile::load(&fx.config_dir).unwrap();
+        assert!(
+            saved.config.other["auths"]
+                .get("registry.example.com")
+                .is_some(),
+        );
+        assert_eq!(
+            saved.config.extra_plugin_dirs(),
+            [fx.wisp_dir.clone(), extra],
+        );
+    }
+
+    #[test]
+    fn configure_aborts_when_the_extra_dirs_change_while_probing() {
+        let (fx, extra, original) = older_compose_in_an_extra_dir();
+        let config_path = fx.config_dir.join(CONFIG_FILE);
+        let edit = original.replace(&serde_json::to_string(&extra).unwrap(), "\"C:/elsewhere\"");
+        let probe = EditingProbe {
+            inner: FakeProbe(fx.versions.clone()),
+            config: config_path.clone(),
+            edit: edit.clone(),
+        };
+        let result = configure_plugins(
+            &fx.config_dir,
+            &fx.wisp_dir,
+            &bundled(),
+            std::slice::from_ref(&fx.system_dir),
+            &probe,
+        );
+        assert!(matches!(
+            result,
+            Err(ContextError::ConcurrentModification { .. }),
+        ));
+        assert_eq!(fs::read_to_string(config_path).unwrap(), edit);
     }
 }

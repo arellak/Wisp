@@ -14,15 +14,15 @@ use std::{
 
 use wisp_core::{ErrorCode, HasErrorCode};
 
-pub use config_file::{CONFIG_FILE, ConfigFile, DockerConfig, SaveOutcome};
+pub use config_file::{CONFIG_FILE, ConfigFile, DockerConfig, SaveOutcome, UPDATE_ATTEMPTS};
 pub use meta::{
     ContextMeta, ContextMetadata, DockerEndpoint, Endpoints, EnsureOutcome, META_FILE, context_id,
     meta_path,
 };
 pub use plugins::{
-    BundledPlugin, KeptPlugin, MetadataProbe, PluginDir, PluginDirKind, PluginPlan, PluginProbe,
-    PluginReport, PluginVersion, configure_plugins, default_system_plugin_dirs, plan_plugins,
-    plugin_dirs, plugin_file_name,
+    BundledPlugin, DEFAULT_PROBE_TIMEOUT, KeptPlugin, MetadataProbe, PluginDir, PluginDirKind,
+    PluginPlan, PluginProbe, PluginReport, PluginVersion, configure_plugins,
+    default_system_plugin_dirs, plan_plugins, plugin_dirs, plugin_file_name,
 };
 
 pub const WISP_CONTEXT: &str = "wisp";
@@ -75,6 +75,13 @@ pub enum ContextError {
     InvalidName(String),
     #[error("docker context {0:?} is reserved by the docker CLI")]
     ReservedName(String),
+    #[error("{path} changed while Wisp was updating it; nothing was written")]
+    ConcurrentModification { path: PathBuf },
+    #[error(
+        "docker context {name:?} already exists and points at {}; Wisp leaves it alone. Remove or rename it with `docker context rm {name}`",
+        host.as_deref().unwrap_or("no docker endpoint"),
+    )]
+    ForeignContext { name: String, host: Option<String> },
 }
 
 impl HasErrorCode for ContextError {
@@ -86,6 +93,9 @@ impl HasErrorCode for ContextError {
             Self::Encode { .. } => ErrorCode::Internal,
             Self::NotFound(_) => ErrorCode::NotFound,
             Self::InvalidName(_) | Self::ReservedName(_) => ErrorCode::InvalidArgument,
+            Self::ConcurrentModification { .. } | Self::ForeignContext { .. } => {
+                ErrorCode::Conflict
+            }
         }
     }
 }
@@ -192,14 +202,15 @@ pub fn use_context(
     if name != DEFAULT_CONTEXT && meta::read_context(config_dir, name)?.is_none() {
         return Err(ContextError::NotFound(name.to_owned()));
     }
-    let mut file = ConfigFile::load(config_dir)?;
-    let previous = file.config.current_context().map(str::to_owned);
-    file.config.current_context = (name != DEFAULT_CONTEXT).then(|| name.to_owned());
-    let saved = file.save()?;
+    let ((previous, effective), saved) = ConfigFile::update(config_dir, |config| {
+        let previous = config.current_context().map(str::to_owned);
+        config.current_context = (name != DEFAULT_CONTEXT).then(|| name.to_owned());
+        Ok((previous, resolve_context(config, env)))
+    })?;
     Ok(UseReport {
         previous,
         saved,
-        effective: resolve_context(&file.config, env),
+        effective,
     })
 }
 
@@ -362,7 +373,7 @@ mod tests {
             config,
             DESKTOP_FIXTURE.replace(
                 "\"currentContext\": \"default\"",
-                "\"currentContext\": \"wisp\""
+                "\"currentContext\": \"wisp\"",
             ),
         );
         assert_eq!(

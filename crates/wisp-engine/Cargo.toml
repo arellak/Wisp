@@ -11,12 +11,10 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 wisp-core.workspace = true
 wisp-platform.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true
