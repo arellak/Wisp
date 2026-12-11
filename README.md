@@ -87,3 +87,7 @@ cargo xtask fetch-cli   # -> dist\bin\docker.exe, docker-credential-wincred.exe;
 It checks every download against its SHA256 and then runs each binary with a throwaway `DOCKER_CONFIG`, never your own `%USERPROFILE%\.docker`.
 
 Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).
+
+## License
+
+Wisp is licensed under the [GNU General Public License v3.0 or later](LICENSE), with one additional term under section 7(b): distributed copies and forks must keep the attribution "Based on Wisp by arellak (https://github.com/arellak/Wisp)" visible in their About screen or version output. See [NOTICE](NOTICE). Bundled third-party components keep their own licenses.

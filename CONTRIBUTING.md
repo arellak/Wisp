@@ -66,3 +66,7 @@ There is no hosted CI. Run the checks locally before committing:
 ## Third-party software
 
 Wisp redistributes Moby, containerd, runc, the docker CLI, compose, buildx and docker-credential-helpers (Apache-2.0 / MIT) and Alpine packages. Every bundled binary is pinned with a SHA256 in a `versions.toml`. Notices are generated into `THIRD_PARTY_NOTICES.md` for releases. Never vendor Docker Desktop binaries or assets.
+
+## License of contributions
+
+Contributions are accepted under the project's license, GPL-3.0-or-later with the section 7(b) attribution term in [NOTICE](NOTICE). Do not add dependencies whose license is incompatible with GPL-3.0; `cargo deny check licenses` enforces the allow-list in `deny.toml`.

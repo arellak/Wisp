@@ -1,0 +1,35 @@
+Wisp
+Copyright (C) 2026 arellak
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+more details.
+
+You should have received a copy of the GNU General Public License along
+with this program (the file LICENSE). If not, see
+<https://www.gnu.org/licenses/>.
+
+Additional terms under section 7(b) of the GNU General Public License,
+version 3:
+
+  Every conveyed copy of this program and every conveyed modified version
+  of it must preserve the author attribution
+
+      Based on Wisp by arellak (https://github.com/arellak/Wisp)
+
+  In a program with an interactive user interface, the attribution must be
+  shown wherever the program displays its Appropriate Legal Notices
+  (section 5(d)), such as its About screen. In a command-line program, it
+  must be part of the output of its version or about command. The
+  attribution must not be removed or obscured, and modified versions must
+  not present it in a way that suggests arellak endorses them.
+
+Third-party components bundled with Wisp (the Moby engine, containerd,
+runc, the Docker CLI and its plugins, Alpine Linux packages, Slint and the
+Rust crates listed in Cargo.lock) remain under their own licenses.

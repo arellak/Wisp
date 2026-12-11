@@ -3,6 +3,7 @@ name = "wisp-agent-proto"
 description = "Wire protocol between wispd and wisp-agent: mux frames, control messages, vsock preamble"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true

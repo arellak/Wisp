@@ -3,6 +3,7 @@ name = "wisp-platform"
 description = "Platform abstraction for the Wisp engine host"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
