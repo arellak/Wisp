@@ -423,7 +423,10 @@ mod tests {
             })
         }
 
-        fn compact(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::CompactResult> {
+        fn compact(
+            &self,
+            _: wisp_core::disk::RunningEngine,
+        ) -> crate::disk::DiskFuture<'_, wisp_core::disk::CompactResult> {
             Box::pin(async { unreachable!("the idle monitor never compacts") })
         }
     }
@@ -485,7 +488,10 @@ mod tests {
             })
         }
 
-        fn compact(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::CompactResult> {
+        fn compact(
+            &self,
+            _: wisp_core::disk::RunningEngine,
+        ) -> crate::disk::DiskFuture<'_, wisp_core::disk::CompactResult> {
             Box::pin(async { unreachable!("the idle monitor never compacts") })
         }
     }

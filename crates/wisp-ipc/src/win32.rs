@@ -140,6 +140,7 @@ pub(crate) fn owned_by_current_user(handle: &impl AsRawHandle) -> io::Result<boo
 /// Starts `program` hidden, in its own process group and without inheriting any handle, so a
 /// caller that captures our output does not wait for the child (GH-82). Where the job we run in
 /// allows it, the child also leaves the job, so closing the caller's terminal does not end it.
+/// It runs in its own directory, so it does not keep the caller's working directory in use.
 pub(crate) fn spawn_detached(program: &Path, command_line: &[u16]) -> io::Result<u32> {
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     match create_process(program, command_line, flags | CREATE_BREAKAWAY_FROM_JOB) {
@@ -157,6 +158,10 @@ fn create_process(
     flags: PROCESS_CREATION_FLAGS,
 ) -> windows::core::Result<u32> {
     let application = HSTRING::from(program.as_os_str());
+    let directory = program
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| HSTRING::from(dir.as_os_str()));
     let mut command_line: Vec<u16> = command_line.iter().copied().chain([0]).collect();
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -176,7 +181,9 @@ fn create_process(
             false,
             flags,
             None,
-            PCWSTR::null(),
+            directory
+                .as_ref()
+                .map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
             &startup,
             &mut process,
         )

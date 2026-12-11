@@ -13,7 +13,10 @@ use tracing::{info, warn};
 use wisp_agent_proto::{Reply as AgentReply, Request};
 use wisp_core::{
     EngineState, ErrorCode, HasErrorCode,
-    disk::{CompactMethod, CompactResult, DiskReport, FilesystemUsage, TrimResult, VhdxUsage},
+    disk::{
+        CompactMethod, CompactResult, DiskReport, FilesystemUsage, RunningEngine, TrimResult,
+        VhdxUsage,
+    },
 };
 use wisp_engine::relay::Activity;
 use wisp_ipc::ErrorPayload;
@@ -43,7 +46,7 @@ pub trait DiskApi: Send + Sync + 'static {
 
     fn trim(&self) -> DiskFuture<'_, TrimResult>;
 
-    fn compact(&self) -> DiskFuture<'_, CompactResult>;
+    fn compact(&self, running_engine: RunningEngine) -> DiskFuture<'_, CompactResult>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +69,8 @@ pub enum DiskServiceError {
     Busy,
     #[error("the engine is {0}; compact its disk once that has finished")]
     EngineChanging(EngineState),
+    #[error("the engine is running now; compacting its disk would stop it and its containers")]
+    WouldStopEngine,
     #[error("the disk check failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 }
@@ -80,6 +85,7 @@ impl HasErrorCode for DiskServiceError {
             Self::TrimTimeout(_) | Self::UnexpectedReply(_) => ErrorCode::EngineFailed,
             Self::Engine(e) => e.code(),
             Self::Busy | Self::EngineChanging(_) => ErrorCode::EngineBusy,
+            Self::WouldStopEngine => ErrorCode::Conflict,
             Self::Task(_) => ErrorCode::Internal,
         }
     }
@@ -221,7 +227,12 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
     /// A sparse disk gives freed blocks back when ext4 trims them, so compaction is a trim on a
     /// running engine. `wsl --manage --compact` only takes non-sparse disks and needs the distro
     /// stopped; afterwards the disk is detached, so sparse mode can be set the supported way.
-    pub async fn compact(&self) -> Result<CompactResult, DiskServiceError> {
+    /// `RunningEngine::Keep` refuses to stop an engine that runs: it started after the client
+    /// asked the user (GH-93).
+    pub async fn compact(
+        &self,
+        running_engine: RunningEngine,
+    ) -> Result<CompactResult, DiskServiceError> {
         let _compacting = self
             .compacting
             .try_lock()
@@ -234,6 +245,8 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
         let method = if before.sparse {
             self.trim_with_engine().await?;
             CompactMethod::Trim
+        } else if state == EngineState::Running && running_engine == RunningEngine::Keep {
+            return Err(DiskServiceError::WouldStopEngine);
         } else {
             self.compact_stopped(state == EngineState::Running).await?;
             CompactMethod::WslCompact
@@ -339,8 +352,12 @@ impl<H: EngineHost, D: DiskControl> DiskApi for DiskService<H, D> {
         Box::pin(async move { self.trim_running().await.map_err(|e| payload(&e)) })
     }
 
-    fn compact(&self) -> DiskFuture<'_, CompactResult> {
-        Box::pin(async move { DiskService::compact(self).await.map_err(|e| payload(&e)) })
+    fn compact(&self, running_engine: RunningEngine) -> DiskFuture<'_, CompactResult> {
+        Box::pin(async move {
+            DiskService::compact(self, running_engine)
+                .await
+                .map_err(|e| payload(&e))
+        })
     }
 }
 

@@ -52,7 +52,7 @@ Every control message is a JSON object with a `type`.
 | `request` | `id` (u64), `request` |
 
 ```json
-{"type":"config","protocol_version":{"major":1,"minor":1},"token":"5f…","vsock_port":1342177280,
+{"type":"config","protocol_version":{"major":1,"minor":2},"token":"5f…","vsock_port":1342177280,
  "engine":{"daemon":{"registry-mirrors":["https://mirror.example"]},
            "limits":{"memory_max":2147483648,"swap_max":0}}}
 ```

@@ -232,7 +232,7 @@ fn calls(world: &Shared) -> Vec<&'static str> {
 #[tokio::test(start_paused = true)]
 async fn compacting_a_sparse_disk_trims_the_running_engine() {
     let (service, world) = service(installed(true), EngineState::Running);
-    let result = service.compact().await.unwrap();
+    let result = service.compact(RunningEngine::Stop).await.unwrap();
     assert_eq!(result.method, CompactMethod::Trim);
     assert_eq!(result.allocated_before, 12 * GIB);
     assert_eq!(result.allocated_after, 3 * GIB + GIB / 4);
@@ -243,7 +243,7 @@ async fn compacting_a_sparse_disk_trims_the_running_engine() {
 #[tokio::test(start_paused = true)]
 async fn compacting_a_sparse_disk_starts_a_stopped_engine_for_the_trim_and_stops_it_again() {
     let (service, world) = service(installed(true), EngineState::Stopped);
-    let result = service.compact().await.unwrap();
+    let result = service.compact(RunningEngine::Stop).await.unwrap();
     assert_eq!(result.method, CompactMethod::Trim);
     assert_eq!(calls(&world), ["start", "trim", "stop"]);
     assert_eq!(service.engine.state(), EngineState::Stopped);
@@ -254,7 +254,7 @@ async fn compacting_a_sparse_disk_starts_a_stopped_engine_for_the_trim_and_stops
 async fn an_engine_a_client_used_during_the_trim_keeps_running() {
     let (service, world) = service(installed(true), EngineState::Stopped);
     world.lock().unwrap().client_during_trim = Some(service.activity.clone());
-    service.compact().await.unwrap();
+    service.compact(RunningEngine::Stop).await.unwrap();
     assert_eq!(calls(&world), ["start", "trim"]);
     assert_eq!(service.engine.state(), EngineState::Running);
 }
@@ -262,7 +262,7 @@ async fn an_engine_a_client_used_during_the_trim_keeps_running() {
 #[tokio::test(start_paused = true)]
 async fn a_non_sparse_disk_is_compacted_stopped_then_made_sparse() {
     let (service, world) = service(installed(false), EngineState::Running);
-    let result = service.compact().await.unwrap();
+    let result = service.compact(RunningEngine::Stop).await.unwrap();
     assert_eq!(result.method, CompactMethod::WslCompact);
     assert_eq!(result.released_bytes(), 12 * GIB - (3 * GIB + GIB / 2));
     assert!(result.sparse);
@@ -273,10 +273,32 @@ async fn a_non_sparse_disk_is_compacted_stopped_then_made_sparse() {
     assert_eq!(service.engine.state(), EngineState::Running);
 }
 
+/// GH-93: the CLI asked nobody because the engine was stopped, and a lazy start came first.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_that_may_not_stop_the_engine_refuses_once_it_runs() {
+    let (running, world) = service(installed(false), EngineState::Running);
+    let err = running.compact(RunningEngine::Keep).await.unwrap_err();
+    assert!(matches!(err, DiskServiceError::WouldStopEngine), "{err}");
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert!(calls(&world).is_empty(), "{:?}", calls(&world));
+    assert_eq!(running.engine.state(), EngineState::Running);
+
+    let (stopped, world) = service(installed(false), EngineState::Stopped);
+    stopped.compact(RunningEngine::Keep).await.unwrap();
+    assert_eq!(calls(&world), ["compact", "compacted"]);
+    let (sparse, world) = service(installed(true), EngineState::Running);
+    sparse.compact(RunningEngine::Keep).await.unwrap();
+    assert_eq!(
+        calls(&world),
+        ["trim"],
+        "a sparse disk never stops the engine"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stopped_non_sparse_disk_stays_stopped() {
     let (service, world) = service(installed(false), EngineState::Stopped);
-    service.compact().await.unwrap();
+    service.compact(RunningEngine::Stop).await.unwrap();
     assert_eq!(calls(&world), ["compact", "compacted"]);
     assert_eq!(service.engine.state(), EngineState::Stopped);
 }
@@ -288,7 +310,7 @@ async fn a_lazy_start_during_the_compaction_waits_for_it() {
     let service = Arc::new(service);
     let compaction = tokio::spawn({
         let service = service.clone();
-        async move { service.compact().await }
+        async move { service.compact(RunningEngine::Stop).await }
     });
     while !calls(&world).contains(&"compact") {
         tokio::task::yield_now().await;
@@ -311,7 +333,7 @@ async fn a_lazy_start_during_the_compaction_waits_for_it() {
 async fn compaction_is_refused_while_the_engine_starts_or_stops() {
     for state in [EngineState::Starting, EngineState::Stopping] {
         let (service, world) = service(installed(false), state.clone());
-        let err = service.compact().await.unwrap_err();
+        let err = service.compact(RunningEngine::Stop).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::EngineBusy, "{state}");
         assert!(calls(&world).is_empty(), "{state}: {:?}", calls(&world));
         assert_eq!(service.engine.state(), state);
@@ -356,7 +378,7 @@ async fn an_idle_stop_trims_but_never_compacts() {
 #[tokio::test(start_paused = true)]
 async fn nothing_to_compact_before_the_install() {
     let (service, _) = service(World::default(), EngineState::NotInstalled);
-    let err = service.compact().await.unwrap_err();
+    let err = service.compact(RunningEngine::Stop).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::DistroMissing);
 }
 

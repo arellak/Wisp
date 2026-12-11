@@ -157,6 +157,26 @@ pub enum CompactMethod {
     WslCompact,
 }
 
+/// Params of `disk_compact` (since IPC 1.4). A request without them stops a running engine, as
+/// in 1.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompactParams {
+    pub running_engine: RunningEngine,
+}
+
+/// What a compaction that has to stop the engine does when it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunningEngine {
+    /// The client confirmed the stop, or the engine was not running when it asked.
+    #[default]
+    Stop,
+    /// Fail with `conflict` instead: the engine started after the client last looked, so the
+    /// user was not asked whether its containers may stop.
+    Keep,
+}
+
 /// The result of `disk_compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactResult {

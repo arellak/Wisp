@@ -4,10 +4,13 @@ use std::{
 };
 
 use wisp_core::{
-    ByteSize, EngineState,
-    disk::{CompactMethod, CompactResult, DiskReport, DiskWarning, TrimResult, UsageRow},
+    ByteSize, EngineState, ErrorCode, HasErrorCode,
+    disk::{
+        CompactMethod, CompactParams, CompactResult, DiskReport, DiskWarning, RunningEngine,
+        TrimResult, UsageRow,
+    },
 };
-use wisp_ipc::Client;
+use wisp_ipc::{COMPACT_PARAMS_VERSION, Client};
 
 use crate::{
     cli::DiskCommand,
@@ -54,17 +57,42 @@ pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> 
         }
         DiskCommand::Compact(args) => {
             let client = session.connect_or_launch().await?;
-            if !args.yes && !confirm_compact(session, &client, painter).await? {
-                eprint("Not compacted.\n");
-                return Ok(());
-            }
+            let mut running_engine = if args.yes {
+                RunningEngine::Stop
+            } else {
+                match confirm_compact(session, &client, painter).await? {
+                    Consent::Given => RunningEngine::Stop,
+                    Consent::NotNeeded => unasked(&client),
+                    Consent::Refused => {
+                        eprint("Not compacted.\n");
+                        return Ok(());
+                    }
+                }
+            };
             if !args.json {
                 print(&format!(
                     "{}\n",
                     painter.paint(Tone::Dim, "Compacting the engine disk..."),
                 ));
             }
-            let result = client.disk_compact().await?;
+            let result = loop {
+                match client
+                    .disk_compact_with(CompactParams { running_engine })
+                    .await
+                {
+                    Err(e) if e.code() == ErrorCode::Conflict => {
+                        match confirm_compact(session, &client, painter).await? {
+                            Consent::Given => running_engine = RunningEngine::Stop,
+                            Consent::NotNeeded => {}
+                            Consent::Refused => {
+                                eprint("Not compacted.\n");
+                                return Ok(());
+                            }
+                        }
+                    }
+                    result => break result?,
+                }
+            };
             if args.json {
                 print_json(&result)?;
             } else {
@@ -75,18 +103,36 @@ pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> 
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Consent {
+    Given,
+    Refused,
+    /// Nothing to stop right now: the engine does not run, or the disk is sparse.
+    NotNeeded,
+}
+
+/// Unasked, the compaction must not stop an engine that starts in the meantime (GH-93). A wispd
+/// older than 1.6 cannot be told so.
+fn unasked(client: &Client) -> RunningEngine {
+    if client.server().protocol_version >= COMPACT_PARAMS_VERSION {
+        RunningEngine::Keep
+    } else {
+        RunningEngine::Stop
+    }
+}
+
 /// Only a disk that is not sparse yet stops the engine; its containers stop with it (GH-90).
 async fn confirm_compact(
     session: &Session,
     client: &Client,
     painter: Painter,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Consent> {
     if client.get_state().await? != EngineState::Running {
-        return Ok(true);
+        return Ok(Consent::NotNeeded);
     }
     let report = client.disk_usage().await?;
     if report.vhdx.as_ref().is_none_or(|vhdx| vhdx.sparse) {
-        return Ok(true);
+        return Ok(Consent::NotNeeded);
     }
     let containers = docker_api::running_containers(&session.docker_pipe).await;
     eprint(&render_compact_stop(&containers, painter));
@@ -96,7 +142,11 @@ async fn confirm_compact(
     eprint("Stop the engine and compact its disk? [y/N] ");
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
-    Ok(is_yes(&answer))
+    Ok(if is_yes(&answer) {
+        Consent::Given
+    } else {
+        Consent::Refused
+    })
 }
 
 fn is_yes(answer: &str) -> bool {

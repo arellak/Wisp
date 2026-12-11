@@ -5,11 +5,12 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wisp_engine::relay::http::{self, Framing, HttpError};
 use wisp_platform::{EngineHost, engine::TransportError};
 
@@ -17,6 +18,12 @@ use crate::idle::ContainerSource;
 
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MEMO_FILE: &str = "engine.json";
+/// `{"type":["container"],"event":["update"]}`, URL-encoded.
+const UPDATE_FILTER: &str =
+    "%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22update%22%5D%7D";
+/// Events are asked for up to this far behind the Windows clock, so a guest clock that runs a
+/// little behind does not make dockerd hold the answer until it catches up.
+const CLOCK_MARGIN_SECS: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ActiveContainers {
@@ -110,12 +117,54 @@ impl RestartPolicy {
     }
 }
 
+#[derive(Deserialize)]
+struct DockerEvent {
+    #[serde(rename = "Actor")]
+    actor: Actor,
+}
+
+#[derive(Deserialize)]
+struct Actor {
+    #[serde(rename = "ID")]
+    id: String,
+}
+
+/// The ids in a body of `GET /events`, one JSON object per event.
+fn event_ids(body: &[u8], path: &str) -> Result<Vec<String>, ContainerError> {
+    serde_json::Deserializer::from_slice(body)
+        .into_iter::<DockerEvent>()
+        .map(|event| {
+            event
+                .map(|event| event.actor.id)
+                .map_err(|source| ContainerError::Json {
+                    path: path.to_owned(),
+                    source,
+                })
+        })
+        .collect()
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Restart policies by container id, valid up to `checked`, the time in Unix seconds up to
+/// which dockerd's `update` events have been read.
+#[derive(Debug, Default)]
+struct PolicyCache {
+    known: HashMap<String, bool>,
+    checked: Option<u64>,
+}
+
 /// Asks dockerd directly over the engine transport, outside the relay, so these requests are
 /// not counted as client activity.
 pub struct DockerContainers<H> {
     engine: Arc<H>,
-    restart_policies: Mutex<HashMap<String, bool>>,
+    restart_policies: Mutex<PolicyCache>,
     running: tokio::sync::watch::Sender<Vec<RunningContainer>>,
+    clock: fn() -> u64,
 }
 
 impl<H: EngineHost> DockerContainers<H> {
@@ -124,6 +173,43 @@ impl<H: EngineHost> DockerContainers<H> {
             engine,
             restart_policies: Mutex::default(),
             running: tokio::sync::watch::Sender::new(Vec::new()),
+            clock: unix_secs,
+        }
+    }
+
+    fn policies(&self) -> std::sync::MutexGuard<'_, PolicyCache> {
+        self.restart_policies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `docker update --restart` changes a running container's policy, so the policies of
+    /// containers with an `update` event since the last check are read again (GH-93).
+    async fn forget_updated(&self) {
+        let until = (self.clock)().saturating_sub(CLOCK_MARGIN_SECS);
+        let Some(since) = self.policies().checked.replace(until) else {
+            return;
+        };
+        if since >= until {
+            self.policies().checked = Some(since);
+            return;
+        }
+        let path = format!("/events?since={since}&until={until}&filters={UPDATE_FILTER}");
+        match self
+            .get_bytes(&path)
+            .await
+            .and_then(|body| event_ids(&body, &path))
+        {
+            Ok(updated) => {
+                let mut policies = self.policies();
+                for id in updated {
+                    policies.known.remove(&id);
+                }
+            }
+            Err(e) => {
+                debug!(error = %e, "cannot read dockerd's update events; reading every restart policy again");
+                self.policies().known.clear();
+            }
         }
     }
 
@@ -132,33 +218,30 @@ impl<H: EngineHost> DockerContainers<H> {
     }
 
     async fn restarts(&self, id: &str) -> Result<bool, ContainerError> {
-        let known = self
-            .restart_policies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .copied();
-        if let Some(restarts) = known {
+        if let Some(restarts) = self.policies().known.get(id).copied() {
             return Ok(restarts);
         }
         let inspected: Inspected = self.get(&format!("/containers/{id}/json")).await?;
         let restarts = inspected.host_config.restart_policy.restarts();
-        self.restart_policies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.to_owned(), restarts);
+        self.policies().known.insert(id.to_owned(), restarts);
         Ok(restarts)
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ContainerError> {
+        let body = self.get_bytes(path).await?;
+        parse_json(&body, path)
+    }
+
+    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ContainerError> {
         let transport = self.engine.transport().ok_or(ContainerError::NotRunning)?;
         let stream = transport.connect().await?;
-        get_json(stream, path).await
+        get_body(stream, path).await
     }
 }
 
 impl<H: EngineHost> ContainerSource for DockerContainers<H> {
     async fn active(&self) -> Result<ActiveContainers, ContainerError> {
+        self.forget_updated().await;
         let listed = self.get::<Vec<Listed>>("/containers/json").await;
         if self.running.receiver_count() > 0 {
             let next = running(listed.as_deref().unwrap_or_default());
@@ -171,9 +254,8 @@ impl<H: EngineHost> ContainerSource for DockerContainers<H> {
                 with_restart_policy += 1;
             }
         }
-        self.restart_policies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.policies()
+            .known
             .retain(|id, _| listed.iter().any(|c| c.id == *id));
         Ok(ActiveContainers {
             total: listed.len(),
@@ -187,6 +269,21 @@ pub async fn get_json<S, T>(stream: S, path: &str) -> Result<T, ContainerError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     T: DeserializeOwned,
+{
+    let body = get_body(stream, path).await?;
+    parse_json(&body, path)
+}
+
+fn parse_json<T: DeserializeOwned>(body: &[u8], path: &str) -> Result<T, ContainerError> {
+    serde_json::from_slice(body).map_err(|source| ContainerError::Json {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+async fn get_body<S>(stream: S, path: &str) -> Result<Vec<u8>, ContainerError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let mut stream = BufReader::new(stream);
     let request = format!("GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n");
@@ -221,10 +318,7 @@ where
         }
         framing => http::read_body(framing, &mut stream, MAX_BODY).await?,
     };
-    serde_json::from_slice(&body).map_err(|source| ContainerError::Json {
-        path: path.to_owned(),
-        source,
-    })
+    Ok(body)
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,9 +378,184 @@ impl RestartMemo {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncWriteExt, duplex};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use tokio::{
+        io::{AsyncWriteExt, duplex},
+        sync::watch,
+    };
+    use wisp_core::EngineState;
+    use wisp_platform::{
+        HostError,
+        engine::{ConnectFuture, EngineStream, Transport, TransportKind},
+    };
 
     use super::*;
+
+    const ID: &str = "c0ffee";
+
+    /// Answers `/containers/json`, `/containers/{id}/json` and `/events` like dockerd, and records
+    /// the paths it was asked for.
+    #[derive(Default)]
+    struct FakeDockerd {
+        policy: Mutex<&'static str>,
+        updated: Mutex<Vec<&'static str>>,
+        paths: Mutex<Vec<String>>,
+    }
+
+    impl FakeDockerd {
+        fn answer(&self, path: &str) -> String {
+            self.paths.lock().unwrap().push(path.to_owned());
+            if path.starts_with("/events?") {
+                return self
+                    .updated
+                    .lock()
+                    .unwrap()
+                    .drain(..)
+                    .map(|id| {
+                        format!(
+                            r#"{{"Type":"container","Action":"update","Actor":{{"ID":"{id}"}}}}"#
+                        ) + "\n"
+                    })
+                    .collect();
+            }
+            if path == "/containers/json" {
+                return format!(r#"[{{"Id":"{ID}"}}]"#);
+            }
+            format!(
+                r#"{{"HostConfig":{{"RestartPolicy":{{"Name":"{}"}}}}}}"#,
+                self.policy.lock().unwrap(),
+            )
+        }
+
+        fn inspections(&self) -> usize {
+            self.paths
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p.starts_with("/containers/c0ffee/json"))
+                .count()
+        }
+    }
+
+    struct FakeTransport(Arc<FakeDockerd>);
+
+    impl Transport for FakeTransport {
+        fn kind(&self) -> TransportKind {
+            TransportKind::StdioMux
+        }
+
+        fn connect(&self) -> ConnectFuture<'_> {
+            let dockerd = self.0.clone();
+            Box::pin(async move {
+                let (ours, mut theirs) = duplex(1 << 16);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(&mut theirs);
+                    let head = http::read_head(&mut reader).await.unwrap().unwrap();
+                    drop(reader);
+                    let line = String::from_utf8_lossy(&head).into_owned();
+                    let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                    let body = dockerd.answer(&path);
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len(),
+                    );
+                    theirs.write_all(response.as_bytes()).await.unwrap();
+                    theirs.shutdown().await.unwrap();
+                });
+                Ok(Box::new(ours) as EngineStream)
+            })
+        }
+    }
+
+    struct FakeEngine {
+        state: watch::Sender<EngineState>,
+        dockerd: Arc<FakeDockerd>,
+    }
+
+    impl EngineHost for FakeEngine {
+        fn state(&self) -> EngineState {
+            self.state.borrow().clone()
+        }
+
+        fn subscribe(&self) -> watch::Receiver<EngineState> {
+            self.state.subscribe()
+        }
+
+        async fn refresh(&self) -> EngineState {
+            self.state()
+        }
+
+        async fn start(&self) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        async fn stop(&self) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        fn transport(&self) -> Option<Arc<dyn Transport>> {
+            Some(Arc::new(FakeTransport(self.dockerd.clone())))
+        }
+    }
+
+    static NOW: AtomicU64 = AtomicU64::new(1_000);
+
+    fn fake_clock() -> u64 {
+        NOW.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn an_updated_restart_policy_is_read_again() {
+        let dockerd = Arc::new(FakeDockerd::default());
+        *dockerd.policy.lock().unwrap() = "no";
+        let engine = Arc::new(FakeEngine {
+            state: watch::Sender::new(EngineState::Running),
+            dockerd: dockerd.clone(),
+        });
+        let containers = DockerContainers {
+            clock: fake_clock,
+            ..DockerContainers::new(engine)
+        };
+        assert_eq!(containers.active().await.unwrap().with_restart_policy, 0);
+        NOW.fetch_add(30, Ordering::SeqCst);
+        assert_eq!(containers.active().await.unwrap().with_restart_policy, 0);
+        assert_eq!(dockerd.inspections(), 1, "the policy is cached");
+
+        *dockerd.policy.lock().unwrap() = "always";
+        dockerd.updated.lock().unwrap().push(ID);
+        NOW.fetch_add(30, Ordering::SeqCst);
+        assert_eq!(
+            containers.active().await.unwrap().with_restart_policy,
+            1,
+            "docker update --restart always is seen",
+        );
+        assert_eq!(dockerd.inspections(), 2);
+        let events: Vec<String> = dockerd
+            .paths
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with("/events"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            events,
+            [
+                format!("/events?since=999&until=1029&filters={UPDATE_FILTER}"),
+                format!("/events?since=1029&until=1059&filters={UPDATE_FILTER}"),
+            ],
+            "consecutive windows without gaps",
+        );
+    }
+
+    #[test]
+    fn update_events_are_read_one_object_after_the_other() {
+        let body = b"{\"Type\":\"container\",\"Action\":\"update\",\"Actor\":{\"ID\":\"a\",\"Attributes\":{}}}\n{\"Actor\":{\"ID\":\"b\"}}\n";
+        assert_eq!(event_ids(body, "/events").unwrap(), ["a", "b"]);
+        assert!(event_ids(b"", "/events").unwrap().is_empty());
+        assert!(event_ids(b"{", "/events").is_err());
+    }
 
     async fn answer(response: &'static [u8]) -> Result<serde_json::Value, ContainerError> {
         let (client, mut dockerd) = duplex(1 << 16);

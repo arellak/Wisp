@@ -45,11 +45,11 @@ Every message is one frame: a `u32` little-endian length, then that many bytes o
 The client's first message is `hello`. The server answers `hello_ack`, or an `error` and closes the connection.
 
 ```json
-{"type":"hello","protocol_version":{"major":1,"minor":1},"client":{"name":"wisp-cli","version":"0.1.0"}}
-{"type":"hello_ack","protocol_version":{"major":1,"minor":1},"server":{"name":"wispd","version":"0.1.0"}}
+{"type":"hello","protocol_version":{"major":1,"minor":6},"client":{"name":"wisp-cli","version":"0.1.0"}}
+{"type":"hello_ack","protocol_version":{"major":1,"minor":6},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.5. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.6. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -103,14 +103,14 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `set_config` | `Config` | `"ok"`; validated, then written atomically to `config.toml` |
 | `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
 | `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":1}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":6}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
 | `get_stats` | | `{"stats": EngineStats}`; `engine_not_running` while the engine is stopped (since 1.1) |
 | `disk_usage` | | `{"disk": DiskReport}`: the VHDX's file size and allocated size, sparse mode, the drive's free space, ext4 usage and `docker system df` (the last two only while the engine runs), and `warnings` (since 1.2) |
 | `disk_trim` | | `{"disk_trim": {"discarded_bytes", "elapsed_ms", "allocated_before", "allocated_after"}}`; `engine_not_running` while stopped (since 1.2) |
-| `disk_compact` | | `{"disk_compact": {"method": "trim" \| "wsl_compact", "allocated_before", "allocated_after", "sparse"}}`; may start and stop the engine ([disk.md](research/disk.md)); `engine_busy` while the engine starts or stops or another compaction runs (since 1.2) |
+| `disk_compact` | optional `{"running_engine": "stop" \| "keep"}` (since 1.4) | `{"disk_compact": {"method": "trim" \| "wsl_compact", "allocated_before", "allocated_after", "sparse"}}`; may start and stop the engine ([disk.md](research/disk.md)); `engine_busy` while the engine starts or stops or another compaction runs (since 1.2). A disk that is not sparse yet is compacted with the engine stopped, which stops its containers: `"keep"` answers `conflict` instead when the engine runs, for a client that did not ask the user because the engine was stopped when it looked. Without params, or with `null`, a running engine is stopped, as in 1.2. |
 | `get_metrics` | | `{"metrics": [MetricsSample, ...]}`: the last samples of the `metrics` topic, oldest first, at most 150 (5 min); empty before anyone subscribed (since 1.3) |
 
 `EngineStats` describes the engine's cgroup `/wisp` ([ADR-012](adr/012-resource-limits-and-reclaim.md)), read from the agent at the time of the request:

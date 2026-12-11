@@ -20,7 +20,7 @@ use tokio::{
 use tracing::{debug, warn};
 use wisp_core::{
     Config, EngineState, ErrorCode, HasErrorCode,
-    disk::{CompactResult, DiskReport, TrimResult},
+    disk::{CompactParams, CompactResult, DiskReport, TrimResult},
     metrics::MetricsSample,
     resources::EngineStats,
 };
@@ -367,11 +367,20 @@ impl Client {
     }
 
     pub async fn disk_compact(&self) -> Result<CompactResult, ClientError> {
-        match self.request(Method::DiskCompact).await? {
+        self.disk_compact_with(CompactParams::default()).await
+    }
+
+    /// Default params go out as a 1.2 request, which every wispd understands; others need
+    /// [`COMPACT_PARAMS_VERSION`].
+    pub async fn disk_compact_with(
+        &self,
+        params: CompactParams,
+    ) -> Result<CompactResult, ClientError> {
+        let method = Method::DiskCompact((params != CompactParams::default()).then_some(params));
+        let name = method.name();
+        match self.request(method).await? {
             Reply::DiskCompact(result) => Ok(result),
-            _ => Err(ClientError::UnexpectedReply {
-                method: Method::DiskCompact.name(),
-            }),
+            _ => Err(ClientError::UnexpectedReply { method: name }),
         }
     }
 
@@ -429,7 +438,7 @@ fn default_timeout(method: &Method) -> Duration {
         Method::StartEngine | Method::StopEngine | Method::RestartEngine => ENGINE_REQUEST_TIMEOUT,
         Method::DiskUsage => ENGINE_REQUEST_TIMEOUT,
         Method::DiskTrim
-        | Method::DiskCompact
+        | Method::DiskCompact(_)
         | Method::ResetEngine(_)
         | Method::PurgeEngine(_) => DISK_REQUEST_TIMEOUT,
         _ => REQUEST_TIMEOUT,
@@ -727,7 +736,10 @@ mod tests {
             default_timeout(&Method::StartEngine),
             ENGINE_REQUEST_TIMEOUT,
         );
-        assert_eq!(default_timeout(&Method::DiskCompact), DISK_REQUEST_TIMEOUT,);
+        assert_eq!(
+            default_timeout(&Method::DiskCompact(None)),
+            DISK_REQUEST_TIMEOUT
+        );
     }
 
     #[tokio::test]

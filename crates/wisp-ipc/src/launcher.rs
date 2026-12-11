@@ -127,7 +127,11 @@ fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
 
 #[cfg(not(windows))]
 fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
-    Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(dir) = program.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        command.current_dir(dir);
+    }
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -260,6 +264,39 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(5),
             "the caller's captured output stayed open for {elapsed:?}, until the child ended",
+        );
+    }
+
+    /// GH-93: a daemon that kept the caller's directory as its own would keep that folder from
+    /// being deleted for as long as it runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_launched_process_runs_in_its_own_directory() {
+        let caller = tempfile::tempdir().unwrap();
+        let out = caller.path().join("cwd.txt");
+        let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        spawn_detached(
+            &cmd,
+            &[OsStr::new("/c"), OsStr::new("cd>"), out.as_os_str()],
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let cwd = loop {
+            if let Ok(text) = std::fs::read_to_string(&out)
+                && text.ends_with('\n')
+            {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cmd.exe wrote nothing"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(
+            cwd.trim()
+                .eq_ignore_ascii_case(cmd.parent().unwrap().to_str().unwrap()),
+            "{cwd}",
         );
     }
 

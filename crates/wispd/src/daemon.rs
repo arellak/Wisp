@@ -192,7 +192,11 @@ impl<H: EngineHost> Handler for Daemon<H> {
                 .await
                 .map(|report| Reply::Disk(Box::new(report))),
             Method::DiskTrim => self.disk(&method)?.trim().await.map(Reply::DiskTrim),
-            Method::DiskCompact => self.disk(&method)?.compact().await.map(Reply::DiskCompact),
+            Method::DiskCompact(params) => self
+                .disk(&method)?
+                .compact(params.unwrap_or_default().running_engine)
+                .await
+                .map(Reply::DiskCompact),
             Method::ShowGui(request) => self
                 .gui
                 .show(request)

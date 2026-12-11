@@ -4,14 +4,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wisp_core::{
     Config, EngineState, ErrorCode, HasErrorCode,
-    disk::{CompactResult, DiskReport, TrimResult},
+    disk::{CompactParams, CompactResult, DiskReport, TrimResult},
     metrics::MetricsSample,
     resources::{EngineStats, OomEvent},
 };
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 5 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
+/// The first version whose `disk_compact` takes [`CompactParams`].
+pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -138,7 +140,7 @@ methods! {
     GetStats => "get_stats",
     DiskUsage => "disk_usage",
     DiskTrim => "disk_trim",
-    DiskCompact => "disk_compact",
+    DiskCompact(Option<CompactParams>) => "disk_compact",
     GetMetrics => "get_metrics",
 }
 
@@ -494,7 +496,7 @@ mod tests {
             Method::GetStats,
             Method::DiskUsage,
             Method::DiskTrim,
-            Method::DiskCompact,
+            Method::DiskCompact(None),
             Method::GetMetrics,
         ]
     }
@@ -799,13 +801,46 @@ mod tests {
     }
 
     #[test]
-    fn topic_versions_stay_compatible_when_only_methods_change() {
+    fn the_newest_feature_is_as_new_as_the_protocol() {
+        assert_eq!(COMPACT_PARAMS_VERSION, PROTOCOL_VERSION);
         assert_eq!(
             Topic::Metrics.since(),
-            ProtocolVersion { major: 1, minor: 3 }
+            ProtocolVersion { major: 1, minor: 3 },
         );
-        assert!(Topic::Metrics.since() <= PROTOCOL_VERSION);
+        assert!(Topic::Metrics.since() < COMPACT_PARAMS_VERSION);
         assert!(Topic::Oom.since() < Topic::ShowGui.since());
+    }
+
+    /// A 1.2 or 1.3 wispd knows `disk_compact` without params and rejects `{}`, so default
+    /// params must go out as none.
+    #[test]
+    fn disk_compact_without_params_keeps_the_old_wire_format() {
+        let encoded = |method: Method| {
+            serde_json::to_value(ClientMessage::Request { id: 1, method }).unwrap()["method"]
+                .clone()
+        };
+        assert_eq!(
+            encoded(Method::DiskCompact(None)),
+            json!({"name": "disk_compact", "params": null}),
+        );
+        assert_eq!(
+            encoded(Method::DiskCompact(Some(CompactParams {
+                running_engine: wisp_core::disk::RunningEngine::Keep,
+            }))),
+            json!({"name": "disk_compact", "params": {"running_engine": "keep"}}),
+        );
+        for frame in [
+            &br#"{"type":"request","id":1,"method":{"name":"disk_compact"}}"#[..],
+            br#"{"type":"request","id":1,"method":{"name":"disk_compact","params":null}}"#,
+        ] {
+            assert!(matches!(
+                decode_client_message(frame).unwrap(),
+                ClientMessage::Request {
+                    method: Method::DiskCompact(None),
+                    ..
+                },
+            ));
+        }
     }
 
     #[test]
