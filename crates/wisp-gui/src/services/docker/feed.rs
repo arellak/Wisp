@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    future::pending,
-    mem,
-    time::{Duration, SystemTime},
-};
+use std::{collections::BTreeSet, future::pending, mem, time::Duration};
 
 use futures_util::StreamExt;
 use tokio::{
@@ -29,8 +24,9 @@ pub struct FeedOptions {
     pub refresh_delay: Duration,
     /// Changes are sent to the UI at most once per frame.
     pub frame: Duration,
-    /// Events from this long before a (re)subscription are replayed, so none fall between the
-    /// subscription and the initial lists. Replays are harmless: the lists are re-read after them.
+    /// Events from this long before the engine's clock was read are replayed, so none fall
+    /// between the initial lists and the subscription, which bollard sends only when the stream is
+    /// first polled. Replays are harmless: the lists are re-read after them.
     pub replay: Duration,
     /// Above this many changed containers, all containers are listed instead of a filtered list.
     pub max_filtered: usize,
@@ -110,7 +106,11 @@ async fn session(
     status: &mut impl FnMut(&Sink, FeedStatus),
     retry: &mut Duration,
 ) -> ApiError {
-    let mut events = api.events(SystemTime::now() - options.replay);
+    let now = match api.engine_time().await {
+        Ok(now) => now,
+        Err(error) => return error,
+    };
+    let mut events = api.events(now - options.replay);
     let snapshot = match snapshot(api).await {
         Ok(snapshot) => snapshot,
         Err(error) => return error,

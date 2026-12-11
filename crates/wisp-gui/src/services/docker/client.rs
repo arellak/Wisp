@@ -17,16 +17,19 @@ use bollard::{
     },
 };
 use futures_util::StreamExt;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::{
-    api::{ApiError, DockerApi, EventStream},
+    api::{ApiError, DockerApi, EngineClock, EventStream},
     events::{DockerEvent, EventType},
     oom_checks::{Listing, OomCheck, OomChecks},
 };
-use crate::state::resources::{
-    COMPOSE_PROJECT_LABEL, ComposeLabels, Container, ContainerState, Image, Network, PortMapping,
-    Protocol, Volume,
+use crate::state::{
+    resources::{
+        COMPOSE_PROJECT_LABEL, ComposeLabels, Container, ContainerState, Image, Network,
+        PortMapping, Protocol, Volume,
+    },
+    timestamp::Timestamp,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -70,6 +73,25 @@ impl BollardApi {
                 None
             }
         }
+    }
+}
+
+impl EngineClock for BollardApi {
+    /// `SystemTime` in `/info` is dockerd's `time.Now()`, the same clock that stamps events.
+    async fn engine_time(&self) -> Result<SystemTime, ApiError> {
+        debug!("Docker API: info");
+        let info = self.docker.info().await?;
+        let parsed = info.system_time.as_deref().and_then(Timestamp::parse);
+        Ok(match parsed {
+            Some(time) => time.to_system(),
+            None => {
+                warn!(
+                    system_time = ?info.system_time,
+                    "the engine reported no usable time, using the Windows clock",
+                );
+                SystemTime::now()
+            }
+        })
     }
 }
 

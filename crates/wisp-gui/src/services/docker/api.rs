@@ -13,10 +13,16 @@ pub enum ApiError {
     StreamEnded,
 }
 
+/// The engine's clock. The VM clock can lag behind Windows (#86), so anything sent to the engine
+/// as a point in time is taken from here, not from [`SystemTime::now`].
+pub trait EngineClock {
+    fn engine_time(&self) -> impl Future<Output = Result<SystemTime, ApiError>>;
+}
+
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<DockerEvent, ApiError>>>>;
 
 /// The Docker Engine API calls the GUI makes. Implemented over bollard in [`super::BollardApi`].
-pub trait DockerApi {
+pub trait DockerApi: EngineClock {
     /// Lists all containers, or only those with the given IDs.
     fn containers(
         &self,
@@ -29,7 +35,8 @@ pub trait DockerApi {
 
     fn networks(&self) -> impl Future<Output = Result<Vec<Network>, ApiError>>;
 
-    /// Streams container, image, volume and network events, replaying those since `since`.
+    /// Streams container, image, volume and network events, replaying those since `since`, a time
+    /// on the engine's clock.
     fn events(&self, since: SystemTime) -> EventStream;
 }
 

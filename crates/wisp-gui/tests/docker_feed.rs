@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -17,11 +18,18 @@ use wisp_gui::{
     services::{
         Sink, Update,
         docker::{
-            ApiError, ContainerAction, DockerApi, DockerEvent, EventStream, FeedOptions, feed,
+            ApiError, ContainerAction, DockerApi, DockerEvent, EngineClock, EventStream,
+            FeedOptions, feed,
         },
     },
     state::resources::{Container, ContainerState, FeedStatus, Image, Network, Resources, Volume},
 };
+
+/// Something that happens in the engine right after the containers were listed.
+struct AfterList {
+    event: DockerEvent,
+    containers: Vec<Container>,
+}
 
 #[derive(Default)]
 struct World {
@@ -29,6 +37,11 @@ struct World {
     calls: Vec<String>,
     unavailable: bool,
     streams: Vec<mpsc::UnboundedSender<Result<DockerEvent, ApiError>>>,
+    /// How far the engine's clock is behind the Windows clock.
+    lag: Duration,
+    /// Past events with their time on the engine's clock, replayed by `since`.
+    history: Vec<(SystemTime, DockerEvent)>,
+    after_list: Option<AfterList>,
 }
 
 #[derive(Clone, Default)]
@@ -69,6 +82,10 @@ impl FakeApi {
             .unwrap();
     }
 
+    fn engine_now(&self) -> SystemTime {
+        SystemTime::now() - self.0.borrow().lag
+    }
+
     fn drop_stream(&self) {
         self.0.borrow_mut().streams.clear();
     }
@@ -83,6 +100,13 @@ impl FakeApi {
     }
 }
 
+impl EngineClock for FakeApi {
+    async fn engine_time(&self) -> Result<SystemTime, ApiError> {
+        self.call("info".to_owned())?;
+        Ok(self.engine_now())
+    }
+}
+
 impl DockerApi for FakeApi {
     async fn containers(&self, ids: Option<&[String]>) -> Result<Vec<Container>, ApiError> {
         self.call(match ids {
@@ -90,6 +114,13 @@ impl DockerApi for FakeApi {
             None => "containers".to_owned(),
         })?;
         let all = self.0.borrow().containers.clone();
+        let after = self.0.borrow_mut().after_list.take();
+        if let Some(after) = after {
+            let at = self.engine_now();
+            let mut world = self.0.borrow_mut();
+            world.containers = after.containers;
+            world.history.push((at, after.event));
+        }
         Ok(match ids {
             Some(ids) => all.into_iter().filter(|c| ids.contains(&c.id)).collect(),
             None => all,
@@ -111,11 +142,35 @@ impl DockerApi for FakeApi {
         Ok(Vec::new())
     }
 
-    fn events(&self, _since: SystemTime) -> EventStream {
+    /// Like bollard, the subscription starts at the first poll; it replays what happened since
+    /// `since` by the engine's clock, at whole seconds like the Docker API.
+    fn events(&self, since: SystemTime) -> EventStream {
         self.0.borrow_mut().calls.push("events".to_owned());
         let (sender, mut receiver) = mpsc::unbounded_channel();
         self.0.borrow_mut().streams.push(sender);
-        Box::pin(stream::poll_fn(move |cx| receiver.poll_recv(cx)))
+        let world = self.0.clone();
+        let since = since
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut replay: Option<VecDeque<DockerEvent>> = None;
+        Box::pin(stream::poll_fn(move |cx| {
+            let replay = replay.get_or_insert_with(|| {
+                world
+                    .borrow()
+                    .history
+                    .iter()
+                    .filter(|(at, _)| {
+                        at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() >= since
+                    })
+                    .map(|(_, event)| event.clone())
+                    .collect()
+            });
+            match replay.pop_front() {
+                Some(event) => std::task::Poll::Ready(Some(Ok(event))),
+                None => receiver.poll_recv(cx),
+            }
+        }))
     }
 }
 
@@ -227,7 +282,14 @@ async fn a_stopped_engine_gets_no_docker_api_calls() {
             calls.sort();
             assert_eq!(
                 calls,
-                ["containers", "events", "images", "networks", "volumes"],
+                [
+                    "containers",
+                    "events",
+                    "images",
+                    "info",
+                    "networks",
+                    "volumes"
+                ],
             );
             let (statuses, batches) = h.sync();
             assert_eq!(statuses, [FeedStatus::Loading, FeedStatus::Live]);
@@ -335,7 +397,7 @@ async fn a_dropped_stream_reconnects_with_backoff_and_resyncs() {
                 .api
                 .take_calls()
                 .iter()
-                .filter(|call| *call == "events")
+                .filter(|call| *call == "info")
                 .count();
             assert_eq!(
                 attempts, 4,
@@ -406,6 +468,44 @@ async fn the_engine_stopping_during_a_retry_cancels_it() {
             assert!(h.api.calls().is_empty(), "{:?}", h.api.calls());
             let (statuses, _) = h.sync();
             assert_eq!(statuses.last(), Some(&FeedStatus::Idle));
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lagging_engine_clock_loses_no_event() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, false);
+            h.api
+                .set_containers(vec![container("web", ContainerState::Running)]);
+            {
+                let mut world = h.api.0.borrow_mut();
+                world.lag = Duration::from_secs(10);
+                world.after_list = Some(AfterList {
+                    event: DockerEvent::Container {
+                        id: "web".to_owned(),
+                        action: ContainerAction::Died,
+                    },
+                    containers: vec![container("web", ContainerState::Exited)],
+                });
+            }
+
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(500)).await;
+            h.sync();
+            assert_eq!(
+                h.states(),
+                [("web".to_owned(), ContainerState::Exited)],
+                "the event between the list and the subscription is replayed",
+            );
+            let calls = h.api.calls();
+            let position = |name: &str| calls.iter().position(|call| call == name).unwrap();
+            assert!(
+                position("info") < position("containers"),
+                "the engine's clock is read before the lists: {calls:?}",
+            );
         })
         .await;
 }
