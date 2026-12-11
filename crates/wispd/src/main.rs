@@ -1,5 +1,7 @@
+mod containers;
 mod daemon;
 mod docker;
+mod idle;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -25,7 +27,11 @@ use wisp_platform::{
     wsl::{DistroName, MountRoot, SharedHostPaths, WslBackend, WslBackendConfig, WslHostPaths},
 };
 
-use crate::daemon::{Daemon, publish_engine_states, sync_daemon_settings};
+use crate::{
+    containers::{DockerContainers, RestartMemo},
+    daemon::{Daemon, publish_engine_states, sync_daemon_settings},
+    idle::IdleMonitor,
+};
 
 #[cfg(windows)]
 fn serve_docker<U: Upstream>(args: &Args, relay: Arc<Relay<U>>) -> Option<JoinHandle<()>> {
@@ -115,11 +121,18 @@ fn backend_config(paths: &Paths, args: &Args) -> anyhow::Result<WslBackendConfig
     Ok(config)
 }
 
-fn eager_start_reason(config: &Config) -> Option<&'static str> {
-    config
-        .engine
-        .start_at_login
-        .then_some("engine.start_at_login")
+/// `engine.start_at_login`, or containers with a restart policy that ran when wispd last saw the
+/// engine and would come back with it (`engine.keep_running_with_restart_policies`, #37).
+fn eager_start_reason(config: &Config, memo: &RestartMemo) -> Option<&'static str> {
+    if config.engine.start_at_login {
+        Some("engine.start_at_login")
+    } else if config.engine.keep_running_with_restart_policies
+        && memo.restart_policy_containers() > 0
+    {
+        Some("containers with a restart policy were running")
+    } else {
+        None
+    }
 }
 
 async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result<()> {
@@ -143,7 +156,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let engine = Arc::new(Supervisor::new(backend, timeouts));
     let events = EventBus::new();
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
-    let eager = eager_start_reason(&config.borrow());
+    let memo = RestartMemo::new(paths.state_dir());
+    let eager = eager_start_reason(&config.borrow(), &memo);
     tokio::spawn({
         let engine = engine.clone();
         async move {
@@ -171,6 +185,16 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         upstream,
         Arc::new(PathRewriter::new(host_paths)),
     ));
+    let idle = tokio::spawn(
+        IdleMonitor::new(
+            engine.clone(),
+            relay.activity(),
+            DockerContainers::new(engine.clone()),
+            config.subscribe(),
+            Some(memo),
+        )
+        .run(),
+    );
     let docker = serve_docker(args, relay);
     let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
     let shutdown = Arc::new(Notify::new());
@@ -197,6 +221,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         docker.abort();
     }
     mount_root.abort();
+    idle.abort();
     daemon_sync.abort();
     publisher.abort();
     info!("wispd stopped");

@@ -18,7 +18,7 @@ lazy_start = true              # the first Docker API connection starts the engi
 start_at_login = false         # start the engine itself at login, not just wispd
 idle_timeout = "5m"            # stop the engine after this long without containers or clients; "0" = never
 start_timeout = "1m"           # give up starting the engine after this long (min 5s)
-keep_running_with_restart_policies = true  # containers with a restart policy keep the engine running
+keep_running_with_restart_policies = true  # start the engine with wispd when containers with a restart policy ran
 transport = "auto"             # auto | hvsocket | stdio: data path for the Docker API (ADR-011)
 
 [resources]
@@ -47,9 +47,18 @@ channel = "stable"             # stable | beta
 
 With `engine.lazy_start = true`, the first request on `\\.\pipe\wisp_engine` starts a stopped engine and is held until it is ready. Clients that connect during the start wait for the same start. Each gives up after `start_timeout` (plus two minutes when the engine is not installed yet) with HTTP 503 and a JSON body `{"message": "Wisp engine did not start within 60s; …"}`; a failed start gives every waiting client a 503 with the reason, and the next request tries again. With `false`, clients get HTTP 503 with "Wisp engine is stopped. Run `wisp start`." The engine state (`starting`, `running`, …) is published over IPC.
 
-`GET /_ping` and `HEAD /_ping` do not start a stopped engine: once wispd has seen one real ping answer, it answers pings itself with dockerd's last headers (`Api-Version`, `Ostype`, …), so the docker CLI negotiates the API version as usual and the request after the ping starts the engine. IDEs that poll `/_ping` therefore do not start the engine, and pings do not count as use for idle shutdown. Only the very first ping after wispd starts, before any answer is known, starts the engine. `/version`, `/info` and every other request start it and wait.
+`GET /_ping` and `HEAD /_ping` do not start a stopped engine: once wispd has seen one real ping answer, it answers pings itself with dockerd's last headers (`Api-Version`, `Ostype`, …), so the docker CLI negotiates the API version as usual and the request after the ping starts the engine. IDEs that poll `/_ping` therefore neither start the engine nor keep it running. Only the very first ping after wispd starts, before any answer is known, starts the engine. `/version`, `/info` and every other request start it and wait.
 
-`engine.start_at_login = true` starts the engine when wispd starts.
+The engine stops after `engine.idle_timeout` (`0` turns this off) when all of these hold for the whole period:
+
+- no running, paused or restarting containers (wispd asks dockerd every `idle_timeout / 5`, between 1 s and 30 s). A container in `restarting` state counts as running.
+- no Docker API request in flight: a pull, a build, `logs -f` or `events` keeps it running for as long as the response streams.
+- no open attach, exec or BuildKit session.
+- no request other than a ping started or ended.
+
+An idle keep-alive connection without a request does not count, so connection pools (Go SDK, IDEs) do not pin the engine; wispd closes those connections when the engine stops, and the client's next request starts it again. A request that arrives while the idle stop is under way waits for the stop to finish and then starts the engine. The stop is the same as `wisp stop`: wisp-agent stops dockerd and containerd, then the distro is terminated.
+
+`engine.keep_running_with_restart_policies = true` makes wispd start the engine when it starts (at login) if containers with a restart policy (`always`, `unless-stopped`, `on-failure`) were running the last time wispd looked, so dockerd brings them back as it would after a reboot with Docker Desktop. wispd keeps that count in `state\engine.json`. With `false`, such containers come back only when the engine starts for another reason. `engine.start_at_login = true` starts the engine with wispd regardless. Containers that run always keep the engine from idling, whatever this setting says.
 
 `engine.transport` picks how wispd reaches dockerd in the engine VM. `auto` uses Hyper-V sockets when the VM can be found and falls back to the stdio mux over the `wsl.exe` anchor otherwise (logged at start). `hvsocket` fails the start instead of falling back; `stdio` never tries Hyper-V sockets. Like the `[resources]` limits and `[docker.daemon]`, it is sent to the agent at each engine start, so a change applies on the next start or restart.
 
