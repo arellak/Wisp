@@ -128,6 +128,7 @@ methods! {
     GetConfig => "get_config",
     SetConfig(Box<Config>) => "set_config",
     GetVersion => "get_version",
+    GetEngineVersions => "get_engine_versions",
     Shutdown => "shutdown",
     ShowGui => "show_gui",
     GetStats => "get_stats",
@@ -141,6 +142,18 @@ pub enum Reply {
     Config(Box<Config>),
     Version(VersionInfo),
     Stats(Box<EngineStats>),
+    /// `None` while the engine is not running.
+    EngineVersions(Option<EngineVersions>),
+}
+
+/// What the running engine reports about itself, without a Docker API request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineVersions {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dockerd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub containerd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +358,7 @@ mod tests {
             Method::GetConfig,
             Method::SetConfig(Box::default()),
             Method::GetVersion,
+            Method::GetEngineVersions,
             Method::Shutdown,
             Method::ShowGui,
             Method::GetStats,
@@ -474,6 +488,18 @@ mod tests {
                 total: 2,
                 memory_max: Some(512 << 20),
             })),
+            ServerMessage::Response(Response {
+                id: 4,
+                outcome: Outcome::Result(Reply::EngineVersions(Some(EngineVersions {
+                    agent: "0.1.0".to_owned(),
+                    dockerd: Some("29.1.3".to_owned()),
+                    containerd: None,
+                }))),
+            }),
+            ServerMessage::Response(Response {
+                id: 5,
+                outcome: Outcome::Result(Reply::EngineVersions(None)),
+            }),
             ServerMessage::Event(Event::Log(LogLine {
                 level: LogLevel::Warn,
                 target: "wispd".to_owned(),

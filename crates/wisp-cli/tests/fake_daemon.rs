@@ -16,8 +16,8 @@ use wisp_cli::{
 };
 use wisp_core::{Config, EngineState, ErrorCode, Paths};
 use wisp_ipc::{
-    Endpoint, ErrorPayload, Event, EventBus, Handler, Instance, Method, PeerInfo, Reply, Server,
-    VersionInfo,
+    Endpoint, EngineVersions, ErrorPayload, Event, EventBus, Handler, Instance, Method, PeerInfo,
+    Reply, Server, VersionInfo,
 };
 use wisp_platform::wsl::DistroName;
 
@@ -57,6 +57,13 @@ impl Handler for Shared {
                 Ok(Reply::Ok)
             }
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
+            Method::GetEngineVersions => Ok(Reply::EngineVersions(
+                (*daemon.state.lock().unwrap() == EngineState::Running).then(|| EngineVersions {
+                    agent: "0.1.0".to_owned(),
+                    dockerd: Some("29.1.3".to_owned()),
+                    containerd: Some("v2.2.1".to_owned()),
+                }),
+            )),
             Method::StartEngine => {
                 set(EngineState::Starting);
                 set(EngineState::Running);
@@ -142,6 +149,40 @@ async fn status_reads_state_and_settings_from_wispd() {
     let settings = report.settings.unwrap();
     assert!(settings.lazy_start);
     assert_eq!(settings.idle_timeout, "5m");
+    daemon.stop().await;
+}
+
+/// GH-83: a Docker API request would count as engine use, so a status bar that runs `wisp status`
+/// more often than `idle_timeout` would keep the engine running for good.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_of_a_running_engine_sends_no_docker_api_request() {
+    let daemon = serve().await;
+    *daemon.daemon.state.lock().unwrap() = EngineState::Running;
+    let home = tempfile::tempdir().unwrap();
+    let session = session(&daemon.name, home.path());
+    let mut pipe = wisp_ipc::docker_pipe::DockerPipeListener::bind(&session.docker_pipe).unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = tokio::spawn({
+        let requests = requests.clone();
+        async move {
+            while pipe.accept().await.is_ok() {
+                requests.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let report = status::gather(&session).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    counter.abort();
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "status must not use the Docker API",
+    );
+    assert_eq!(report.docker_error, None);
+    let docker = report.docker.unwrap();
+    assert_eq!(docker.version, "29.1.3");
+    assert_eq!(docker.containerd.as_deref(), Some("v2.2.1"));
     daemon.stop().await;
 }
 

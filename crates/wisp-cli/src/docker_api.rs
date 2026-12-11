@@ -1,10 +1,9 @@
-//! Just enough of the Docker Engine API over the Wisp pipe for `status` and `doctor`.
-//! Callers only query a running engine: with `engine.lazy_start`, a request to a stopped
-//! engine would start it.
+//! Just enough of the Docker Engine API over the Wisp pipe for `doctor`. Callers only query a
+//! running engine: with `engine.lazy_start`, a request to a stopped engine would start it.
 
 use std::{io, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
@@ -34,8 +33,6 @@ pub enum DockerApiError {
     Http(#[from] HttpError),
     #[error("the connection closed before a response arrived")]
     NoResponse,
-    #[error("invalid Docker API JSON: {0}")]
-    Json(#[from] serde_json::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,20 +55,6 @@ impl Response {
 pub struct Ping {
     pub api_version: Option<String>,
     pub os_type: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DockerVersion {
-    #[serde(rename(deserialize = "Version"))]
-    pub version: String,
-    #[serde(rename(deserialize = "ApiVersion"))]
-    pub api_version: String,
-    #[serde(rename(deserialize = "Os"), default)]
-    pub os: String,
-    #[serde(rename(deserialize = "Arch"), default)]
-    pub arch: String,
-    #[serde(rename(deserialize = "KernelVersion"), default)]
-    pub kernel_version: String,
 }
 
 pub async fn get<S>(stream: S, path: &str) -> Result<Response, DockerApiError>
@@ -140,14 +123,6 @@ where
     })
 }
 
-pub async fn version_over<S>(stream: S) -> Result<DockerVersion, DockerApiError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let response = get(stream, "/version").await?;
-    Ok(serde_json::from_slice(&response.body)?)
-}
-
 #[cfg(windows)]
 pub async fn open(
     pipe: &str,
@@ -190,10 +165,6 @@ pub async fn ping(pipe: &str) -> Result<Ping, DockerApiError> {
     ping_over(open(pipe).await?).await
 }
 
-pub async fn version(pipe: &str) -> Result<DockerVersion, DockerApiError> {
-    version_over(open(pipe).await?).await
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncBufReadExt, duplex};
@@ -233,7 +204,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_decodes_a_chunked_body() {
+    async fn get_decodes_a_chunked_body() {
         let stream = serve(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
               1c\r\n{\"Version\":\"29.1.3\",\"ApiVers\r\n\
@@ -241,14 +212,10 @@ mod tests {
               0\r\n\r\n",
         )
         .await;
-        let version = version_over(stream).await.unwrap();
-        assert_eq!(version.version, "29.1.3");
-        assert_eq!(version.api_version, "1.52");
-        assert_eq!(version.kernel_version, "6.6");
-        assert_eq!(
-            serde_json::to_value(&version).unwrap()["api_version"],
-            "1.52",
-        );
+        let response = get(stream, "/version").await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(body["ApiVersion"], "1.52");
+        assert_eq!(body["KernelVersion"], "6.6");
     }
 
     #[tokio::test]

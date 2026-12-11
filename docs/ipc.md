@@ -45,11 +45,11 @@ Every message is one frame: a `u32` little-endian length, then that many bytes o
 The client's first message is `hello`. The server answers `hello_ack`, or an `error` and closes the connection.
 
 ```json
-{"type":"hello","protocol_version":{"major":1,"minor":0},"client":{"name":"wisp-cli","version":"0.1.0"}}
-{"type":"hello_ack","protocol_version":{"major":1,"minor":0},"server":{"name":"wispd","version":"0.1.0"}}
+{"type":"hello","protocol_version":{"major":1,"minor":1},"client":{"name":"wisp-cli","version":"0.1.0"}}
+{"type":"hello_ack","protocol_version":{"major":1,"minor":1},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.1 (1.1 added `get_engine_versions`). Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -101,7 +101,8 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `restart_engine` | | `"ok"` |
 | `get_config` | | `{"config": Config}` |
 | `set_config` | `Config` | `"ok"`; validated, then written atomically to `config.toml` |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":0}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":1}}}` |
+| `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | | `"ok"` (sent by a second `wispd --show`) |
 | `get_stats` | | `{"stats": EngineStats}`; `engine_not_running` while the engine is stopped (since 1.1) |
@@ -119,6 +120,8 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 - `vm_memory` is the VM's `MemTotal`. On WSL the VM is shared with the user's other distros.
 - `oom_kills` counts processes killed at the limit since the engine started.
 - `last_reclaim` is the last memory reclaim (#39); the `vm_working_set_*` values are the `vmmemWSL` working set, which includes other distros.
+
+`EngineVersions` is what wisp-agent read from dockerd's `/version` when dockerd started: `{"agent": "0.1.0", "dockerd": "29.1.3", "containerd": "v2.2.1"}`; `dockerd` and `containerd` are missing when the agent could not read them. wispd asks the agent over its control channel, not through the Docker API relay, so reading it is not engine use and does not keep an idle engine running; `wisp status` uses it for that reason. A wispd older than 1.1 answers `unknown_method`.
 
 `Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). `set_config` rejects unknown fields with `invalid_argument`, so a setting the daemon does not know is never silently dropped. `docker.daemon` is the exception: it is a `daemon.json` object, and keys without a typed field pass through. A `docker.daemon` value with the wrong JSON type is rejected with `invalid_argument`; one that sets a key Wisp owns or would break the engine with `config_invalid`, and the message names the key ([config.md](config.md#engine-settings-dockerdaemon)). A `Config` read with `get_config` ignores unknown fields (see below).
 

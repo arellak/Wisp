@@ -6,11 +6,13 @@ use tokio::{
 };
 use tracing::{info, warn};
 use wisp_agent_proto::{
-    Reply as AgentReply, Request,
+    Reply as AgentReply, Request, Versions,
     daemon::{self, ApplyMode, DaemonSettings},
 };
 use wisp_core::{Config, EngineState, ErrorCode, resources::EngineStats};
-use wisp_ipc::{ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo};
+use wisp_ipc::{
+    EngineVersions, ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo,
+};
 use wisp_platform::{EngineHost, HostError, engine::AgentControl};
 
 use crate::resources::{ResourceState, request_stats};
@@ -82,6 +84,30 @@ impl<H: EngineHost> Daemon<H> {
             .map_err(|e| ErrorPayload::from_error(&e))?;
         Ok(self.resources.engine_stats(&stats))
     }
+
+    /// Asks wisp-agent, which read dockerd's `/version` when dockerd started. Going through
+    /// the relay instead would count as engine use and keep an idle engine running (GH-83).
+    async fn engine_versions(&self) -> Result<Option<EngineVersions>, ErrorPayload> {
+        let Some(control) = self.engine.control() else {
+            return Ok(None);
+        };
+        match control.request(Request::Health).await {
+            Ok(AgentReply::Health(health)) => Ok(Some(engine_versions(health.versions))),
+            Ok(other) => Err(ErrorPayload::new(
+                ErrorCode::AgentProtocol,
+                format!("unexpected reply to health: {other:?}"),
+            )),
+            Err(e) => Err(ErrorPayload::from_error(&e)),
+        }
+    }
+}
+
+fn engine_versions(versions: Versions) -> EngineVersions {
+    EngineVersions {
+        agent: versions.agent,
+        dockerd: versions.dockerd,
+        containerd: versions.containerd,
+    }
 }
 
 fn engine_reply(result: Result<(), HostError>) -> Result<Reply, ErrorPayload> {
@@ -101,6 +127,7 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::SetConfig(config) => self.set_config(*config).await.map(|()| Reply::Ok),
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
             Method::GetStats => self.stats().await.map(|s| Reply::Stats(Box::new(s))),
+            Method::GetEngineVersions => self.engine_versions().await.map(Reply::EngineVersions),
             Method::Shutdown => {
                 info!("shutdown requested over IPC");
                 self.shutdown.notify_one();
@@ -194,6 +221,17 @@ mod tests {
     impl AgentControl for StubControl {
         fn request(&self, request: Request) -> RequestFuture<'_> {
             Box::pin(async move {
+                if matches!(request, Request::Health) {
+                    return Ok(AgentReply::Health(wisp_agent_proto::Health {
+                        containerd: Default::default(),
+                        dockerd: Default::default(),
+                        versions: Versions {
+                            agent: "0.1.0".to_owned(),
+                            dockerd: Some("29.1.3".to_owned()),
+                            containerd: Some("v2.2.1".to_owned()),
+                        },
+                    }));
+                }
                 self.0.lock().unwrap().push(request);
                 Ok(AgentReply::Daemon(daemon::DaemonChange {
                     mode: ApplyMode::Reload,
@@ -287,6 +325,26 @@ mod tests {
             daemon.handle(Method::GetState).await.unwrap(),
             Reply::State(EngineState::NotInstalled),
         );
+    }
+
+    #[tokio::test]
+    async fn reports_the_engine_versions_from_the_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        assert_eq!(
+            daemon.handle(Method::GetEngineVersions).await.unwrap(),
+            Reply::EngineVersions(None),
+        );
+        engine.start().await.unwrap();
+        let Reply::EngineVersions(Some(versions)) =
+            daemon.handle(Method::GetEngineVersions).await.unwrap()
+        else {
+            panic!("a running engine reports its versions");
+        };
+        assert_eq!(versions.dockerd.as_deref(), Some("29.1.3"));
+        assert_eq!(versions.containerd.as_deref(), Some("v2.2.1"));
+        assert!(engine.control.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

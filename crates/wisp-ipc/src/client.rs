@@ -24,9 +24,9 @@ use crate::{
     codec::{self, CodecError, read_frame, read_message, write_message},
     endpoint::Endpoint,
     protocol::{
-        ClientMessage, ErrorPayload, Event, Hello, HelloAck, Method, Outcome, PROTOCOL_VERSION,
-        PeerInfo, ProtocolVersion, Rejection, Reply, RequestId, Response, ServerMessage, Topic,
-        VersionInfo, decode_server_message,
+        ClientMessage, EngineVersions, ErrorPayload, Event, Hello, HelloAck, Method, Outcome,
+        PROTOCOL_VERSION, PeerInfo, ProtocolVersion, Rejection, Reply, RequestId, Response,
+        ServerMessage, Topic, VersionInfo, decode_server_message,
     },
     transport::{self, ConnectError},
 };
@@ -317,6 +317,16 @@ impl Client {
             Reply::Stats(stats) => Ok(*stats),
             _ => Err(ClientError::UnexpectedReply {
                 method: Method::GetStats.name(),
+            }),
+        }
+    }
+
+    /// `None` while the engine is not running.
+    pub async fn get_engine_versions(&self) -> Result<Option<EngineVersions>, ClientError> {
+        match self.request(Method::GetEngineVersions).await? {
+            Reply::EngineVersions(versions) => Ok(versions),
+            _ => Err(ClientError::UnexpectedReply {
+                method: Method::GetEngineVersions.name(),
             }),
         }
     }

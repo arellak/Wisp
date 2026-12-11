@@ -15,9 +15,9 @@ pub use codec::{CodecError, MAX_FRAME_LEN};
 pub use endpoint::{Endpoint, EndpointError};
 pub use launcher::{Connected, DaemonLauncher, LaunchError, connect_or_launch};
 pub use protocol::{
-    ClientMessage, ErrorPayload, Event, Hello, HelloAck, LogLevel, LogLine, Method, Outcome,
-    PROTOCOL_VERSION, PeerInfo, ProtocolVersion, Reply, RequestId, Response, ServerMessage, Topic,
-    VersionInfo,
+    ClientMessage, EngineVersions, ErrorPayload, Event, Hello, HelloAck, LogLevel, LogLine, Method,
+    Outcome, PROTOCOL_VERSION, PeerInfo, ProtocolVersion, Reply, RequestId, Response,
+    ServerMessage, Topic, VersionInfo,
 };
 pub use server::{EventBus, Handler, Instance, Server, ServerError, acquire};
 pub use transport::Listener;

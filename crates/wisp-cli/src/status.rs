@@ -1,13 +1,12 @@
 use serde::Serialize;
 use wisp_core::{
-    ByteSize, Config, EngineState, HasErrorCode,
+    ByteSize, Config, EngineState, ErrorCode, HasErrorCode,
     config::{EngineTransport, ReclaimMode, SizeLimit},
     resources::EngineStats,
 };
-use wisp_ipc::Client;
+use wisp_ipc::{Client, EngineVersions};
 
 use crate::{
-    docker_api::{self, DockerVersion},
     output::{Painter, Table, Tone},
     session::Session,
 };
@@ -22,6 +21,33 @@ pub struct StatusReport {
     pub settings: Option<SettingsSummary>,
     /// `/wisp` in the engine VM, while it runs.
     pub usage: Option<EngineStats>,
+}
+
+/// The engine's versions as wisp-agent reports them through wispd. Status never sends a Docker
+/// API request: it would count as engine use and keep an idle engine running (GH-83).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DockerVersion {
+    pub version: String,
+    pub containerd: Option<String>,
+    pub agent: String,
+}
+
+impl DockerVersion {
+    /// `None` when dockerd did not report its version.
+    pub fn from_engine(versions: EngineVersions) -> Option<Self> {
+        Some(Self {
+            version: versions.dockerd?,
+            containerd: versions.containerd,
+            agent: versions.agent,
+        })
+    }
+
+    fn summary(&self) -> String {
+        match &self.containerd {
+            Some(containerd) => format!("{}, containerd {containerd}", self.version),
+            None => self.version.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,8 +116,9 @@ pub async fn gather(session: &Session) -> StatusReport {
     };
     fill_from_daemon(&mut report, &client).await;
     if report.engine == Some(EngineState::Running) {
-        match docker_api::version(&session.docker_pipe).await {
-            Ok(version) => report.docker = Some(version),
+        match client.get_engine_versions().await {
+            Ok(versions) => report.docker = versions.and_then(DockerVersion::from_engine),
+            Err(e) if e.code() == ErrorCode::UnknownMethod => {}
             Err(e) => report.docker_error = Some(e.to_string()),
         }
     }
@@ -167,13 +194,7 @@ pub fn render(report: &StatusReport, painter: Painter) -> String {
         table.row("engine", text);
     }
     if let Some(docker) = &report.docker {
-        table.row(
-            "docker",
-            format!(
-                "{} (API {}), {}/{}, kernel {}",
-                docker.version, docker.api_version, docker.os, docker.arch, docker.kernel_version,
-            ),
-        );
+        table.row("docker", docker.summary());
     } else if let Some(error) = &report.docker_error {
         table.row("docker", painter.paint(Tone::Bad, error));
     }
@@ -254,10 +275,8 @@ mod tests {
             engine: Some(EngineState::Running),
             docker: Some(DockerVersion {
                 version: "29.1.3".to_owned(),
-                api_version: "1.52".to_owned(),
-                os: "linux".to_owned(),
-                arch: "amd64".to_owned(),
-                kernel_version: "6.6.87".to_owned(),
+                containerd: Some("v2.2.1".to_owned()),
+                agent: "0.1.0".to_owned(),
             }),
             docker_error: None,
             settings: Some(SettingsSummary::from_config(&config)),
@@ -281,7 +300,7 @@ mod tests {
             text,
             "wispd      running (version 0.1.0, protocol 1.0)\n\
              engine     running\n\
-             docker     29.1.3 (API 1.52), linux/amd64, kernel 6.6.87\n\
+             docker     29.1.3, containerd v2.2.1\n\
              memory     300MiB of 4GiB\n\
              transport  auto\n\
              resources  memory max 4GiB, 2 CPUs, reclaim gentle\n\
@@ -307,6 +326,18 @@ mod tests {
             text.contains("resources  memory max half the VM, reclaim gentle\n"),
             "{text}",
         );
+    }
+
+    #[test]
+    fn engine_versions_without_dockerd_show_no_docker_row() {
+        let versions = |dockerd: Option<&str>| EngineVersions {
+            agent: "0.1.0".to_owned(),
+            dockerd: dockerd.map(str::to_owned),
+            containerd: None,
+        };
+        assert_eq!(DockerVersion::from_engine(versions(None)), None);
+        let docker = DockerVersion::from_engine(versions(Some("29.1.3"))).unwrap();
+        assert_eq!(docker.summary(), "29.1.3");
     }
 
     #[test]
