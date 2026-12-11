@@ -13,6 +13,7 @@ use crate::{docker_api, facts::BindMounts};
 #[serde(rename_all = "PascalCase")]
 struct Container {
     mounts: Option<Vec<Mount>>,
+    ports: Option<Vec<crate::ports::Port>>,
 }
 
 #[derive(Deserialize)]
@@ -23,7 +24,21 @@ struct Mount {
     source: Option<String>,
 }
 
-pub(crate) async fn probe(pipe: &str, threshold_mib: u32) -> Option<BindMounts> {
+pub(crate) async fn probe(
+    pipe: &str,
+    threshold_mib: Option<u32>,
+) -> Option<(Option<BindMounts>, crate::facts::PublishedPorts)> {
+    let stream = docker_api::open(pipe).await.ok()?;
+    let response = docker_api::get(stream, "/containers/json").await.ok()?;
+    let containers: Vec<Container> = serde_json::from_slice(&response.body).ok()?;
+    let ports = containers.iter().flat_map(|c| c.ports.iter().flatten());
+    let (mounts, published) =
+        tokio::join!(scan(&containers, threshold_mib), crate::ports::probe(ports),);
+    Some((mounts, published))
+}
+
+async fn scan(containers: &[Container], threshold_mib: Option<u32>) -> Option<BindMounts> {
+    let threshold_mib = threshold_mib?;
     if threshold_mib == 0 {
         return Some(BindMounts {
             threshold_mib,
@@ -31,10 +46,7 @@ pub(crate) async fn probe(pipe: &str, threshold_mib: u32) -> Option<BindMounts> 
             incomplete: false,
         });
     }
-    let stream = docker_api::open(pipe).await.ok()?;
-    let response = docker_api::get(stream, "/containers/json").await.ok()?;
-    let containers: Vec<Container> = serde_json::from_slice(&response.body).ok()?;
-    let paths = sources(&containers);
+    let paths = sources(containers);
     tokio::task::spawn_blocking(move || measure(paths, threshold_mib))
         .await
         .ok()
@@ -200,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_scan_needs_no_engine() {
-        assert_eq!(probe("unused", 0).await.unwrap().threshold_mib, 0);
+        assert_eq!(scan(&[], Some(0)).await.unwrap().threshold_mib, 0);
     }
 
     #[test]

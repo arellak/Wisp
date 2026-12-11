@@ -77,15 +77,17 @@ pub async fn gather(session: &Target) -> Facts {
     };
     let config_path = session.paths.config_file();
     let config = Config::load(&config_path);
-    let bind_mounts = match (&ping, &config) {
-        (PingFacts::Answered(_), Ok(loaded)) => {
-            crate::containers::probe(
-                &session.docker_pipe,
-                loaded.config.docker.bind_mount_warn_mib,
-            )
-            .await
+    let (bind_mounts, published_ports) = if matches!(ping, PingFacts::Answered(_)) {
+        let limit = config
+            .as_ref()
+            .ok()
+            .map(|loaded| loaded.config.docker.bind_mount_warn_mib);
+        match crate::containers::probe(&session.docker_pipe, limit).await {
+            Some((mounts, ports)) => (mounts, Some(ports)),
+            None => (None, None),
         }
-        _ => None,
+    } else {
+        (None, None)
     };
     let docker_cli = docker_cli(session);
     Facts {
@@ -96,6 +98,7 @@ pub async fn gather(session: &Target) -> Facts {
             registration,
         },
         bind_mounts,
+        published_ports,
         config: config
             .map(|loaded| loaded.unknown_keys)
             .map_err(|e| Problem::new(e.code(), e.to_string())),

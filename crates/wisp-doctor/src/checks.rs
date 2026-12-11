@@ -36,6 +36,7 @@ pub enum CheckId {
     EnginePipe,
     EnginePing,
     BindMounts,
+    PublishedPorts,
     DockerContext,
     DefaultPipe,
     DockerCli,
@@ -57,6 +58,7 @@ impl CheckId {
             Self::EnginePipe => "Docker API pipe",
             Self::EnginePing => "Docker API ping",
             Self::BindMounts => "Windows bind mounts",
+            Self::PublishedPorts => "Published ports",
             Self::DockerContext => "docker context",
             Self::DefaultPipe => "docker_engine pipe",
             Self::DockerCli => "docker CLI",
@@ -130,7 +132,39 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
     checks.push(creds_store(&facts.docker_config, &facts.docker_cli));
     checks.push(docker_desktop(&facts.docker_desktop));
     checks.push(bind_mounts(facts));
+    checks.push(published_ports(facts));
     checks
+}
+
+fn published_ports(facts: &Facts) -> Check {
+    let id = CheckId::PublishedPorts;
+    let Some(ports) = &facts.published_ports else {
+        return Check::skipped(id, "requires a list of running containers");
+    };
+    let counts = format!(
+        "{} TCP reachable, {} failed, {} untested",
+        ports.reachable,
+        ports.failed.len(),
+        ports.skipped,
+    );
+    if !ports.failed.is_empty() {
+        let failed = ports
+            .failed
+            .iter()
+            .take(5)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Check::warn(id, format!("{counts}. Connection failed at {failed}")).hint(
+            "Check docker port, the listener inside the container, WSL forwarding and firewall rules.",
+        );
+    }
+    if ports.skipped > 0 {
+        return Check::skipped(id, counts).hint(
+            "Test non-loopback binds, UDP and any remaining ports with the application's client.",
+        );
+    }
+    Check::ok(id, counts)
 }
 
 fn bind_mounts(facts: &Facts) -> Check {

@@ -121,6 +121,13 @@ pub struct DockerDesktopFacts {
     pub running: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublishedPorts {
+    pub reachable: usize,
+    pub failed: Vec<std::net::SocketAddr>,
+    pub skipped: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindMounts {
     pub threshold_mib: u32,
@@ -139,6 +146,7 @@ pub struct Facts {
     pub engine_pipe: PipeFacts,
     pub ping: PingFacts,
     pub bind_mounts: Option<BindMounts>,
+    pub published_ports: Option<PublishedPorts>,
     pub context: Result<ContextReport, Problem>,
     pub docker_config: Result<DockerConfigFacts, Problem>,
     pub default_pipe: PipeFacts,
