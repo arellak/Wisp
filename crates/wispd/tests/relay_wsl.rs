@@ -408,6 +408,50 @@ async fn check_host_http(docker: &Docker, port: u16) {
     assert_eq!(output.stdout, b"wisp-host");
 }
 
+async fn check_reset(client: &Client, docker: &Docker, distro: &str) {
+    assert!(distro.starts_with("wisp-test-relay-"));
+    let name = wisp_platform::wsl::DistroName::new(distro).unwrap();
+    assert!(wisp_platform::wsl::cli::is_registered(&name).await.unwrap());
+    let run = |args: &[&str]| tokio::task::block_in_place(|| docker.run(args));
+    let volume = "wisp-test-before-reset";
+    let container = "wisp-test-reset-container";
+    run(&["volume", "create", volume]);
+    run(&[
+        "create",
+        "--name",
+        container,
+        "-v",
+        &format!("{volume}:/data"),
+        "alpine",
+        "true",
+    ]);
+
+    assert!(client.reset_engine("PURGE WISP".into()).await.is_err());
+    assert!(client.purge_engine("RESET WISP".into()).await.is_err());
+    run(&["container", "inspect", "--format", "{{.Id}}", container]);
+    run(&["volume", "inspect", "--format", "{{.Name}}", volume]);
+
+    client.reset_engine("RESET WISP".into()).await.unwrap();
+    assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
+    for args in [
+        &["ps", "--all", "--quiet"][..],
+        &["image", "ls", "--all", "--quiet"],
+        &["volume", "ls", "--quiet"],
+    ] {
+        let listing = run(args);
+        assert!(listing.trim().is_empty(), "{args:?} after reset: {listing}");
+    }
+    run(&["volume", "create", volume]);
+    assert!(
+        run(&["volume", "ls", "--quiet"])
+            .lines()
+            .any(|v| v == volume)
+    );
+    client.purge_engine("PURGE WISP".into()).await.unwrap();
+    assert_eq!(client.get_state().await.unwrap(), EngineState::NotInstalled);
+    assert!(!wisp_platform::wsl::cli::is_registered(&name).await.unwrap());
+}
+
 fn build_big_image(docker: &Docker) {
     let context = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -527,6 +571,11 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
 
     let docker = Docker::new(&pipe);
+    if std::env::var("WISP_TEST_RESET").as_deref() == Ok("1") {
+        check_reset(&client, &docker, &guard.distro).await;
+        client.shutdown().await.unwrap();
+        return;
+    }
     if let Ok(port) = std::env::var("WISP_TEST_HOST_HTTP_PORT") {
         check_host_http(&docker, port.parse().unwrap()).await;
         client.shutdown().await.unwrap();
