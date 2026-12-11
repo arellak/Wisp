@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use wisp_core::{Config, EngineState};
+use wisp_core::{ByteSize, Config, EngineState, resources::OomEvent};
 use wisp_platform::tray::{Notice, NoticeLevel};
 
 /// A start that takes at least this long gets a notification when it completes.
@@ -87,6 +87,28 @@ impl Notifier {
                 "Nothing used it for {}. The next Docker command starts it again.",
                 wisp_core::duration::format(idle_timeout),
             ),
+        })
+    }
+}
+
+impl Notifier {
+    pub fn on_oom(event: &OomEvent, settings: NoticeSettings) -> Option<Notice> {
+        let processes = match event.kills {
+            1 => "a process".to_owned(),
+            kills => format!("{kills} processes"),
+        };
+        let body = match event.memory_max {
+            Some(max) => format!(
+                "Out of memory: the kernel stopped {processes} at the engine's limit of {} \
+                 (resources.memory_max).",
+                ByteSize(max),
+            ),
+            None => format!("Out of memory: the kernel stopped {processes} in the engine."),
+        };
+        settings.enabled.then(|| Notice {
+            level: NoticeLevel::Warning,
+            title: "A container ran out of memory".to_owned(),
+            body,
         })
     }
 }
@@ -182,6 +204,36 @@ mod tests {
         let mut notifier = Notifier::new(EngineState::Running, now, SLOW_START);
         assert_eq!(notifier.on_state(&failed("x"), now, off), None);
         assert_eq!(Notifier::on_idle_stop(Duration::from_secs(300), off), None);
+    }
+
+    #[test]
+    fn oom_kills_are_announced_with_the_limit() {
+        let event = OomEvent {
+            kills: 1,
+            total: 3,
+            memory_max: Some(512 << 20),
+        };
+        let notice = Notifier::on_oom(&event, ON).unwrap();
+        assert_eq!(notice.level, NoticeLevel::Warning);
+        assert_eq!(
+            notice.body,
+            "Out of memory: the kernel stopped a process at the engine's limit of 512MiB \
+             (resources.memory_max).",
+        );
+        let unlimited = OomEvent {
+            kills: 2,
+            memory_max: None,
+            ..event
+        };
+        assert_eq!(
+            Notifier::on_oom(&unlimited, ON).unwrap().body,
+            "Out of memory: the kernel stopped 2 processes in the engine.",
+        );
+        let off = NoticeSettings {
+            enabled: false,
+            idle_stop: true,
+        };
+        assert_eq!(Notifier::on_oom(&event, off), None);
     }
 
     #[test]

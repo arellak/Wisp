@@ -25,7 +25,7 @@ use wisp_engine::{
     PathRewriter,
     relay::{EngineUpstream, Relay, Upstream},
 };
-use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui};
+use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui, Topic};
 use wisp_platform::{
     EngineHost,
     engine::{AgentSettings, CarrierConnector, Supervisor, Timeouts},
@@ -39,6 +39,7 @@ use crate::{
     gui::{ExeLauncher, GuiControl, OpenGui, STARTUP_GRACE},
     idle::IdleMonitor,
     resources::{ResourceMonitor, ResourceState},
+    tray::TraySources,
 };
 
 #[cfg(windows)]
@@ -231,7 +232,11 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         gui.clone(),
         shutdown.clone(),
         config.subscribe(),
-        idle_stops,
+        TraySources {
+            idle_stops,
+            memory: resource_state.engine_memory(),
+            oom: events.subscribe(Topic::Oom),
+        },
     );
     if args.show
         && let Err(e) = gui.show(ShowGui::default())

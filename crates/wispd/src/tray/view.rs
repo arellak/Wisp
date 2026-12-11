@@ -1,5 +1,7 @@
-use wisp_core::EngineState;
+use wisp_core::{ByteSize, EngineState};
 use wisp_platform::tray::{CommandId, MenuEntry};
+
+use crate::resources::EngineMemory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -92,8 +94,21 @@ pub fn status(state: &EngineState) -> String {
     }
 }
 
-pub fn tooltip(state: &EngineState) -> String {
-    format!("Wisp: {}", status(state))
+pub fn tooltip(state: &EngineState, memory: Option<EngineMemory>) -> String {
+    match (state, memory) {
+        (EngineState::Running, Some(memory)) => {
+            format!("Wisp: {}, {}", status(state), memory_text(memory))
+        }
+        _ => format!("Wisp: {}", status(state)),
+    }
+}
+
+fn memory_text(memory: EngineMemory) -> String {
+    let current = ByteSize(memory.current);
+    match memory.max {
+        Some(max) => format!("{current} of {} memory", ByteSize(max)),
+        None => format!("{current} memory"),
+    }
 }
 
 const STATUS_MENU_CHARS: usize = 60;
@@ -213,7 +228,30 @@ mod tests {
                 .collect();
             assert_eq!(defaults, [Action::Open]);
         }
-        assert_eq!(tooltip(&EngineState::Running), "Wisp: Engine running",);
+        assert_eq!(tooltip(&EngineState::Running, None), "Wisp: Engine running");
+        let memory = EngineMemory {
+            current: 412 << 20,
+            max: Some(4 << 30),
+        };
+        assert_eq!(
+            tooltip(&EngineState::Running, Some(memory)),
+            "Wisp: Engine running, 412MiB of 4GiB memory",
+        );
+        assert_eq!(
+            tooltip(
+                &EngineState::Running,
+                Some(EngineMemory {
+                    max: None,
+                    ..memory
+                }),
+            ),
+            "Wisp: Engine running, 412MiB memory",
+        );
+        assert_eq!(
+            tooltip(&EngineState::Stopping, Some(memory)),
+            "Wisp: Engine stopping…",
+            "memory is shown only while the engine runs",
+        );
         assert_eq!(
             status(&failed()),
             "Engine failed: dockerd did not answer within 60s",

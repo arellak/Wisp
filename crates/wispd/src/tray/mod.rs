@@ -1,5 +1,5 @@
 //! The tray icon (#44): engine state at a glance, engine control, the way into the GUI, and
-//! notifications for failures, slow starts and (opt-in) idle stops.
+//! notifications for failures, slow starts, OOM kills and (opt-in) idle stops.
 
 mod icon;
 mod notices;
@@ -8,18 +8,22 @@ mod view;
 use std::{sync::Arc, time::Instant};
 
 use tokio::{
-    sync::{Notify, mpsc, watch},
+    sync::{
+        Notify,
+        broadcast::{self, error::RecvError},
+        mpsc, watch,
+    },
     task::JoinHandle,
 };
 use tracing::{info, warn};
-use wisp_core::{Config, EngineState};
-use wisp_ipc::{GuiPage, ShowGui};
+use wisp_core::{Config, EngineState, resources::OomEvent};
+use wisp_ipc::{Event, GuiPage, ShowGui};
 use wisp_platform::{
     EngineHost,
     tray::{Notice, NoticeLevel, Tray, TrayEvent, TrayModel},
 };
 
-use crate::gui::OpenGui;
+use crate::{gui::OpenGui, resources::EngineMemory};
 
 pub use notices::{NoticeSettings, Notifier, SLOW_START};
 pub use view::{Action, IconKind};
@@ -51,12 +55,20 @@ impl TrayShell for Tray {
 /// open dialog never delays wispd's exit.
 pub type Confirm = fn(&str, &str) -> bool;
 
-pub fn model(state: &EngineState, icon_size: u32) -> TrayModel {
+pub fn model(state: &EngineState, memory: Option<EngineMemory>, icon_size: u32) -> TrayModel {
     TrayModel {
         icon: icon::render(IconKind::from(state), icon_size),
-        tooltip: view::tooltip(state),
+        tooltip: view::tooltip(state, memory),
         menu: view::menu(state),
     }
+}
+
+/// What the tray follows besides the engine state.
+pub struct TraySources {
+    pub idle_stops: watch::Receiver<u64>,
+    pub memory: watch::Receiver<Option<EngineMemory>>,
+    /// The `oom` topic of the IPC event bus.
+    pub oom: broadcast::Receiver<Event>,
 }
 
 pub struct TrayController<H, S> {
@@ -67,6 +79,8 @@ pub struct TrayController<H, S> {
     shell: S,
     notifier: Notifier,
     confirm: Confirm,
+    state: EngineState,
+    memory: Option<EngineMemory>,
 }
 
 impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
@@ -78,7 +92,8 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         shell: S,
         confirm: Confirm,
     ) -> Self {
-        let notifier = Notifier::new(engine.state(), Instant::now(), SLOW_START);
+        let state = engine.state();
+        let notifier = Notifier::new(state.clone(), Instant::now(), SLOW_START);
         Self {
             engine,
             gui,
@@ -87,7 +102,14 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             shell,
             notifier,
             confirm,
+            state,
+            memory: None,
         }
+    }
+
+    fn redraw(&self) {
+        self.shell
+            .update(model(&self.state, self.memory, self.shell.icon_size()));
     }
 
     fn settings(&self) -> NoticeSettings {
@@ -95,11 +117,23 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     }
 
     pub fn on_state(&mut self, state: &EngineState) {
-        self.shell.update(model(state, self.shell.icon_size()));
+        self.state = state.clone();
+        self.redraw();
         if let Some(notice) = self
             .notifier
             .on_state(state, Instant::now(), self.settings())
         {
+            self.shell.notify(notice);
+        }
+    }
+
+    pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
+        self.memory = memory;
+        self.redraw();
+    }
+
+    pub fn on_oom(&self, event: &OomEvent) {
+        if let Some(notice) = Notifier::on_oom(event, self.settings()) {
             self.shell.notify(notice);
         }
     }
@@ -189,9 +223,10 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     pub async fn run_loop(
         mut self,
         mut events: mpsc::UnboundedReceiver<TrayEvent>,
-        mut idle_stops: watch::Receiver<u64>,
+        mut sources: TraySources,
     ) {
         let mut states = self.engine.subscribe();
+        self.memory = *sources.memory.borrow_and_update();
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
         loop {
@@ -203,7 +238,16 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                     let state = states.borrow_and_update().clone();
                     self.on_state(&state);
                 }
-                Ok(()) = idle_stops.changed() => self.on_idle_stop(),
+                Ok(()) = sources.idle_stops.changed() => self.on_idle_stop(),
+                Ok(()) = sources.memory.changed() => {
+                    let memory = *sources.memory.borrow_and_update();
+                    self.on_memory(memory);
+                }
+                received = sources.oom.recv() => match received {
+                    Ok(Event::Oom(event)) => self.on_oom(&event),
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
                 event = events.recv() => match event {
                     Some(event) => self.on_event(event),
                     None => return,
@@ -219,7 +263,7 @@ pub fn spawn<H: EngineHost>(
     gui: Arc<dyn OpenGui>,
     shutdown: Arc<Notify>,
     config: watch::Receiver<Config>,
-    idle_stops: watch::Receiver<u64>,
+    sources: TraySources,
 ) -> Option<JoinHandle<()>> {
     if !config.borrow().ui.tray {
         info!("the tray icon is turned off (ui.tray = false)");
@@ -243,7 +287,7 @@ pub fn spawn<H: EngineHost>(
         tray,
         wisp_platform::tray::confirm,
     );
-    Some(tokio::spawn(controller.run_loop(events, idle_stops)))
+    Some(tokio::spawn(controller.run_loop(events, sources)))
 }
 
 #[cfg(test)]
@@ -391,11 +435,11 @@ mod tests {
 
     #[test]
     fn the_model_follows_the_state() {
-        let running = model(&EngineState::Running, 20);
+        let running = model(&EngineState::Running, None, 20);
         assert_eq!(running.icon, icon::render(IconKind::Running, 20));
         assert_eq!(running.tooltip, "Wisp: Engine running");
         assert_eq!(running.menu, view::menu(&EngineState::Running));
-        assert_ne!(model(&EngineState::Stopped, 20).icon, running.icon);
+        assert_ne!(model(&EngineState::Stopped, None, 20).icon, running.icon);
     }
 
     #[tokio::test]
@@ -519,7 +563,14 @@ mod tests {
         let h = harness(EngineState::Stopped, yes);
         let (events, receiver) = mpsc::unbounded_channel();
         let (idle, idle_stops) = watch::channel(0u64);
-        let task = tokio::spawn(h.controller.run_loop(receiver, idle_stops));
+        let (memory, memory_updates) = watch::channel(None);
+        let bus = wisp_ipc::EventBus::new();
+        let sources = TraySources {
+            idle_stops,
+            memory: memory_updates,
+            oom: bus.subscribe(wisp_ipc::Topic::Oom),
+        };
+        let task = tokio::spawn(h.controller.run_loop(receiver, sources));
         eventually(|| !tooltips(&h.shell).is_empty()).await;
         assert_eq!(tooltips(&h.shell), ["Wisp: Engine stopped"]);
 
@@ -529,6 +580,31 @@ mod tests {
         eventually(|| {
             tooltips(&h.shell).last().map(String::as_str) == Some("Wisp: Engine running")
                 && !h.gui.requests.lock().unwrap().is_empty()
+        })
+        .await;
+
+        memory.send_replace(Some(EngineMemory {
+            current: 300 << 20,
+            max: Some(1 << 30),
+        }));
+        eventually(|| {
+            tooltips(&h.shell).last().map(String::as_str)
+                == Some("Wisp: Engine running, 300MiB of 1GiB memory")
+        })
+        .await;
+
+        bus.publish(Event::Oom(OomEvent {
+            kills: 1,
+            total: 1,
+            memory_max: Some(1 << 30),
+        }));
+        eventually(|| {
+            h.shell
+                .notices
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| n.title == "A container ran out of memory")
         })
         .await;
         drop(events);

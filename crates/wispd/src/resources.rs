@@ -48,10 +48,30 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+const MIB: u64 = 1 << 20;
+
+/// The engine's memory from the last stats poll, rounded to MiB so the tray only redraws when
+/// the shown value changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineMemory {
+    pub current: u64,
+    pub max: Option<u64>,
+}
+
+impl EngineMemory {
+    fn of(stats: &Stats) -> Self {
+        Self {
+            current: (stats.memory.current + MIB / 2) / MIB * MIB,
+            max: stats.memory.max,
+        }
+    }
+}
+
 /// What wispd knows about the engine's resources between requests.
 #[derive(Debug, Default)]
 pub struct ResourceState {
     inner: Mutex<Known>,
+    memory: watch::Sender<Option<EngineMemory>>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -68,6 +88,16 @@ impl ResourceState {
     /// The VM's memory from the last engine start, also while the engine is stopped.
     pub fn vm_memory(&self) -> Option<u64> {
         self.lock().vm_memory
+    }
+
+    /// `None` while the engine is not running.
+    pub fn engine_memory(&self) -> watch::Receiver<Option<EngineMemory>> {
+        self.memory.subscribe()
+    }
+
+    fn set_engine_memory(&self, memory: Option<EngineMemory>) {
+        self.memory
+            .send_if_modified(|known| std::mem::replace(known, memory) != memory);
     }
 
     pub fn set_vm_memory(&self, vm_memory: Option<u64>) {
@@ -190,6 +220,7 @@ impl<H: EngineHost> ResourceMonitor<H> {
             if let Some(control) = self.engine.control() {
                 self.watch_running(control.as_ref(), &mut states).await;
             }
+            self.state.set_engine_memory(None);
             if states.changed().await.is_err() {
                 return;
             }
@@ -230,6 +261,7 @@ impl<H: EngineHost> ResourceMonitor<H> {
             }
             match request_stats(control).await {
                 Ok(stats) => {
+                    self.state.set_engine_memory(Some(EngineMemory::of(&stats)));
                     if let Some(event) = oom.observe(&stats) {
                         warn!(
                             kills = event.kills,
@@ -522,6 +554,38 @@ pub(crate) mod tests {
         engine.start().await.unwrap();
         sleep(Duration::from_secs(1)).await;
         assert_eq!(limits_sent(&engine.control).len(), 2);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_engine_memory_follows_the_polls_while_it_runs() {
+        let engine = FakeEngine::running();
+        let state = Arc::new(ResourceState::default());
+        let memory = state.engine_memory();
+        let config = watch::Sender::new(Config::default());
+        let task = tokio::spawn(
+            ResourceMonitor::new(
+                engine.clone(),
+                config.subscribe(),
+                state.clone(),
+                EventBus::new(),
+                Arc::default(),
+            )
+            .run(),
+        );
+        assert_eq!(*memory.borrow(), None);
+        engine.control.stats.lock().unwrap().memory.current = GIB + 300 * 1024;
+        sleep(STATS_POLL + Duration::from_secs(1)).await;
+        assert_eq!(
+            *memory.borrow(),
+            Some(EngineMemory {
+                current: GIB,
+                max: Some(4 * GIB),
+            }),
+        );
+        engine.state.send_replace(EngineState::Stopped);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(*memory.borrow(), None, "a stopped engine uses no memory");
         task.abort();
     }
 

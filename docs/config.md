@@ -99,11 +99,11 @@ Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, 
 
 ### Tray icon and notifications
 
-wispd shows an icon in the notification area while it runs (`ui.tray`, read when wispd starts). Its color and shape follow the engine state: a gray ring with a slash when the engine is not installed, a gray ring when it is stopped, an amber ring with a dot while it starts, an amber ring while it stops, a green disc while it runs and a red disc with an exclamation mark when it failed. The tooltip and the first menu line spell the state out.
+wispd shows an icon in the notification area while it runs (`ui.tray`, read when wispd starts). Its color and shape follow the engine state: a gray ring with a slash when the engine is not installed, a gray ring when it is stopped, an amber ring with a dot while it starts, an amber ring while it stops, a green disc while it runs and a red disc with an exclamation mark when it failed. The tooltip and the first menu line spell the state out. While the engine runs, the tooltip also shows its memory use and limit (`memory.current` and `memory.max` of the engine's cgroup), taken from wispd's stats poll every 10 s, so the tray adds no polling of its own.
 
 A click on the icon opens the Wisp app, or brings it to the front when it is open. The context menu has *Open Wisp*, *Start engine*, *Stop engine*, *Restart engine* (enabled when the state allows it), *Troubleshoot* (opens the app on its Troubleshoot page) and *Quit Wisp*. Quitting stops the engine, like `wisp shutdown`; while the engine runs or starts, wispd asks first.
 
-Notifications are shown through the tray icon, so they need `ui.tray = true`. With `general.notifications = true` wispd notifies when the engine fails and when a start took 20 s or longer. `ui.notify_idle_stop = true` also announces each idle shutdown; it is off by default because the next Docker command starts the engine again anyway. Windows shows them as toasts and holds them back during Focus / Do not disturb. Both notification settings apply at once when saved through wispd.
+Notifications are shown through the tray icon, so they need `ui.tray = true`. With `general.notifications = true` wispd notifies when the engine fails, when a start took 20 s or longer, and when the kernel kills processes in the engine for going over `resources.memory_max` (the IPC `oom` event). `ui.notify_idle_stop = true` also announces each idle shutdown; it is off by default because the next Docker command starts the engine again anyway. Windows shows them as toasts and holds them back during Focus / Do not disturb. Both notification settings apply at once when saved through wispd.
 
 ## Engine settings (`[docker.daemon]`)
 
