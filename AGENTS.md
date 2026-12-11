@@ -37,7 +37,7 @@ The owner's machine is the dev machine. Keep it usable.
 - Stop every background process you started (`wispd`, `wsl.exe` children, servers) before you finish.
 - No blanket `docker system prune` or similar against an engine that might hold the owner's data.
 - Bound build parallelism (`-j 2`) when other agents run at the same time.
-- Disk space: every worktree builds into the main checkout's `target` directory (`CARGO_TARGET_DIR=<main checkout>\target`), never a `target` of its own; one `target` holds 15 to 55 GB. Remove a worktree and its branch as soon as its work is merged. Check free space before release or distro builds.
+- Disk space: one `target` holds 15 to 55 GB. Keep each worktree's own `target` (a shared `CARGO_TARGET_DIR` makes worktrees overwrite each other's binaries, such as `xtask.exe` and `wispd.exe`, and run stale ones). Remove a worktree, its `target` and its branch as soon as its work is merged. Check free space before release or distro builds, and stop when less than 30 GB is free.
 - Downloads go into `.cache/` (git-ignored) and are verified by SHA256.
 
 ## Issue traceability
