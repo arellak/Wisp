@@ -53,10 +53,14 @@ impl Target {
 }
 
 pub async fn gather(session: &Target) -> Facts {
-    let install_dir = session.paths.distro_dir();
+    let install_dir = wsl::install_dir(&session.paths, &session.distro);
     let (wsl_info, registration, daemon) = tokio::join!(
         wsl::detect(),
-        registration(&session.distro, &install_dir),
+        async {
+            let dir =
+                install_dir.map_err(|e| Problem::new(wisp_core::ErrorCode::Io, e.to_string()))?;
+            registration(&session.distro, &dir).await
+        },
         daemon(session),
     );
     let processes: HashMap<u32, String> = probe::processes()

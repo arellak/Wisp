@@ -193,7 +193,7 @@ fn backend_config(paths: &Paths, args: &Args) -> anyhow::Result<WslBackendConfig
         Some(name) => DistroName::new(name)?,
         None => DistroName::default(),
     };
-    let mut config = WslBackendConfig::new(distro, paths);
+    let mut config = WslBackendConfig::new(distro, paths)?;
     if let Some(bundle) = &args.distro_bundle {
         config.bundle = std::path::absolute(bundle)?;
     }

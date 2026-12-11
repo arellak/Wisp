@@ -10,6 +10,7 @@ mod host_paths;
 mod lxss;
 pub mod network;
 mod output;
+mod relocation;
 pub mod settings;
 #[cfg(windows)]
 mod win32;
@@ -40,3 +41,4 @@ pub use error::{WslAction, WslError};
 pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, SharedHostPaths, WslHostPaths};
 pub use lxss::{base_path, default_distribution, ensure_managed, same_dir};
 pub use output::{decode_output, error_code, parse_distro_list};
+pub use relocation::{MoveError, install_dir, move_disk};

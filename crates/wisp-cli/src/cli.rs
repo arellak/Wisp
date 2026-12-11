@@ -145,6 +145,8 @@ pub enum DiskCommand {
     Trim(JsonArgs),
     /// Shrink the engine disk; a disk that is not sparse yet needs an engine stop, which asks first
     Compact(CompactArgs),
+    /// Move the stopped engine disk to a new directory after wisp shutdown
+    Move { dir: std::path::PathBuf },
 }
 
 #[derive(Debug, Args)]
@@ -235,6 +237,11 @@ mod tests {
             cli.command,
             Command::Disk(DiskCommand::Usage(JsonArgs { json: true })),
         ));
+        let cli = Cli::try_parse_from(["wisp", "disk", "move", r"D:\Wisp Data"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::Disk(DiskCommand::Move { dir }) if dir == std::path::Path::new(r"D:\Wisp Data"))
+        );
+        assert!(Cli::try_parse_from(["wisp", "disk", "move"]).is_err());
         for action in ["trim", "compact"] {
             assert!(Cli::try_parse_from(["wisp", "disk", action]).is_ok());
         }

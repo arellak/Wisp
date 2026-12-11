@@ -47,14 +47,14 @@ pub struct WslBackendConfig {
 }
 
 impl WslBackendConfig {
-    pub fn new(distro: DistroName, paths: &Paths) -> Self {
-        Self {
+    pub fn new(distro: DistroName, paths: &Paths) -> Result<Self, super::MoveError> {
+        Ok(Self {
+            install_dir: super::install_dir(paths, &distro)?,
             distro,
-            install_dir: paths.distro_dir(),
             bundle: paths.resources_dir.join(BUNDLE_FILE),
             agent_program: AGENT_PROGRAM.to_owned(),
             agent_args: vec!["serve".to_owned()],
-        }
+        })
     }
 }
 

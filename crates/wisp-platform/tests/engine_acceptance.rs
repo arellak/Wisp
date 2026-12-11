@@ -139,7 +139,7 @@ async fn install_start_docker_stop_upgrade_start() {
     let paths = Paths::under(home.path().to_path_buf(), home.path().join("resources"));
     let config = WslBackendConfig {
         bundle: tarball,
-        ..WslBackendConfig::new(distro.clone(), &paths)
+        ..WslBackendConfig::new(distro.clone(), &paths).unwrap()
     };
     let current = Arc::new(Mutex::new(settings(EngineTransport::Auto)));
     let connector = CarrierConnector::with_source({

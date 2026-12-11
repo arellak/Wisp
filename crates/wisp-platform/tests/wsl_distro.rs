@@ -100,7 +100,7 @@ fn config(distro: &DistroName, home: &tempfile::TempDir, tarball: PathBuf) -> Ws
         bundle: tarball,
         agent_program: "/bin/sleep".to_owned(),
         agent_args: vec!["600".to_owned()],
-        ..WslBackendConfig::new(distro.clone(), &paths)
+        ..WslBackendConfig::new(distro.clone(), &paths).unwrap()
     }
 }
 

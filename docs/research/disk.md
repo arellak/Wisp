@@ -76,3 +76,9 @@ The 2 GiB case meets #35's criterion (at least 1.5 GB less on disk). Not sparse,
 
 - `wisp disk move <dir>` (`wsl --manage --move`, plus a configurable distro directory) is left for a follow-up.
 - Trims after Docker prune events: online discard makes them unnecessary.
+
+## Moving the disk
+
+After stopping containers, run `wisp shutdown`, then `wisp disk move D:\Wisp`. Choose a new directory on a local drive with an existing parent. The CLI holds the daemon endpoint during the move to exclude lazy starts. It checks the source registration, requires a stopped distro and delegates the move to `wsl --manage wisp --move`. No export, unregister or registry edit is involved. Start Wisp again and check the new path with `wisp disk usage`.
+
+The per-distro location file in the Wisp state directory normally contains one path. During a move it contains both paths. After an interruption Wisp requires exactly one disk at the registered location before starting. If the registration and disk disagree, preserve both directories and the state file for recovery. See [WSL issue 40716](https://github.com/microsoft/WSL/issues/40716).

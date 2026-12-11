@@ -233,6 +233,28 @@ pub async fn import(
         .map(drop)
 }
 
+pub(super) async fn is_running(distro: &DistroName) -> Result<bool, WslError> {
+    let mut cmd = command();
+    cmd.args(["--list", "--running", "--quiet"]);
+    let text = run(WslAction::List, None, cmd, QUICK).await?;
+    Ok(parse_distro_list(&text)
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(distro.as_str())))
+}
+
+pub(super) async fn move_distro(distro: &DistroName, target: &Path) -> Result<(), WslError> {
+    let mut cmd = command();
+    cmd.arg("--manage").arg(distro).arg("--move").arg(target);
+    run(
+        WslAction::Move,
+        Some(distro),
+        cmd,
+        Duration::from_secs(6 * 3600),
+    )
+    .await
+    .map(drop)
+}
+
 pub async fn set_sparse(distro: &DistroName) -> Result<(), WslError> {
     let mut cmd = command();
     cmd.arg("--manage")
