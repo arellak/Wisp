@@ -30,7 +30,7 @@ pub fn state_tone(state: ContainerState) -> StatusTone {
 }
 
 /// A container the kernel killed for memory shows that instead of a plain "Exited".
-fn state_badge(container: &Container) -> (&'static str, StatusTone) {
+pub fn state_badge(container: &Container) -> (&'static str, StatusTone) {
     let stopped = matches!(
         container.state,
         ContainerState::Exited | ContainerState::Dead

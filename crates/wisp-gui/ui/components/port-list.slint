@@ -1,0 +1,26 @@
+import { Theme } from "../theme.slint";
+import { PortLink } from "../types.slint";
+import { LinkText } from "link-text.slint";
+
+export component PortList inherits VerticalLayout {
+    in property <[PortLink]> ports;
+    callback open(url: string);
+
+    spacing: Theme.space-xs;
+    alignment: start;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Published ports";
+
+    for port in root.ports: HorizontalLayout {
+        alignment: start;
+        height: 24px;
+        LinkText {
+            text: port.label;
+            mono: true;
+            enabled: port.url != "";
+            clicked => {
+                root.open(port.url);
+            }
+        }
+    }
+}

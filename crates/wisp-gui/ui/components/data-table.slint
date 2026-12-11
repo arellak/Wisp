@@ -85,6 +85,7 @@ export component DataTableRow inherits Rectangle {
     in property <bool> header;
     in property <string> label;
     callback clicked(index: int, ctrl: bool, shift: bool);
+    callback double-clicked(index: int);
 
     height: Theme.table-row-height;
     background: selected ? Theme.selection : touch.has-hover ? Theme.hover : header ? Theme.surface : mod(index, 2) == 1 ? Theme.row-alt : Theme.bg;
@@ -101,6 +102,9 @@ export component DataTableRow inherits Rectangle {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                 root.clicked(root.index, e.modifiers.control, e.modifiers.shift);
             }
+        }
+        double-clicked => {
+            root.double-clicked(root.index);
         }
     }
 

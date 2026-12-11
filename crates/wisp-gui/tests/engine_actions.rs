@@ -204,7 +204,7 @@ async fn actions_against_a_real_engine() {
                 receiver,
                 running,
                 recorder.sink(),
-                Box::new(|| {}),
+                actions::Hooks::none(),
             ));
             let mut h = Harness {
                 recorder,

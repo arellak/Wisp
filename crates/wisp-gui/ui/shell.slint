@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "theme.slint";
-import { ButtonKind, ComposeRow, ContainerOp, ContainerRow, ContainerSelection, EnginePhase, EngineStatus, FeedPhase, ImageDetail, ImageRow, ImageSelection, KeyValue, ListFilter, ListKey, ListStats, LogLine, NavEntry, NetworkRow, Page, PruneEstimate, PruneScope, PullState, ResourceFeed, ResourceKind, RunForm, RunPreview, SortState, ToastAction, ToastData, VolumeRow } from "types.slint";
+import { ButtonKind, ComposeRow, ContainerDetail, ContainerOp, ContainerRow, ContainerSelection, EnginePhase, EngineStatus, FeedPhase, ImageDetail, ImageRow, ImageSelection, JsonRow, KeyValue, ListFilter, ListKey, ListStats, LogLine, LogOptions, LogSearch, NavEntry, NetworkRow, Page, PruneEstimate, PruneScope, PullState, ResourceFeed, ResourceKind, RunForm, RunPreview, SortState, StatTile, ToastAction, ToastData, VolumeRow } from "types.slint";
 import { AppHeader } from "components/app-header.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
@@ -8,6 +8,7 @@ import { Icons } from "components/icon.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { Toast } from "components/toast.slint";
 import { ComposePage } from "pages/compose.slint";
+import { ContainerDetailPage } from "pages/container-detail.slint";
 import { ContainersPage } from "pages/containers.slint";
 import { DashboardPage } from "pages/dashboard.slint";
 import { GalleryPage } from "pages/gallery.slint";
@@ -55,6 +56,15 @@ export component AppWindow inherits Window {
     in property <ImageDetail> image-detail;
     in-out property <Page> page: Page.dashboard;
     in-out property <int> settings-tab;
+    in-out property <ContainerDetail> container-detail;
+    in property <[LogLine]> container-logs;
+    in property <int> container-log-revision;
+    in-out property <LogOptions> container-log-options: { follow: true, timestamps: false, since: 0 };
+    in property <LogSearch> container-log-search;
+    in property <[JsonRow]> container-inspect;
+    in property <[StatTile]> container-usage;
+    in-out property <int> container-tab;
+    out property <bool> dark-theme: Theme.dark;
 
     callback retry-connection();
     callback start-engine();
@@ -76,6 +86,29 @@ export component AppWindow inherits Window {
     callback prune-images(scope: PruneScope);
     callback run-image(form: RunForm);
     callback inspect-image();
+    callback open-container();
+    callback close-container();
+    callback container-tab-changed(tab: int);
+    callback container-detail-action(op: ContainerOp);
+    callback remove-detail-container(volumes: bool);
+    callback open-terminal();
+    callback container-log-options-changed(options: LogOptions);
+    callback container-log-search-changed(query: string);
+    callback container-log-find(forward: bool) -> int;
+    callback copy-container-logs();
+    callback save-container-logs();
+    callback copy-container-inspect();
+    callback container-inspect-toggled(row: int);
+    callback theme-dark-changed(dark: bool);
+
+    changed dark-theme => {
+        root.theme-dark-changed(root.dark-theme);
+    }
+    changed page => {
+        if root.page != Page.containers && root.container-detail.open {
+            root.close-container();
+        }
+    }
 
     property <bool> confirm-stop;
     property <bool> toast-open;
@@ -164,7 +197,7 @@ export component AppWindow inherits Window {
                         root.confirm-stop = true;
                     }
                 }
-                if root.page == Page.containers: ContainersPage {
+                if root.page == Page.containers && !root.container-detail.open: ContainersPage {
                     engine: root.engine;
                     feed: root.resource-feed;
                     rows: root.containers;
@@ -199,6 +232,62 @@ export component AppWindow inherits Window {
                     }
                     show-images => {
                         root.page = Page.images;
+                    }
+                    open-detail => {
+                        root.open-container();
+                    }
+                }
+                if root.page == Page.containers && root.container-detail.open: ContainerDetailPage {
+                    engine: root.engine;
+                    detail: root.container-detail;
+                    log-lines: root.container-logs;
+                    log-revision: root.container-log-revision;
+                    log-options: root.container-log-options;
+                    log-search: root.container-log-search;
+                    inspect: root.container-inspect;
+                    usage: root.container-usage;
+                    tab <=> root.container-tab;
+                    back => {
+                        root.close-container();
+                    }
+                    tab-changed(tab) => {
+                        root.container-tab-changed(tab);
+                    }
+                    action(op) => {
+                        root.container-detail-action(op);
+                    }
+                    remove(volumes) => {
+                        root.remove-detail-container(volumes);
+                    }
+                    open-terminal => {
+                        root.open-terminal();
+                    }
+                    start-engine => {
+                        root.start-engine();
+                    }
+                    log-options-changed(options) => {
+                        root.container-log-options-changed(options);
+                    }
+                    log-search-changed(query) => {
+                        root.container-log-search-changed(query);
+                    }
+                    log-find(forward) => {
+                        return root.container-log-find(forward);
+                    }
+                    copy-logs => {
+                        root.copy-container-logs();
+                    }
+                    save-logs => {
+                        root.save-container-logs();
+                    }
+                    copy-inspect => {
+                        root.copy-container-inspect();
+                    }
+                    inspect-toggled(row) => {
+                        root.container-inspect-toggled(row);
+                    }
+                    open-link(url) => {
+                        root.open-link(url);
                     }
                 }
                 if root.page == Page.compose: ComposePage {

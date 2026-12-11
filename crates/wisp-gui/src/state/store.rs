@@ -13,6 +13,7 @@ use crate::{
         Connection,
         bindings::{self, Requests},
         connection::engine_status,
+        detail,
         details::{self, Diagnostics},
         logs::{self, LogModel},
         navigation,
@@ -30,6 +31,8 @@ pub struct StoreContext {
     pub endpoint: String,
     pub config_file: PathBuf,
     pub logs_dir: PathBuf,
+    /// Where "Save" puts a container's log.
+    pub downloads_dir: PathBuf,
 }
 
 impl StoreContext {
@@ -65,6 +68,7 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     bind_resources(app, &Resources::default());
     bindings::bind_lists(app);
     bindings::bind_actions(app, requests);
+    detail::bind(app, requests, context.downloads_dir.clone());
     render(app, &Connection::Connecting, context);
 }
 
@@ -88,6 +92,7 @@ fn apply_resources(app: &AppWindow, changes: Vec<Change>) {
     let applied = bindings::view(app, |view| {
         view.apply_all(changes);
         bindings::sync(app, &view);
+        detail::sync(app, &view);
     });
     if applied.is_none() {
         tracing::warn!("the resource models are not bound");
@@ -231,6 +236,7 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Resources(changes) => apply_resources(app, changes),
         Update::Show(request) => navigation::show(app, request),
         Update::Action(update) => apply_action(app, update),
+        Update::Detail(update) => detail::apply(app, update),
         Update::Stats(stats) => apply_stats(app, &stats),
         Update::Oom(oom) => app.invoke_show_toast(toast(
             StatusTone::Danger,

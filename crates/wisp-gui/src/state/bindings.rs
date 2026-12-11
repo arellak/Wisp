@@ -241,7 +241,7 @@ fn run_form(form: &ui::RunForm) -> RunForm {
     }
 }
 
-fn container_op(op: ui::ContainerOp) -> ContainerOp {
+pub fn container_op(op: ui::ContainerOp) -> ContainerOp {
     match op {
         ui::ContainerOp::Start => ContainerOp::Start,
         ui::ContainerOp::Stop => ContainerOp::Stop,

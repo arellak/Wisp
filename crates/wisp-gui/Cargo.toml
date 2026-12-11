@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+arboard = { version = "3.6", default-features = false }
 bollard = { version = "=0.22.0", default-features = false, features = ["pipe"] }
 clap.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -28,17 +29,18 @@ slint = { version = "~1.19", default-features = false, features = [
     "accessibility",
     "unstable-winit-030",
 ] }
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 wisp-core.workspace = true
 wisp-ipc.workspace = true
+wisp-platform.workspace = true
 
 [build-dependencies]
 slint-build = "~1.19"
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

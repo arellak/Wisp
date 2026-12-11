@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod bindings;
 pub mod connection;
+pub mod detail;
 pub mod details;
 pub mod logs;
 pub mod navigation;

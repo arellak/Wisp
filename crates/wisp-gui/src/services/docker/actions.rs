@@ -10,6 +10,7 @@ use tracing::{info, warn};
 use super::{
     api::ApiError,
     control::{ContainerOp, DockerControl, ImageDetail, PruneScope, RunSpec},
+    detail_service::DetailCommand,
     feed::deadline,
 };
 use crate::{
@@ -46,6 +47,10 @@ pub enum Request {
     CancelPull,
     Run(Box<RunSpec>),
     InspectImage(String),
+    /// For the container detail service; routed to it before the action service.
+    Detail(DetailCommand),
+    /// Opens a terminal with `docker exec` in the container; handled on the UI side.
+    OpenTerminal(Target),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +91,24 @@ type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 /// Called after a prune removed something, so wispd can trim the engine disk (#40).
 pub type AfterPrune = Box<dyn Fn()>;
 
+/// Opens a terminal with a shell in the container; returns the error to show.
+pub type OpenTerminal = Box<dyn Fn(&Target) -> Result<(), String>>;
+
+/// What actions do outside the Docker API.
+pub struct Hooks {
+    pub after_prune: AfterPrune,
+    pub open_terminal: OpenTerminal,
+}
+
+impl Hooks {
+    pub fn none() -> Self {
+        Self {
+            after_prune: Box::new(|| {}),
+            open_terminal: Box::new(|_| Ok(())),
+        }
+    }
+}
+
 /// Runs the actions the user starts in the GUI. Requests only reach the Docker API while wispd
 /// reports the engine running: any request on the relay would start a stopped engine (#36), so
 /// the GUI answers with [`ActionUpdate::EngineRequired`] and offers to start it instead.
@@ -96,11 +119,11 @@ pub async fn run(
     mut requests: UnboundedReceiver<Request>,
     running: watch::Receiver<bool>,
     sink: Sink,
-    after_prune: AfterPrune,
+    hooks: Hooks,
 ) {
     let api = &api;
     let sink = &sink;
-    let after_prune = &after_prune;
+    let after_prune = &hooks.after_prune;
     let mut tasks: FuturesUnordered<Task<'_>> = FuturesUnordered::new();
     let mut cancel_pull: Option<oneshot::Sender<()>> = None;
     loop {
@@ -121,6 +144,15 @@ pub async fn run(
                     continue;
                 }
                 match request {
+                    Request::OpenTerminal(target) => {
+                        if let Err(message) = (hooks.open_terminal)(&target) {
+                            warn!(message, "cannot open a terminal");
+                            sink(Update::Action(ActionUpdate::Failed {
+                                title: format!("Could not open a terminal in {}", target.name),
+                                message,
+                            }));
+                        }
+                    }
                     Request::Pull(reference) => {
                         let (cancel, cancelled) = oneshot::channel();
                         cancel_pull = Some(cancel);
@@ -247,7 +279,9 @@ async fn execute(
                 .map_err(|error| error_message(&error));
             Some(ActionUpdate::ImageDetail(reference, detail))
         }
-        Request::Pull(_) | Request::CancelPull => None,
+        Request::Pull(_) | Request::CancelPull | Request::Detail(_) | Request::OpenTerminal(_) => {
+            None
+        }
     };
     if let Some(update) = update {
         if let ActionUpdate::Failed { title, message } = &update {

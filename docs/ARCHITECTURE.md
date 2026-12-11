@@ -67,3 +67,12 @@ Linux `dockerd` cannot read `C:\src`, so the relay rewrites host paths in reques
 - The engine is stopped by default. The first Docker API connection starts it (lazy start).
 - It stops after the idle timeout when no container runs and no client is connected.
 - Stopping sends the agent a graceful `Shutdown`, then terminates the distro.
+
+## GUI container detail
+
+The container detail view (#49) runs one service on the GUI's services thread, `wisp_gui::services::docker::detail_service`. It owns every stream the view opens and talks to the Docker API only while wispd reports the engine as `Running`.
+
+- **Lifecycle:** opening a container starts an inspect and a followed log stream; the stats stream runs only while the Stats tab is visible. Closing the view, leaving the Containers page, or the engine leaving `Running` drops every stream. When the engine runs again, the log resumes after the newest line shown, so no line repeats.
+- **Logs:** batches go to the UI at most every 50 ms, and at most two batches wait to be applied; past that the service keeps only the newest 10 000 lines and counts the rest as dropped. The UI keeps a 10 000-line ring buffer (`state::logs::LogBuffer`), parses ANSI SGR colors, and searches it. "Since" is computed on the engine's clock (`/info` `SystemTime`), not on Windows' clock (#86).
+- **Open terminal:** runs `docker --host npipe:////./pipe/<docker pipe> exec -it <id> sh -c "command -v bash >/dev/null 2>&1 && exec bash || exec sh"`, which picks bash when the image has it. `docker.exe` is the bundled CLI (`<data>\bin`, then the install's `bin`, then `PATH`). The `--host` flag targets the same pipe as the `wisp` context but does not need the context to exist. With Windows Terminal installed (`wt.exe` on `PATH`), the command opens in a new tab (`wt.exe new-tab --title "<name> (Wisp)" …`); otherwise it starts in a new console window (conhost).
+- **Save:** "Save" writes the visible log, with timestamps when they are shown, to `%USERPROFILE%\Downloads\<name>-<yyyymmdd-hhmmss UTC>.log`. The buffer holds the newest 10 000 lines.

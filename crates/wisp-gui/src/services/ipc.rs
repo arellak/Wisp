@@ -19,7 +19,10 @@ use wisp_ipc::{
 };
 
 use crate::{
-    services::{daemon::DaemonLauncher, docker::ActionUpdate},
+    services::{
+        daemon::DaemonLauncher,
+        docker::{ActionUpdate, DetailUpdate},
+    },
     state::{
         Connection, Offline, OfflineReason,
         resources::{Change, FeedStatus},
@@ -70,6 +73,7 @@ pub enum Update {
     Resources(Vec<Change>),
     Show(ShowGui),
     Action(ActionUpdate),
+    Detail(DetailUpdate),
     Stats(Box<EngineStats>),
     Oom(OomEvent),
 }

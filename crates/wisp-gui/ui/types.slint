@@ -221,3 +221,70 @@ export struct ComposeRow {
     config-files: string,
     selected: bool,
 }
+
+export enum DetailStatus { loading, ready, failed, engine-stopped }
+
+export struct EnvRow {
+    key: string,
+    value: string,
+    secret: bool,
+}
+
+export struct MountRow {
+    kind: string,
+    source: string,
+    destination: string,
+    mode: string,
+}
+
+export struct ContainerDetail {
+    open: bool,
+    session: int,
+    id: string,
+    name: string,
+    image: string,
+    state: string,
+    tone: StatusTone,
+    removed: bool,
+    can-start: bool,
+    can-stop: bool,
+    can-restart: bool,
+    can-exec: bool,
+    status: DetailStatus,
+    error: string,
+    log-note: string,
+    env: [EnvRow],
+    mounts: [MountRow],
+    ports: [PortLink],
+}
+
+export struct LogOptions {
+    follow: bool,
+    timestamps: bool,
+    since: int,
+}
+
+export struct LogSearch {
+    query: string,
+    count: int,
+    current: int,
+}
+
+export enum JsonKind { object, array, text, number, boolean, empty }
+
+export struct JsonRow {
+    depth: int,
+    key: string,
+    value: string,
+    kind: JsonKind,
+    expandable: bool,
+    expanded: bool,
+}
+
+export struct StatTile {
+    title: string,
+    value: string,
+    detail: string,
+    line: string,
+    second-line: string,
+}

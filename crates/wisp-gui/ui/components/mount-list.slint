@@ -1,0 +1,74 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, StatusTone } from "../theme.slint";
+import { MountRow } from "../types.slint";
+import { StatusBadge } from "status-badge.slint";
+
+component MountItem inherits Rectangle {
+    in property <MountRow> mount;
+
+    min-height: 44px;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.mount.kind + " " + root.mount.source + " to " + root.mount.destination + ", " + root.mount.mode;
+
+    HorizontalLayout {
+        padding: Theme.space-s;
+        padding-left: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: center;
+            width: 80px;
+            StatusBadge {
+                text: root.mount.kind;
+                tone: root.mount.kind == "bind" ? StatusTone.info : StatusTone.neutral;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.mount.source;
+                color: Theme.fg;
+                font-family: Theme.mono-family;
+                font-size: Theme.mono-size;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: "\u{2192} " + root.mount.destination;
+                color: Theme.fg-muted;
+                font-family: Theme.mono-family;
+                font-size: Theme.mono-size;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        Text {
+            text: root.mount.mode;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component MountList inherits ScrollView {
+    in property <[MountRow]> mounts;
+
+    VerticalLayout {
+        width: root.visible-width;
+        spacing: Theme.space-s;
+        alignment: start;
+
+        for mount in root.mounts: MountItem {
+            mount: mount;
+        }
+    }
+}

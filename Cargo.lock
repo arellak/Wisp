@@ -6172,6 +6172,7 @@ name = "wisp-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "bollard",
  "clap",
  "futures-util",
@@ -6184,6 +6185,7 @@ dependencies = [
  "tracing",
  "wisp-core",
  "wisp-ipc",
+ "wisp-platform",
 ]
 
 [[package]]

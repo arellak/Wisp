@@ -163,7 +163,10 @@ impl Harness {
             receiver,
             watch,
             recorder.sink(),
-            Box::new(move || counted.set(counted.get() + 1)),
+            actions::Hooks {
+                after_prune: Box::new(move || counted.set(counted.get() + 1)),
+                ..actions::Hooks::none()
+            },
         ));
         Self {
             api,

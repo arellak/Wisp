@@ -1,0 +1,38 @@
+import { Theme } from "../theme.slint";
+
+export component Sparkline inherits Rectangle {
+    in property <string> line;
+    in property <string> second-line;
+    in property <int> points: 60;
+    in property <color> line-color: Theme.accent;
+    in property <color> second-color: Theme.warning;
+
+    min-height: 48px;
+    border-radius: Theme.radius-s;
+    background: Theme.surface;
+    clip: true;
+    accessible-role: AccessibleRole.none;
+
+    if root.line != "": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.points - 1;
+        viewbox-height: 100;
+        fit: fill;
+        commands: root.line;
+        stroke: root.line-color;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+    if root.second-line != "": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.points - 1;
+        viewbox-height: 100;
+        fit: fill;
+        commands: root.second-line;
+        stroke: root.second-color;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+}

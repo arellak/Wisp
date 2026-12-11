@@ -1,0 +1,84 @@
+import { LogOptions, LogSearch } from "../types.slint";
+import { Checkbox } from "checkbox.slint";
+import { IconButton } from "icon-button.slint";
+import { Icons } from "icon.slint";
+import { SearchField } from "search-field.slint";
+import { SegmentedControl } from "segmented-control.slint";
+import { Toolbar, ToolbarSeparator, ToolbarSpacer, ToolbarText } from "toolbar.slint";
+
+export component LogToolbar inherits Toolbar {
+    in property <LogOptions> options;
+    in property <LogSearch> search;
+    callback options-changed(options: LogOptions);
+    callback search-changed(query: string);
+    callback find(forward: bool);
+    callback copy();
+    callback save();
+
+    accessible-label: "Log options";
+
+    SearchField {
+        text: root.search.query;
+        placeholder: "Search the log";
+        edited(text) => {
+            root.search-changed(text);
+        }
+    }
+    if root.search.query != "": ToolbarText {
+        text: root.search.count == 0 ? "No matches" : root.search.current == 0 ? root.search.count + " matches" : root.search.current + " of " + root.search.count;
+    }
+    IconButton {
+        icon: Icons.chevron-up;
+        label: "Previous match";
+        enabled: root.search.count > 0;
+        clicked => {
+            root.find(false);
+        }
+    }
+    IconButton {
+        icon: Icons.chevron-down;
+        label: "Next match";
+        enabled: root.search.count > 0;
+        clicked => {
+            root.find(true);
+        }
+    }
+    ToolbarSeparator { }
+    SegmentedControl {
+        label: "Show lines since";
+        options: ["All", "24 h", "1 h", "15 min", "5 min"];
+        current: root.options.since;
+        selected(index) => {
+            root.options-changed({ follow: root.options.follow, timestamps: root.options.timestamps, since: index });
+        }
+    }
+    ToolbarSpacer { }
+    Checkbox {
+        text: "Timestamps";
+        checked: root.options.timestamps;
+        toggled(checked) => {
+            root.options-changed({ follow: root.options.follow, timestamps: checked, since: root.options.since });
+        }
+    }
+    Checkbox {
+        text: "Follow";
+        checked: root.options.follow;
+        toggled(checked) => {
+            root.options-changed({ follow: checked, timestamps: root.options.timestamps, since: root.options.since });
+        }
+    }
+    IconButton {
+        icon: Icons.copy;
+        label: "Copy the log";
+        clicked => {
+            root.copy();
+        }
+    }
+    IconButton {
+        icon: Icons.download;
+        label: "Save the log to Downloads";
+        clicked => {
+            root.save();
+        }
+    }
+}

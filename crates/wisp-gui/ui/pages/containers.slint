@@ -27,6 +27,7 @@ export component ContainersPage inherits Rectangle {
     callback open-link(url: string);
     callback start-engine();
     callback show-images();
+    callback open-detail();
 
     property <[ColumnDef]> columns: [
         { title: "Name", width: 230px, sortable: true },
@@ -97,6 +98,9 @@ export component ContainersPage inherits Rectangle {
                         root.cursor = root.key-pressed(key, shift);
                         if root.cursor >= 0 {
                             list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                            if key == ListKey.activate {
+                                root.open-detail();
+                            }
                         }
                     }
                 }
@@ -112,6 +116,11 @@ export component ContainersPage inherits Rectangle {
                             keys.focus();
                             root.cursor = index;
                             root.row-clicked(index, ctrl, shift);
+                        }
+                        double-clicked(index) => {
+                            if !row.group {
+                                root.open-detail();
+                            }
                         }
                         if row.group: ContainerGroupCells {
                             item: row;

@@ -1,0 +1,85 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { JsonKind, JsonRow } from "../types.slint";
+import { Icon, Icons } from "icon.slint";
+
+component JsonTreeRow inherits Rectangle {
+    in property <JsonRow> item;
+    callback toggled();
+
+    height: 22px;
+    background: touch.has-hover && root.item.expandable ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.key + ": " + root.item.value;
+    accessible-expandable: root.item.expandable;
+    accessible-expanded: root.item.expanded;
+    accessible-action-expand => {
+        root.toggled();
+    }
+
+    touch := TouchArea {
+        enabled: root.item.expandable;
+        mouse-cursor: root.item.expandable ? pointer : default;
+        clicked => {
+            root.toggled();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s + root.item.depth * Theme.space-l;
+        spacing: Theme.space-xs;
+
+        VerticalLayout {
+            alignment: center;
+            width: 14px;
+            if root.item.expandable: Icon {
+                data: root.item.expanded ? Icons.chevron-down : Icons.chevron-right;
+                color: Theme.fg-muted;
+                size: 12px;
+            }
+        }
+        Text {
+            text: root.item.key + ":";
+            color: Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.value;
+            color: root.item.kind == JsonKind.text ? Theme.success
+                : root.item.kind == JsonKind.number ? Theme.info
+                : root.item.kind == JsonKind.boolean ? Theme.warning
+                : Theme.fg-muted;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component JsonTree inherits Rectangle {
+    in property <[JsonRow]> rows;
+    in property <string> label: "JSON";
+    callback toggled(row: int);
+
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-m;
+    clip: true;
+
+    ListView {
+        accessible-label: root.label;
+        for row[i] in root.rows: JsonTreeRow {
+            item: row;
+            toggled => {
+                root.toggled(i);
+            }
+        }
+    }
+}

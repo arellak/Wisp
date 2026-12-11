@@ -48,7 +48,8 @@ component MonoMetrics {
 export component LogView inherits Rectangle {
     in property <[LogLine]> lines;
     in property <string> label: "Logs";
-    in-out property <bool> follow: true;
+    in property <bool> follow: true;
+    in property <int> revision;
     callback follow-changed(follow: bool);
 
     background: Theme.bg;
@@ -58,8 +59,26 @@ export component LogView inherits Rectangle {
     clip: true;
 
     public function scroll-to-end() {
-        if root.lines.length > 0 {
-            list.ensure-row-visible(root.lines.length - 1, ScrollBehavior.instant);
+        list.content-y = min(0px, list.visible-height - root.lines.length * Theme.log-row-height);
+    }
+
+    public function scroll-to-row(row: int) {
+        if row >= 0 {
+            if root.follow {
+                root.follow-changed(false);
+            }
+            list.ensure-row-visible(row, ScrollBehavior.instant);
+        }
+    }
+
+    changed revision => {
+        if root.follow {
+            root.scroll-to-end();
+        }
+    }
+    changed follow => {
+        if root.follow {
+            root.scroll-to-end();
         }
     }
 
@@ -70,7 +89,6 @@ export component LogView inherits Rectangle {
         scrolled => {
             let at-end = list.content-y <= list.visible-height - list.content-height + Theme.log-row-height;
             if root.follow != at-end {
-                root.follow = at-end;
                 root.follow-changed(at-end);
             }
         }

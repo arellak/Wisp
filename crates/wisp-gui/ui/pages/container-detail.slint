@@ -1,0 +1,249 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { ButtonKind, ContainerDetail, ContainerOp, DetailStatus, EngineStatus, JsonRow, LogLine, LogOptions, LogSearch, StatTile } from "../types.slint";
+import { Button } from "../components/button.slint";
+import { Card } from "../components/card.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { ContainerDetailHeader } from "../components/container-detail-header.slint";
+import { EmptyState } from "../components/empty-state.slint";
+import { EnvList } from "../components/env-list.slint";
+import { Icons } from "../components/icon.slint";
+import { JsonTree } from "../components/json-tree.slint";
+import { LogToolbar } from "../components/log-toolbar.slint";
+import { LogView } from "../components/log-view.slint";
+import { MountList } from "../components/mount-list.slint";
+import { Notice } from "../components/notice.slint";
+import { PortList } from "../components/port-list.slint";
+import { Spinner } from "../components/spinner.slint";
+import { StatCard } from "../components/stat-card.slint";
+import { Tabs } from "../components/tabs.slint";
+import { Toolbar, ToolbarSpacer } from "../components/toolbar.slint";
+
+export component ContainerDetailPage inherits Rectangle {
+    in property <EngineStatus> engine;
+    in property <ContainerDetail> detail;
+    in property <[LogLine]> log-lines;
+    in property <int> log-revision;
+    in property <LogOptions> log-options;
+    in property <LogSearch> log-search;
+    in property <[JsonRow]> inspect;
+    in property <[StatTile]> usage;
+    in-out property <int> tab;
+    callback back();
+    callback tab-changed(tab: int);
+    callback action(op: ContainerOp);
+    callback remove(volumes: bool);
+    callback open-terminal();
+    callback start-engine();
+    callback log-options-changed(options: LogOptions);
+    callback log-search-changed(query: string);
+    callback log-find(forward: bool) -> int;
+    callback copy-logs();
+    callback save-logs();
+    callback copy-inspect();
+    callback inspect-toggled(row: int);
+    callback open-link(url: string);
+
+    property <bool> confirm-remove;
+    property <bool> remove-volumes;
+    property <bool> engine-stopped: root.detail.status == DetailStatus.engine-stopped;
+    property <bool> ready: root.detail.status == DetailStatus.ready;
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-l;
+        accessible-role: AccessibleRole.main;
+        accessible-label: "Container " + root.detail.name;
+
+        ContainerDetailHeader {
+            detail: root.detail;
+            engine: root.engine;
+            back => {
+                root.back();
+            }
+            action(op) => {
+                root.action(op);
+            }
+            remove => {
+                root.confirm-remove = true;
+            }
+            open-terminal => {
+                root.open-terminal();
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        Tabs {
+            tabs: ["Logs", "Inspect", "Environment (" + root.detail.env.length + ")", "Mounts and ports", "Stats"];
+            current <=> root.tab;
+            changed(index) => {
+                root.tab-changed(index);
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+
+            if root.tab == 0: VerticalLayout {
+                spacing: Theme.space-m;
+
+                LogToolbar {
+                    options: root.log-options;
+                    search: root.log-search;
+                    options-changed(options) => {
+                        root.log-options-changed(options);
+                    }
+                    search-changed(query) => {
+                        root.log-search-changed(query);
+                    }
+                    find(forward) => {
+                        log.scroll-to-row(root.log-find(forward));
+                    }
+                    copy => {
+                        root.copy-logs();
+                    }
+                    save => {
+                        root.save-logs();
+                    }
+                }
+                if root.detail.log-note != "": Notice {
+                    text: root.detail.log-note;
+                    tone: root.engine-stopped ? StatusTone.warning : StatusTone.info;
+                }
+                log := LogView {
+                    vertical-stretch: 1;
+                    label: "Log of " + root.detail.name;
+                    lines: root.log-lines;
+                    revision: root.log-revision;
+                    follow: root.log-options.follow;
+                    follow-changed(follow) => {
+                        root.log-options-changed({ follow: follow, timestamps: root.log-options.timestamps, since: root.log-options.since });
+                    }
+                }
+            }
+            if root.tab != 0 && root.engine-stopped: EmptyState {
+                icon: Icons.containers;
+                title: "The engine is not running";
+                message: "Start the engine to see this container.";
+                Button {
+                    text: "Start engine";
+                    icon: Icons.play;
+                    kind: ButtonKind.primary;
+                    enabled: root.engine.can-start;
+                    clicked => {
+                        root.start-engine();
+                    }
+                }
+            }
+            if root.tab != 0 && root.detail.status == DetailStatus.loading: Spinner {
+                label: "Reading the container from the engine";
+            }
+            if root.tab != 0 && root.detail.status == DetailStatus.failed: EmptyState {
+                icon: Icons.alert;
+                title: "Cannot read the container";
+                message: root.detail.error;
+            }
+            if root.tab == 1 && root.ready: VerticalLayout {
+                spacing: Theme.space-m;
+
+                Toolbar {
+                    ToolbarSpacer { }
+                    Button {
+                        text: "Copy JSON";
+                        icon: Icons.copy;
+                        kind: ButtonKind.ghost;
+                        clicked => {
+                            root.copy-inspect();
+                        }
+                    }
+                }
+                JsonTree {
+                    vertical-stretch: 1;
+                    label: "Inspect " + root.detail.name;
+                    rows: root.inspect;
+                    toggled(row) => {
+                        root.inspect-toggled(row);
+                    }
+                }
+            }
+            if root.tab == 2 && root.ready && root.detail.env.length == 0: EmptyState {
+                icon: Icons.settings;
+                title: "No environment variables";
+                message: "The container was started without any.";
+            }
+            if root.tab == 2 && root.ready && root.detail.env.length > 0: VerticalLayout {
+                spacing: Theme.space-m;
+
+                Notice {
+                    text: "Values whose names look secret are hidden. Click one to show it.";
+                }
+                EnvList {
+                    vertical-stretch: 1;
+                    items: root.detail.env;
+                }
+            }
+            if root.tab == 3 && root.ready: VerticalLayout {
+                spacing: Theme.space-l;
+
+                Card {
+                    title: "Mounts";
+                    vertical-stretch: 1;
+                    if root.detail.mounts.length == 0: Notice {
+                        text: "No volumes or bind mounts.";
+                    }
+                    if root.detail.mounts.length > 0: MountList {
+                        min-height: 120px;
+                        mounts: root.detail.mounts;
+                    }
+                }
+                Card {
+                    title: "Ports";
+                    if root.detail.ports.length == 0: Notice {
+                        text: "No exposed or published ports.";
+                    }
+                    PortList {
+                        ports: root.detail.ports;
+                        open(url) => {
+                            root.open-link(url);
+                        }
+                    }
+                }
+            }
+            if root.tab == 4 && root.ready && root.usage.length == 0: EmptyState {
+                icon: Icons.dashboard;
+                title: root.detail.can-exec ? "Waiting for the first sample" : "The container is not running";
+                message: root.detail.can-exec ? "The engine reports stats once a second." : "Stats show up while it runs.";
+            }
+            if root.tab == 4 && root.ready && root.usage.length > 0: HorizontalLayout {
+                spacing: Theme.space-m;
+                alignment: stretch;
+
+                for tile in root.usage: StatCard {
+                    horizontal-stretch: 1;
+                    max-height: 220px;
+                    tile: tile;
+                }
+            }
+        }
+    }
+
+    if root.confirm-remove: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Delete " + root.detail.name + "?";
+        message: "A running container is stopped first. This cannot be undone.";
+        confirm-text: "Delete";
+        confirm-kind: ButtonKind.danger;
+        option-text: "Also remove anonymous volumes";
+        option-checked <=> root.remove-volumes;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.confirm-remove = false;
+            root.remove(root.remove-volumes);
+        }
+        cancelled => {
+            root.confirm-remove = false;
+        }
+    }
+}

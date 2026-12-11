@@ -27,6 +27,11 @@ impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.window.clone())
     }
+
+    /// Tests click faster than a person; no two clicks make a double click.
+    fn click_interval(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 pub struct Frame {
@@ -110,6 +115,7 @@ pub fn context() -> StoreContext {
         endpoint: r"\\.\pipe\wisp-test-gui-smoke".to_owned(),
         config_file: "config.toml".into(),
         logs_dir: "logs".into(),
+        downloads_dir: std::env::temp_dir().join("wisp-gui-test-downloads"),
     }
 }
 

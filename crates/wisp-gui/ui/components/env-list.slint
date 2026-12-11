@@ -1,0 +1,71 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { EnvRow } from "../types.slint";
+
+component EnvItem inherits Rectangle {
+    in property <EnvRow> item;
+    in property <length> key-width;
+
+    property <bool> revealed;
+    property <bool> masked: root.item.secret && !root.revealed;
+
+    min-height: 26px;
+    background: touch.has-hover && root.item.secret ? Theme.hover : transparent;
+    border-radius: Theme.radius-s;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.item.key + ": " + (root.masked ? "hidden, activate to show" : root.item.value);
+    accessible-action-default => {
+        root.revealed = !root.revealed;
+    }
+
+    touch := TouchArea {
+        enabled: root.item.secret;
+        mouse-cursor: root.item.secret ? pointer : default;
+        clicked => {
+            root.revealed = !root.revealed;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-m;
+
+        Text {
+            width: root.key-width;
+            text: root.item.key;
+            color: Theme.fg-muted;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.masked ? "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}  (click to show)" : root.item.value;
+            color: root.masked ? Theme.fg-muted : Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component EnvList inherits ScrollView {
+    in property <[EnvRow]> items;
+    in property <length> key-width: 240px;
+
+    VerticalLayout {
+        width: root.visible-width;
+        spacing: 2px;
+        alignment: start;
+
+        for item in root.items: EnvItem {
+            item: item;
+            key-width: root.key-width;
+        }
+    }
+}

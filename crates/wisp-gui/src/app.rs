@@ -1,5 +1,7 @@
 use std::{
     cell::Cell,
+    env,
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, mpsc::sync_channel},
     thread,
@@ -18,8 +20,12 @@ use wisp_ipc::{Endpoint, EndpointError, GuiPage};
 use crate::{
     services::{
         Command, DaemonLauncher, EngineAction, IpcOptions, Sink, Update,
-        docker::{self, ActionOptions, ActionUpdate, AfterPrune, BollardApi, FeedOptions, Request},
+        docker::{
+            self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
+            DetailOptions, FeedOptions, Hooks, Request,
+        },
         ipc,
+        terminal::TerminalLauncher,
     },
     state::{
         LogModel, StoreContext,
@@ -69,11 +75,17 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         endpoint: endpoint.to_string(),
         config_file: config_file.clone(),
         logs_dir: options.paths.logs_dir(),
+        downloads_dir: downloads_dir(&options.paths.logs_dir()),
     };
 
     let (request_sender, requests) = unbounded_channel();
+    let (detail_sender, detail_commands) = unbounded_channel();
     let send: Requests = Rc::new(move |request| {
-        if request_sender.send(request).is_err() {
+        let sent = match request {
+            Request::Detail(command) => detail_sender.send(command).is_ok(),
+            request => request_sender.send(request).is_ok(),
+        };
+        if !sent {
             warn!("the services thread has stopped");
         }
     });
@@ -92,6 +104,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         })
         .flatten()
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
+    let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
     let commands = spawn_services(
         IpcOptions {
             endpoint,
@@ -100,7 +113,11 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             retry_interval: RETRY_INTERVAL,
         },
         &options.docker_pipe,
-        requests,
+        Channels {
+            requests,
+            detail: detail_commands,
+        },
+        terminal,
         ui_sink(&app, context),
     )?;
     wire_callbacks(&app, &commands);
@@ -172,6 +189,16 @@ fn watch_close(app: &AppWindow) -> Rc<Cell<Option<WindowGeometry>>> {
     closing
 }
 
+/// `%USERPROFILE%\Downloads`, where a saved container log goes.
+fn downloads_dir(fallback: &std::path::Path) -> PathBuf {
+    env::var_os("USERPROFILE")
+        .filter(|home| !home.is_empty())
+        .map_or_else(
+            || fallback.to_owned(),
+            |home| PathBuf::from(home).join("Downloads"),
+        )
+}
+
 fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
     let weak = app.as_weak();
     let context = Arc::new(context);
@@ -188,13 +215,19 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
     })
 }
 
-/// Runs the wispd client, the Docker feed and the action service on one background thread. The
-/// feed and the actions follow the engine state that wispd reports, so they only talk to the
-/// Docker API while the engine runs.
+struct Channels {
+    requests: UnboundedReceiver<Request>,
+    detail: UnboundedReceiver<DetailCommand>,
+}
+
+/// Runs the wispd client, the Docker feed, the action service and the container detail service
+/// on one background thread. All but the wispd client follow the engine state that wispd
+/// reports, so they only talk to the Docker API while the engine runs.
 fn spawn_services(
     options: IpcOptions,
     docker_pipe: &str,
-    requests: UnboundedReceiver<Request>,
+    channels: Channels,
+    terminal: TerminalLauncher,
     sink: Sink,
 ) -> Result<UnboundedSender<Command>, GuiError> {
     let (commands, receiver) = unbounded_channel();
@@ -219,27 +252,56 @@ fn spawn_services(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let (signal_sender, signals) = unbounded_channel();
+    let feed_sink: Sink = {
+        let sink = sink.clone();
+        Arc::new(move |update| {
+            if let Update::Resources(changes) = &update {
+                for signal in changes.iter().filter_map(ContainerSignal::from_change) {
+                    let _ = signal_sender.send(signal);
+                }
+            }
+            sink(update);
+        })
+    };
     let trim = commands.clone();
+    let Channels { requests, detail } = channels;
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
             runtime.block_on(async move {
-                let after_prune: AfterPrune = Box::new(move || {
-                    let _ = trim.send(Command::TrimDisk);
-                });
-                let actions = actions(
-                    api.clone(),
-                    requests,
-                    running.clone(),
-                    sink.clone(),
-                    after_prune,
-                );
-                let feed = async move {
-                    if let Some(api) = api {
-                        docker::feed::run(api, FeedOptions::default(), running, sink).await;
+                let hooks = Hooks {
+                    after_prune: Box::new(move || {
+                        let _ = trim.send(Command::TrimDisk);
+                    }),
+                    open_terminal: Box::new(move |target| {
+                        terminal.launch(target).map_err(|error| error.to_string())
+                    }),
+                };
+                let actions = actions(api.clone(), requests, running.clone(), sink.clone(), hooks);
+                let details = {
+                    let (api, running, sink) = (api.clone(), running.clone(), sink.clone());
+                    async move {
+                        if let Some(api) = api {
+                            let options = DetailOptions::default();
+                            docker::detail_service::run(
+                                api, options, detail, signals, running, sink,
+                            )
+                            .await;
+                        }
                     }
                 };
-                tokio::join!(ipc::run(options, receiver, ipc_sink), feed, actions);
+                let feed = async move {
+                    if let Some(api) = api {
+                        docker::feed::run(api, FeedOptions::default(), running, feed_sink).await;
+                    }
+                };
+                tokio::join!(
+                    ipc::run(options, receiver, ipc_sink),
+                    feed,
+                    actions,
+                    details
+                );
             });
         })?;
     Ok(commands)
@@ -250,12 +312,12 @@ async fn actions(
     mut requests: UnboundedReceiver<Request>,
     running: watch::Receiver<bool>,
     sink: Sink,
-    after_prune: AfterPrune,
+    hooks: Hooks,
 ) {
     match api {
         Some(api) => {
             let options = ActionOptions::default();
-            docker::actions::run(api, options, requests, running, sink, after_prune).await;
+            docker::actions::run(api, options, requests, running, sink, hooks).await;
         }
         None => {
             while requests.recv().await.is_some() {

@@ -11,6 +11,8 @@ pub enum ApiError {
     Docker(#[from] bollard::errors::Error),
     #[error("the Docker events stream ended")]
     StreamEnded,
+    #[error("cannot encode the engine's answer: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 /// The engine's clock. The VM clock can lag behind Windows (#86), so anything sent to the engine
