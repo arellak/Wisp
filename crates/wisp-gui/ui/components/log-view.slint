@@ -1,0 +1,82 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { LogLine } from "../types.slint";
+
+component LogRow inherits Rectangle {
+    in property <LogLine> line;
+    in property <length> char-width;
+
+    height: Theme.log-row-height;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.line.text;
+
+    for run in root.line.bgs: Rectangle {
+        x: run.col * root.char-width;
+        width: run.len * root.char-width;
+        background: run.color;
+    }
+    for run in root.line.hits: Rectangle {
+        x: run.col * root.char-width;
+        width: run.len * root.char-width;
+        background: run.color;
+    }
+    StyledText {
+        x: 0;
+        text: root.line.styled;
+        default-color: Theme.fg;
+        default-font-family: Theme.mono-family;
+        default-font-size: Theme.mono-size;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+component MonoMetrics {
+    out property <length> char-width: probe.preferred-width / 20;
+
+    width: 0;
+    height: 0;
+
+    probe := Text {
+        visible: false;
+        text: "00000000000000000000";
+        font-family: Theme.mono-family;
+        font-size: Theme.mono-size;
+    }
+}
+
+export component LogView inherits Rectangle {
+    in property <[LogLine]> lines;
+    in property <string> label: "Logs";
+    in-out property <bool> follow: true;
+    callback follow-changed(follow: bool);
+
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-m;
+    clip: true;
+
+    public function scroll-to-end() {
+        if root.lines.length > 0 {
+            list.ensure-row-visible(root.lines.length - 1, ScrollBehavior.instant);
+        }
+    }
+
+    metrics := MonoMetrics { }
+
+    list := ListView {
+        accessible-label: root.label;
+        scrolled => {
+            let at-end = list.content-y <= list.visible-height - list.content-height + Theme.log-row-height;
+            if root.follow != at-end {
+                root.follow = at-end;
+                root.follow-changed(at-end);
+            }
+        }
+        for line in root.lines: LogRow {
+            line: line;
+            char-width: metrics.char-width;
+        }
+    }
+}

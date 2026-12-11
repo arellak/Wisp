@@ -1,0 +1,43 @@
+import { Theme, StatusTone } from "../theme.slint";
+
+export component ResourceBar inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> fraction;
+    in property <StatusTone> tone: fraction >= 0.9 ? StatusTone.danger : fraction >= 0.75 ? StatusTone.warning : StatusTone.info;
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.progress-indicator;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.value-text;
+            color: Theme.fg;
+            font-size: Theme.font-size-s;
+            horizontal-alignment: right;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    track := Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.track;
+
+        Rectangle {
+            x: 0;
+            width: track.width * clamp(root.fraction, 0, 1);
+            border-radius: 3px;
+            background: Theme.tone-color(root.tone);
+        }
+    }
+}

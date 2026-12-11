@@ -1,0 +1,39 @@
+import { Theme } from "../theme.slint";
+import { KeyValue } from "../types.slint";
+
+component KeyValueRow inherits HorizontalLayout {
+    in property <KeyValue> item;
+    in property <length> key-width;
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.item.key + ": " + root.item.value;
+
+    Text {
+        width: root.key-width;
+        text: root.item.key;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        text: root.item.value;
+        color: Theme.fg;
+        font-size: Theme.font-size-m;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component KeyValueList inherits VerticalLayout {
+    in property <[KeyValue]> items;
+    in property <length> key-width: 160px;
+
+    spacing: Theme.space-s;
+
+    for item in root.items: KeyValueRow {
+        item: item;
+        key-width: root.key-width;
+    }
+}

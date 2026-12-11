@@ -1,0 +1,64 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { Button } from "button.slint";
+import { Icon, Icons } from "icon.slint";
+
+export component ConnectionBanner inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    in property <StatusTone> tone: StatusTone.warning;
+    in property <string> action-text: "Retry";
+    callback action();
+
+    height: layout.preferred-height;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.tone-color(root.tone).with-alpha(0.5);
+    background: Theme.tone-color(root.tone).with-alpha(Theme.dark ? 0.14 : 0.08);
+    accessible-role: AccessibleRole.region;
+    accessible-label: root.title;
+    accessible-description: root.message;
+    accessible-live-region: AccessibleLiveness.polite;
+
+    layout := HorizontalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: Icons.alert;
+                color: Theme.tone-color(root.tone);
+                size: 20px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: root.message;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.action-text;
+                icon: Icons.refresh;
+                clicked => {
+                    root.action();
+                }
+            }
+        }
+    }
+}

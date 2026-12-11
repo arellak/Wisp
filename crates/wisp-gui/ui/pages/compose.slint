@@ -1,0 +1,15 @@
+import { Icons } from "../components/icon.slint";
+import { ResourcePage } from "../components/resource-page.slint";
+
+export component ComposePage inherits ResourcePage {
+    title: "Compose";
+    subtitle: "Compose projects";
+    icon: Icons.compose;
+    noun: "Compose projects";
+    columns: [
+        { title: "Project", width: 260px, sortable: true },
+        { title: "Status", width: 160px, sortable: true },
+        { title: "Services", width: 120px, sortable: true },
+        { title: "Config file", width: 320px, sortable: false },
+    ];
+}

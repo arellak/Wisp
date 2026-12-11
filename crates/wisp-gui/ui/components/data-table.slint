@@ -1,0 +1,156 @@
+import { Theme } from "../theme.slint";
+import { ColumnDef } from "../types.slint";
+import { Icon, Icons } from "icon.slint";
+
+component HeaderCell inherits Rectangle {
+    in property <ColumnDef> column;
+    in property <bool> sorted;
+    in property <bool> ascending;
+    callback clicked();
+
+    width: column.width;
+    background: touch.has-hover && column.sortable ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.button;
+    accessible-enabled: column.sortable;
+    accessible-label: column.title;
+    accessible-action-default => {
+        if column.sortable {
+            root.clicked();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: column.sortable;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-xs;
+
+        Text {
+            text: column.title;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: AccessibleRole.none;
+        }
+        if root.sorted: VerticalLayout {
+            alignment: center;
+            Icon {
+                data: root.ascending ? Icons.chevron-up : Icons.chevron-down;
+                color: Theme.fg-muted;
+                size: 12px;
+            }
+        }
+    }
+}
+
+export component DataTableHeader inherits Rectangle {
+    in property <[ColumnDef]> columns;
+    in property <int> sort-column: -1;
+    in property <bool> sort-ascending: true;
+    callback sort-requested(column: int);
+
+    height: Theme.table-row-height;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        alignment: start;
+        for column[i] in root.columns: HeaderCell {
+            column: column;
+            sorted: i == root.sort-column;
+            ascending: root.sort-ascending;
+            clicked => {
+                root.sort-requested(i);
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component DataTableRow inherits Rectangle {
+    in property <int> index;
+    in property <bool> selected;
+    in property <string> label;
+    callback clicked(index: int, ctrl: bool, shift: bool);
+
+    height: Theme.table-row-height;
+    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : mod(index, 2) == 1 ? Theme.row-alt : Theme.bg;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-item-index: root.index;
+
+    touch := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.clicked(root.index, e.modifiers.control, e.modifiers.shift);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        @children
+    }
+}
+
+export component TextCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> muted;
+    in property <bool> mono;
+
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-s;
+
+        Text {
+            text: root.text;
+            color: root.muted ? Theme.fg-muted : Theme.fg;
+            font-size: root.mono ? Theme.font-size-s : Theme.font-size-m;
+            font-family: root.mono ? Theme.mono-family : Theme.font-family;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component DataTable inherits Rectangle {
+    in property <string> label;
+    in property <[ColumnDef]> columns;
+    in property <int> sort-column: -1;
+    in property <bool> sort-ascending: true;
+    callback sort-requested(column: int);
+
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.bg;
+    clip: true;
+    accessible-role: AccessibleRole.table;
+    accessible-label: root.label;
+
+    VerticalLayout {
+        DataTableHeader {
+            columns: root.columns;
+            sort-column: root.sort-column;
+            sort-ascending: root.sort-ascending;
+            sort-requested(column) => {
+                root.sort-requested(column);
+            }
+        }
+        @children
+    }
+}

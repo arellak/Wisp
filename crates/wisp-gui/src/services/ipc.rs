@@ -1,0 +1,260 @@
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc::SyncSender},
+    time::Duration,
+};
+
+use tokio::{
+    sync::mpsc::UnboundedReceiver,
+    time::{Instant, sleep, sleep_until, timeout},
+};
+use tracing::{debug, info, warn};
+use wisp_core::config::WindowGeometry;
+use wisp_ipc::{Client, ClientError, Endpoint, Event, LogLine, PeerInfo, Topic};
+
+use crate::{
+    services::daemon::DaemonLauncher,
+    state::{Connection, Offline, OfflineReason, window},
+};
+
+const LAUNCH_WAIT: Duration = Duration::from_secs(5);
+const LAUNCH_POLL: Duration = Duration::from_millis(200);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineAction {
+    Start,
+    Stop,
+}
+
+impl EngineAction {
+    pub fn failure_title(self) -> &'static str {
+        match self {
+            Self::Start => "Could not start the engine",
+            Self::Stop => "Could not stop the engine",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Reconnect,
+    Engine(EngineAction),
+    SaveWindow {
+        geometry: WindowGeometry,
+        done: SyncSender<()>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    Connection(Connection),
+    ActionFailed {
+        action: EngineAction,
+        message: String,
+    },
+    Log(LogLine),
+}
+
+pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
+
+pub struct IpcOptions {
+    pub endpoint: Endpoint,
+    pub launcher: Option<DaemonLauncher>,
+    pub config_file: PathBuf,
+    pub retry_interval: Duration,
+}
+
+enum SessionEnd {
+    Exit,
+    Disconnected(Option<ClientError>),
+}
+
+enum Wake {
+    Exit,
+    Manual,
+    Timer,
+}
+
+pub async fn run(options: IpcOptions, mut commands: UnboundedReceiver<Command>, sink: Sink) {
+    let mut launch = options.launcher.is_some();
+    let mut announce = true;
+    loop {
+        if announce {
+            sink(Update::Connection(Connection::Connecting));
+        }
+        let error = match connect(&options, launch).await {
+            Ok(client) => match session(client, &mut commands, &sink).await {
+                SessionEnd::Exit => return,
+                SessionEnd::Disconnected(error) => {
+                    info!("the connection to wispd ended");
+                    error
+                }
+            },
+            Err(error) => Some(error),
+        };
+        launch = false;
+        let offline = match &error {
+            Some(error) => Offline::from(error),
+            None => Offline {
+                reason: OfflineReason::NotRunning,
+                message: "the connection to wispd was closed".to_owned(),
+            },
+        };
+        debug!(reason = ?offline.reason, message = %offline.message, "wispd is offline");
+        sink(Update::Connection(Connection::Offline(offline)));
+        match wait_offline(&options, &mut commands, &sink).await {
+            Wake::Exit => return,
+            Wake::Manual => {
+                launch = options.launcher.is_some();
+                announce = true;
+            }
+            Wake::Timer => announce = false,
+        }
+    }
+}
+
+async fn connect(options: &IpcOptions, launch: bool) -> Result<Client, ClientError> {
+    let error = match open(&options.endpoint).await {
+        Ok(client) => return Ok(client),
+        Err(error) => error,
+    };
+    let launcher = match (&options.launcher, &error) {
+        (Some(launcher), ClientError::Unavailable { .. }) if launch => launcher,
+        _ => return Err(error),
+    };
+    info!(program = %launcher.program().display(), "starting wispd");
+    if let Err(e) = launcher.launch() {
+        warn!(error = %e, "cannot start wispd");
+        return Err(error);
+    }
+    let deadline = Instant::now() + LAUNCH_WAIT;
+    loop {
+        sleep(LAUNCH_POLL).await;
+        match open(&options.endpoint).await {
+            Ok(client) => return Ok(client),
+            Err(e @ ClientError::Unavailable { .. }) if Instant::now() < deadline => {
+                debug!(error = %e, "waiting for wispd");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+async fn open(endpoint: &Endpoint) -> Result<Client, ClientError> {
+    Client::connect(endpoint, PeerInfo::new("wisp-gui")).await
+}
+
+async fn session(
+    client: Client,
+    commands: &mut UnboundedReceiver<Command>,
+    sink: &Sink,
+) -> SessionEnd {
+    let client = Arc::new(client);
+    let daemon_version = client.server().server.version.clone();
+    let subscribed = async {
+        let states = client.subscribe(Topic::EngineState).await?;
+        let logs = client.subscribe(Topic::Log).await?;
+        let engine = client.get_state().await?;
+        Ok::<_, ClientError>((states, logs, engine))
+    };
+    let (mut states, mut logs, engine) = match subscribed.await {
+        Ok(subscribed) => subscribed,
+        Err(error) => return SessionEnd::Disconnected(Some(error)),
+    };
+    info!(version = %daemon_version, state = %engine, "connected to wispd");
+    let online = |engine| {
+        Update::Connection(Connection::Online {
+            daemon_version: daemon_version.clone(),
+            engine,
+        })
+    };
+    sink(online(engine));
+    loop {
+        tokio::select! {
+            event = states.recv() => match event {
+                Some(Event::EngineState(engine)) => sink(online(engine)),
+                Some(_) => {}
+                None => return SessionEnd::Disconnected(None),
+            },
+            event = logs.recv() => match event {
+                Some(Event::Log(line)) => sink(Update::Log(line)),
+                Some(_) => {}
+                None => return SessionEnd::Disconnected(None),
+            },
+            command = commands.recv() => match command {
+                None => return SessionEnd::Exit,
+                Some(Command::Reconnect) => match client.get_state().await {
+                    Ok(engine) => sink(online(engine)),
+                    Err(error) => return SessionEnd::Disconnected(Some(error)),
+                },
+                Some(Command::Engine(action)) => spawn_action(client.clone(), action, sink.clone()),
+                Some(Command::SaveWindow { geometry, done }) => {
+                    if let Err(error) = save_over_ipc(&client, geometry).await {
+                        warn!(error = %error, "cannot save the window geometry");
+                    }
+                    let _ = done.try_send(());
+                }
+            },
+        }
+    }
+}
+
+fn spawn_action(client: Arc<Client>, action: EngineAction, sink: Sink) {
+    tokio::spawn(async move {
+        let result = match action {
+            EngineAction::Start => client.start_engine().await,
+            EngineAction::Stop => client.stop_engine().await,
+        };
+        if let Err(error) = result {
+            warn!(?action, error = %error, "engine action failed");
+            sink(Update::ActionFailed {
+                action,
+                message: error.to_string(),
+            });
+        }
+    });
+}
+
+async fn save_over_ipc(client: &Client, geometry: WindowGeometry) -> Result<(), ClientError> {
+    let save = async {
+        let mut config = client.get_config().await?;
+        if window::apply_geometry(&mut config, geometry) {
+            client.set_config(config).await?;
+        }
+        Ok(())
+    };
+    timeout(SAVE_TIMEOUT, save)
+        .await
+        .unwrap_or(Err(ClientError::Timeout {
+            method: "set_config",
+            after: SAVE_TIMEOUT,
+        }))
+}
+
+async fn wait_offline(
+    options: &IpcOptions,
+    commands: &mut UnboundedReceiver<Command>,
+    sink: &Sink,
+) -> Wake {
+    let until = Instant::now() + options.retry_interval;
+    loop {
+        tokio::select! {
+            () = sleep_until(until) => return Wake::Timer,
+            command = commands.recv() => match command {
+                None => return Wake::Exit,
+                Some(Command::Reconnect) => return Wake::Manual,
+                Some(Command::Engine(action)) => sink(Update::ActionFailed {
+                    action,
+                    message: "wispd is not running".to_owned(),
+                }),
+                Some(Command::SaveWindow { geometry, done }) => {
+                    if let Err(error) = window::save_geometry_to_file(&options.config_file, geometry) {
+                        warn!(error = %error, "cannot save the window geometry");
+                    }
+                    let _ = done.try_send(());
+                }
+            },
+        }
+    }
+}

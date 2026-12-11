@@ -1,0 +1,304 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, StatusTone, ThemePreference } from "../theme.slint";
+import { ButtonKind, ColumnDef, EnginePhase, EngineStatus, LogLine } from "../types.slint";
+import { AppHeader } from "../components/app-header.slint";
+import { Button } from "../components/button.slint";
+import { Card } from "../components/card.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { ConnectionBanner } from "../components/connection-banner.slint";
+import { DataTable, DataTableRow, TextCell } from "../components/data-table.slint";
+import { EmptyState } from "../components/empty-state.slint";
+import { IconButton } from "../components/icon-button.slint";
+import { Icons } from "../components/icon.slint";
+import { KeyValueList } from "../components/key-value-list.slint";
+import { LogView } from "../components/log-view.slint";
+import { PageHeader } from "../components/page-header.slint";
+import { ResourceBar } from "../components/resource-bar.slint";
+import { SearchField } from "../components/search-field.slint";
+import { Spinner } from "../components/spinner.slint";
+import { StatusBadge } from "../components/status-badge.slint";
+import { Tabs } from "../components/tabs.slint";
+import { Toast } from "../components/toast.slint";
+
+component GallerySection inherits Card {
+    horizontal-stretch: 1;
+}
+
+export component GalleryPage inherits ScrollView {
+    in property <[LogLine]> log-lines;
+    callback theme-requested(preference: ThemePreference);
+
+    property <[ColumnDef]> columns: [
+        { title: "Name", width: 180px, sortable: true },
+        { title: "Image", width: 200px, sortable: true },
+        { title: "Status", width: 120px, sortable: false },
+    ];
+    property <int> selected-row: 1;
+    property <int> sort-column: 0;
+    property <bool> sort-ascending: true;
+    property <int> tab: 0;
+    property <string> search;
+    property <EngineStatus> sample-engine: {
+        phase: EnginePhase.running,
+        tone: StatusTone.success,
+        label: "Running",
+        detail: "",
+        daemon-online: true,
+        can-start: false,
+        can-stop: true,
+        busy: false,
+    };
+
+    accessible-role: AccessibleRole.main;
+    accessible-label: "Component gallery";
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-l;
+
+        PageHeader {
+            title: "Component gallery";
+            subtitle: Theme.dark ? "Dark theme" : "Light theme";
+            Button {
+                text: "Light";
+                kind: Theme.dark ? ButtonKind.secondary : ButtonKind.primary;
+                clicked => {
+                    root.theme-requested(ThemePreference.light);
+                }
+            }
+            Button {
+                text: "Dark";
+                kind: Theme.dark ? ButtonKind.primary : ButtonKind.secondary;
+                clicked => {
+                    root.theme-requested(ThemePreference.dark);
+                }
+            }
+        }
+
+        GallerySection {
+            title: "Button and IconButton";
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.space-s;
+                Button {
+                    text: "Primary";
+                    kind: ButtonKind.primary;
+                }
+                Button {
+                    text: "Secondary";
+                }
+                Button {
+                    text: "Ghost";
+                    kind: ButtonKind.ghost;
+                }
+                Button {
+                    text: "Danger";
+                    kind: ButtonKind.danger;
+                }
+                Button {
+                    text: "With icon";
+                    icon: Icons.play;
+                }
+                Button {
+                    text: "Disabled";
+                    enabled: false;
+                }
+                IconButton {
+                    icon: Icons.refresh;
+                    label: "Refresh";
+                }
+                IconButton {
+                    icon: Icons.close;
+                    label: "Close";
+                }
+                IconButton {
+                    icon: Icons.settings;
+                    label: "Disabled";
+                    enabled: false;
+                }
+            }
+        }
+
+        GallerySection {
+            title: "StatusBadge and Spinner";
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.space-s;
+                StatusBadge {
+                    text: "Neutral";
+                }
+                StatusBadge {
+                    text: "Info";
+                    tone: StatusTone.info;
+                }
+                StatusBadge {
+                    text: "Running";
+                    tone: StatusTone.success;
+                }
+                StatusBadge {
+                    text: "Starting";
+                    tone: StatusTone.warning;
+                }
+                StatusBadge {
+                    text: "Failed";
+                    tone: StatusTone.danger;
+                }
+                Spinner {
+                    label: "Working";
+                }
+            }
+        }
+
+        GallerySection {
+            title: "ResourceBar";
+            ResourceBar {
+                label: "Memory";
+                value-text: "1.2 GiB of 4 GiB";
+                fraction: 0.3;
+            }
+            ResourceBar {
+                label: "CPU";
+                value-text: "78 %";
+                fraction: 0.78;
+            }
+            ResourceBar {
+                label: "Disk";
+                value-text: "58 GiB of 60 GiB";
+                fraction: 0.96;
+            }
+        }
+
+        GallerySection {
+            title: "SearchField and Tabs";
+            HorizontalLayout {
+                alignment: start;
+                SearchField {
+                    text <=> root.search;
+                    placeholder: "Search containers";
+                }
+            }
+            Tabs {
+                tabs: ["Overview", "Logs", "Inspect"];
+                current <=> root.tab;
+            }
+        }
+
+        GallerySection {
+            title: "DataTable";
+            DataTable {
+                label: "Sample containers";
+                columns: root.columns;
+                sort-column: root.sort-column;
+                sort-ascending: root.sort-ascending;
+                height: Theme.table-row-height * 4 + 2px;
+                sort-requested(column) => {
+                    root.sort-ascending = column == root.sort-column ? !root.sort-ascending : true;
+                    root.sort-column = column;
+                }
+                for row[i] in [
+                    ["web-1", "nginx:1.27", "running"],
+                    ["db-1", "postgres:17", "running"],
+                    ["cache-1", "redis:7", "exited"],
+                ]: DataTableRow {
+                    index: i;
+                    selected: i == root.selected-row;
+                    label: row[0] + ", " + row[2];
+                    clicked(index) => {
+                        root.selected-row = index;
+                    }
+                    for cell[c] in row: TextCell {
+                        width: root.columns[c].width;
+                        text: cell;
+                        mono: c == 1;
+                    }
+                }
+            }
+        }
+
+        GallerySection {
+            title: "KeyValueList";
+            KeyValueList {
+                items: [
+                    { key: "Status", value: "Running" },
+                    { key: "Docker endpoint", value: "npipe:////./pipe/wisp_engine" },
+                    { key: "Version", value: "0.1.0" },
+                ];
+            }
+        }
+
+        GallerySection {
+            title: "LogView";
+            LogView {
+                label: "Sample log";
+                lines: root.log-lines;
+                height: Theme.log-row-height * 6 + 2px;
+            }
+        }
+
+        GallerySection {
+            title: "EmptyState";
+            EmptyState {
+                icon: Icons.volumes;
+                title: "No volumes yet";
+                message: "Volumes appear here once a container creates one.";
+                Button {
+                    text: "Learn more";
+                }
+            }
+        }
+
+        GallerySection {
+            title: "Card, PageHeader, AppHeader and ConnectionBanner";
+            Card {
+                title: "Nested card";
+                PageHeader {
+                    title: "Page title";
+                    subtitle: "Page subtitle";
+                    Button {
+                        text: "Action";
+                    }
+                }
+            }
+            AppHeader {
+                title: "Header";
+                engine: root.sample-engine;
+            }
+            ConnectionBanner {
+                title: "wispd is not running";
+                message: "The app could not reach the Wisp daemon.";
+            }
+        }
+
+        GallerySection {
+            title: "Toast and ConfirmDialog";
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.space-l;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.space-s;
+                    Toast {
+                        auto-dismiss: false;
+                        data: { tone: StatusTone.success, title: "Engine started", message: "Docker is ready." };
+                    }
+                    Toast {
+                        auto-dismiss: false;
+                        data: { tone: StatusTone.danger, title: "Could not start the engine", message: "start_engine is not implemented yet" };
+                    }
+                }
+                Rectangle {
+                    width: 460px;
+                    height: 220px;
+                    clip: true;
+                    border-radius: Theme.radius-l;
+                    ConfirmDialog {
+                        title: "Stop the engine?";
+                        message: "Running containers are stopped.";
+                        confirm-text: "Stop";
+                        confirm-kind: ButtonKind.danger;
+                    }
+                }
+            }
+        }
+    }
+}

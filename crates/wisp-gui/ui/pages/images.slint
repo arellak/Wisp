@@ -1,0 +1,16 @@
+import { Icons } from "../components/icon.slint";
+import { ResourcePage } from "../components/resource-page.slint";
+
+export component ImagesPage inherits ResourcePage {
+    title: "Images";
+    subtitle: "Images stored in the engine";
+    icon: Icons.images;
+    noun: "images";
+    columns: [
+        { title: "Repository", width: 260px, sortable: true },
+        { title: "Tag", width: 140px, sortable: true },
+        { title: "Image ID", width: 140px, sortable: false },
+        { title: "Created", width: 140px, sortable: true },
+        { title: "Size", width: 100px, sortable: true },
+    ];
+}

@@ -1,0 +1,76 @@
+import { Theme } from "../theme.slint";
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <int> index;
+    in property <int> count;
+    callback clicked();
+
+    min-width: label.preferred-width + 2 * Theme.space-l;
+    horizontal-stretch: 0;
+    background: touch.has-hover && !root.active ? Theme.hover : transparent;
+    border-radius: Theme.radius-s;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    label := Text {
+        text: root.text;
+        color: root.active ? Theme.fg : Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
+        accessible-role: AccessibleRole.none;
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        width: root.active ? parent.width - 2 * Theme.space-s : 0;
+        border-radius: 1px;
+        background: Theme.accent;
+    }
+}
+
+export component Tabs inherits Rectangle {
+    in property <[string]> tabs;
+    in-out property <int> current;
+    callback changed(index: int);
+
+    height: 36px;
+    accessible-role: AccessibleRole.tab-list;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.space-xs;
+        for tab[i] in root.tabs: Tab {
+            text: tab;
+            index: i;
+            count: root.tabs.length;
+            active: i == root.current;
+            clicked => {
+                root.current = i;
+                root.changed(i);
+            }
+        }
+    }
+}

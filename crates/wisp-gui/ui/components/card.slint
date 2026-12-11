@@ -1,0 +1,27 @@
+import { Theme } from "../theme.slint";
+
+export component Card inherits Rectangle {
+    in property <string> title;
+
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface-raised;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.title;
+
+    VerticalLayout {
+        padding: Theme.space-l;
+        spacing: Theme.space-m;
+        alignment: start;
+
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        @children
+    }
+}

@@ -1,0 +1,42 @@
+import { Theme, StatusTone } from "../theme.slint";
+
+export component StatusBadge inherits Rectangle {
+    in property <string> text;
+    in property <StatusTone> tone: StatusTone.neutral;
+    property <color> tint: Theme.tone-color(root.tone);
+
+    height: 24px;
+    min-width: layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: self.height / 2;
+    background: root.tint.with-alpha(Theme.dark ? 0.18 : 0.12);
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    layout := HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-m;
+        spacing: 6px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.tint;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.tint;
+            font-size: Theme.font-size-s;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}

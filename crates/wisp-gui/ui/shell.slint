@@ -1,0 +1,213 @@
+import { Palette } from "std-widgets.slint";
+import { Theme, StatusTone, ThemePreference } from "theme.slint";
+import { ButtonKind, EnginePhase, EngineStatus, KeyValue, LogLine, NavEntry, Page, ToastData } from "types.slint";
+import { AppHeader } from "components/app-header.slint";
+import { ConfirmDialog } from "components/confirm-dialog.slint";
+import { ConnectionBanner } from "components/connection-banner.slint";
+import { Icons } from "components/icon.slint";
+import { Sidebar } from "components/sidebar.slint";
+import { Toast } from "components/toast.slint";
+import { ComposePage } from "pages/compose.slint";
+import { ContainersPage } from "pages/containers.slint";
+import { DashboardPage } from "pages/dashboard.slint";
+import { GalleryPage } from "pages/gallery.slint";
+import { ImagesPage } from "pages/images.slint";
+import { NetworksPage } from "pages/networks.slint";
+import { SettingsPage } from "pages/settings.slint";
+import { TroubleshootPage } from "pages/troubleshoot.slint";
+import { VolumesPage } from "pages/volumes.slint";
+
+export component AppWindow inherits Window {
+    in property <string> app-version;
+    in property <bool> show-gallery;
+    in property <EngineStatus> engine: {
+        phase: EnginePhase.connecting,
+        tone: StatusTone.neutral,
+        label: "Connecting",
+        detail: "Connecting to wispd",
+        daemon-online: false,
+        can-start: false,
+        can-stop: false,
+        busy: true,
+    };
+    in property <[KeyValue]> engine-details;
+    in property <[KeyValue]> diagnostics;
+    in property <[KeyValue]> settings;
+    in property <[KeyValue]> about;
+    in property <[LogLine]> log-lines;
+    in property <[LogLine]> sample-log-lines;
+    in-out property <Page> page: Page.dashboard;
+    in-out property <int> settings-tab;
+
+    callback retry-connection();
+    callback start-engine();
+    callback stop-engine();
+
+    property <bool> confirm-stop;
+    property <bool> toast-open;
+    property <ToastData> toast;
+    property <[NavEntry]> base-entries: [
+        { page: Page.dashboard, label: "Dashboard", icon: Icons.dashboard },
+        { page: Page.containers, label: "Containers", icon: Icons.containers },
+        { page: Page.compose, label: "Compose", icon: Icons.compose },
+        { page: Page.images, label: "Images", icon: Icons.images },
+        { page: Page.volumes, label: "Volumes", icon: Icons.volumes },
+        { page: Page.networks, label: "Networks", icon: Icons.networks },
+        { page: Page.settings, label: "Settings", icon: Icons.settings },
+        { page: Page.troubleshoot, label: "Troubleshoot", icon: Icons.troubleshoot },
+    ];
+    property <[NavEntry]> debug-entries: [
+        { page: Page.gallery, label: "Gallery", icon: Icons.gallery },
+    ];
+
+    public function apply-theme(preference: ThemePreference) {
+        Theme.preference = preference;
+        if preference == ThemePreference.dark {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if preference == ThemePreference.light {
+            Palette.color-scheme = ColorScheme.light;
+        }
+    }
+
+    public function show-toast(data: ToastData) {
+        root.toast = data;
+        root.toast-open = true;
+    }
+
+    title: "Wisp";
+    icon: @image-url("assets/wisp.svg");
+    min-width: 900px;
+    min-height: 560px;
+    preferred-width: 1180px;
+    preferred-height: 720px;
+    background: Theme.bg;
+    default-font-family: Theme.font-family;
+    default-font-size: Theme.font-size-m;
+
+    HorizontalLayout {
+        Sidebar {
+            entries: root.base-entries;
+            extra-entries: root.show-gallery ? root.debug-entries : [];
+            current: root.page;
+            version: "Version " + root.app-version;
+            navigate(page) => {
+                root.page = page;
+            }
+        }
+        VerticalLayout {
+            AppHeader {
+                title: root.page == Page.gallery ? "Gallery" : "Wisp";
+                engine: root.engine;
+                start-engine => {
+                    root.start-engine();
+                }
+                stop-engine => {
+                    root.confirm-stop = true;
+                }
+            }
+            if !root.engine.daemon-online && root.engine.phase == EnginePhase.offline: HorizontalLayout {
+                padding: Theme.space-l;
+                padding-bottom: 0;
+                ConnectionBanner {
+                    title: root.engine.label;
+                    message: root.engine.detail;
+                    tone: root.engine.tone;
+                    action => {
+                        root.retry-connection();
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+
+                if root.page == Page.dashboard: DashboardPage {
+                    engine: root.engine;
+                    engine-details: root.engine-details;
+                    start-engine => {
+                        root.start-engine();
+                    }
+                    stop-engine => {
+                        root.confirm-stop = true;
+                    }
+                }
+                if root.page == Page.containers: ContainersPage {
+                    engine: root.engine;
+                    start-engine => {
+                        root.start-engine();
+                    }
+                }
+                if root.page == Page.compose: ComposePage {
+                    engine: root.engine;
+                    start-engine => {
+                        root.start-engine();
+                    }
+                }
+                if root.page == Page.images: ImagesPage {
+                    engine: root.engine;
+                    start-engine => {
+                        root.start-engine();
+                    }
+                }
+                if root.page == Page.volumes: VolumesPage {
+                    engine: root.engine;
+                    start-engine => {
+                        root.start-engine();
+                    }
+                }
+                if root.page == Page.networks: NetworksPage {
+                    engine: root.engine;
+                    start-engine => {
+                        root.start-engine();
+                    }
+                }
+                if root.page == Page.settings: SettingsPage {
+                    settings: root.settings;
+                    about: root.about;
+                    tab <=> root.settings-tab;
+                }
+                if root.page == Page.troubleshoot: TroubleshootPage {
+                    engine: root.engine;
+                    diagnostics: root.diagnostics;
+                    log-lines: root.log-lines;
+                    retry-connection => {
+                        root.retry-connection();
+                    }
+                }
+                if root.page == Page.gallery && root.show-gallery: GalleryPage {
+                    log-lines: root.sample-log-lines;
+                    theme-requested(preference) => {
+                        root.apply-theme(preference);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.toast-open: Toast {
+        x: parent.width - self.width - Theme.space-xl;
+        y: parent.height - self.height - Theme.space-xl;
+        data: root.toast;
+        dismissed => {
+            root.toast-open = false;
+        }
+    }
+
+    if root.confirm-stop: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Stop the engine?";
+        message: "Running containers are stopped.";
+        confirm-text: "Stop engine";
+        confirm-kind: ButtonKind.danger;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.confirm-stop = false;
+            root.stop-engine();
+        }
+        cancelled => {
+            root.confirm-stop = false;
+        }
+    }
+}

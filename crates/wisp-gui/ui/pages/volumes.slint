@@ -1,0 +1,15 @@
+import { Icons } from "../components/icon.slint";
+import { ResourcePage } from "../components/resource-page.slint";
+
+export component VolumesPage inherits ResourcePage {
+    title: "Volumes";
+    subtitle: "Named volumes and their usage";
+    icon: Icons.volumes;
+    noun: "volumes";
+    columns: [
+        { title: "Name", width: 300px, sortable: true },
+        { title: "Driver", width: 120px, sortable: true },
+        { title: "Used by", width: 200px, sortable: false },
+        { title: "Size", width: 100px, sortable: true },
+    ];
+}

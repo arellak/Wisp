@@ -1,0 +1,54 @@
+import { StatusTone } from "theme.slint";
+
+export enum Page { dashboard, containers, compose, images, volumes, networks, settings, troubleshoot, gallery }
+
+export enum EnginePhase { connecting, offline, not-installed, stopped, starting, running, stopping, failed }
+
+export enum ButtonKind { primary, secondary, ghost, danger }
+
+export struct EngineStatus {
+    phase: EnginePhase,
+    tone: StatusTone,
+    label: string,
+    detail: string,
+    daemon-online: bool,
+    can-start: bool,
+    can-stop: bool,
+    busy: bool,
+}
+
+export struct NavEntry {
+    page: Page,
+    label: string,
+    icon: string,
+}
+
+export struct ColumnDef {
+    title: string,
+    width: length,
+    sortable: bool,
+}
+
+export struct KeyValue {
+    key: string,
+    value: string,
+}
+
+export struct ToastData {
+    tone: StatusTone,
+    title: string,
+    message: string,
+}
+
+export struct LogSpan {
+    col: int,
+    len: int,
+    color: color,
+}
+
+export struct LogLine {
+    text: string,
+    styled: styled-text,
+    bgs: [LogSpan],
+    hits: [LogSpan],
+}

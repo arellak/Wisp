@@ -1,0 +1,29 @@
+import { Spinner as StdSpinner } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component Spinner inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> size: 18px;
+
+    spacing: Theme.space-s;
+    alignment: start;
+    accessible-role: AccessibleRole.progress-indicator;
+    accessible-label: root.label;
+
+    VerticalLayout {
+        alignment: center;
+        StdSpinner {
+            width: root.size;
+            height: root.size;
+            indeterminate: true;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    if root.label != "": Text {
+        text: root.label;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}

@@ -1,0 +1,135 @@
+import { Theme } from "../theme.slint";
+import { NavEntry, Page } from "../types.slint";
+import { Icon } from "icon.slint";
+
+component NavItem inherits Rectangle {
+    in property <NavEntry> entry;
+    in property <bool> active;
+    in property <int> index;
+    in property <int> count;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.radius-m;
+    background: root.active ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.entry.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: root.active ? 16px : 0px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: root.entry.icon;
+                color: root.active ? Theme.accent : Theme.fg-muted;
+                size: 18px;
+            }
+        }
+        Text {
+            text: root.entry.label;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[NavEntry]> entries;
+    in property <[NavEntry]> extra-entries;
+    in property <Page> current;
+    in property <string> version;
+    callback navigate(page: Page);
+
+    width: Theme.sidebar-width;
+    background: Theme.sidebar;
+    accessible-role: AccessibleRole.navigation;
+    accessible-label: "Main navigation";
+
+    VerticalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-xs;
+
+        HorizontalLayout {
+            padding-left: Theme.space-s;
+            padding-top: Theme.space-s;
+            padding-bottom: Theme.space-l;
+            spacing: Theme.space-s;
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.accent;
+            }
+            Text {
+                text: "Wisp";
+                color: Theme.fg;
+                font-size: Theme.font-size-l;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+
+        for entry[i] in root.entries: NavItem {
+            entry: entry;
+            index: i;
+            count: root.entries.length + root.extra-entries.length;
+            active: entry.page == root.current;
+            clicked => {
+                root.navigate(entry.page);
+            }
+        }
+        for entry[i] in root.extra-entries: NavItem {
+            entry: entry;
+            index: root.entries.length + i;
+            count: root.entries.length + root.extra-entries.length;
+            active: entry.page == root.current;
+            clicked => {
+                root.navigate(entry.page);
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        HorizontalLayout {
+            padding-left: Theme.space-s;
+            Text {
+                text: root.version;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+    }
+}

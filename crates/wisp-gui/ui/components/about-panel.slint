@@ -1,0 +1,38 @@
+import { AboutSlint } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { KeyValue } from "../types.slint";
+import { Card } from "card.slint";
+import { KeyValueList } from "key-value-list.slint";
+
+export component AboutPanel inherits VerticalLayout {
+    in property <[KeyValue]> details;
+
+    spacing: Theme.space-l;
+    alignment: start;
+
+    Card {
+        title: "About Wisp";
+        Text {
+            text: "A lightweight Docker engine for Windows.";
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-m;
+            wrap: word-wrap;
+        }
+        KeyValueList {
+            items: root.details;
+        }
+    }
+    Card {
+        title: "Built with Slint";
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                border-radius: Theme.radius-l;
+                background: Theme.dark ? #e6e7ea : transparent;
+                AboutSlint {
+                    max-width: 320px;
+                }
+            }
+        }
+    }
+}

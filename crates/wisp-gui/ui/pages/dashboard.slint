@@ -1,0 +1,107 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind, EngineStatus, KeyValue } from "../types.slint";
+import { Button } from "../components/button.slint";
+import { Card } from "../components/card.slint";
+import { EmptyState } from "../components/empty-state.slint";
+import { Icons } from "../components/icon.slint";
+import { KeyValueList } from "../components/key-value-list.slint";
+import { PageHeader } from "../components/page-header.slint";
+import { ResourceBar } from "../components/resource-bar.slint";
+import { StatusBadge } from "../components/status-badge.slint";
+
+export component DashboardPage inherits VerticalLayout {
+    in property <EngineStatus> engine;
+    in property <[KeyValue]> engine-details;
+    callback start-engine();
+    callback stop-engine();
+
+    padding: Theme.space-xl;
+    spacing: Theme.space-l;
+    alignment: start;
+    accessible-role: AccessibleRole.main;
+    accessible-label: "Dashboard";
+
+    PageHeader {
+        title: "Dashboard";
+        subtitle: "Engine status and resource usage";
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-l;
+
+        Card {
+            title: "Engine";
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: Theme.space-m;
+                alignment: start;
+                StatusBadge {
+                    text: root.engine.label;
+                    tone: root.engine.tone;
+                }
+            }
+            if root.engine.detail != "": Text {
+                text: root.engine.detail;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-m;
+                wrap: word-wrap;
+            }
+            KeyValueList {
+                items: root.engine-details;
+                key-width: 120px;
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.space-s;
+                Button {
+                    text: "Start";
+                    icon: Icons.play;
+                    kind: ButtonKind.primary;
+                    enabled: root.engine.can-start;
+                    clicked => {
+                        root.start-engine();
+                    }
+                }
+                Button {
+                    text: "Stop";
+                    icon: Icons.stop;
+                    enabled: root.engine.can-stop;
+                    clicked => {
+                        root.stop-engine();
+                    }
+                }
+            }
+        }
+
+        Card {
+            title: "Resources";
+            horizontal-stretch: 1;
+
+            ResourceBar {
+                label: "Memory";
+                value-text: root.engine.can-stop ? "–" : "Engine not running";
+                fraction: 0;
+            }
+            ResourceBar {
+                label: "CPU";
+                value-text: root.engine.can-stop ? "–" : "Engine not running";
+                fraction: 0;
+            }
+            ResourceBar {
+                label: "Disk";
+                value-text: root.engine.can-stop ? "–" : "Engine not running";
+                fraction: 0;
+            }
+        }
+    }
+
+    Card {
+        title: "Running containers";
+        EmptyState {
+            icon: Icons.containers;
+            title: "Nothing running";
+            message: "Containers you start with docker or Compose appear here.";
+        }
+    }
+}

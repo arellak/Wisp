@@ -1,0 +1,46 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icon.slint";
+
+export component EmptyState inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> message;
+
+    alignment: center;
+    spacing: Theme.space-s;
+    padding: Theme.space-xl;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.title;
+    accessible-description: root.message;
+
+    if root.icon != "": HorizontalLayout {
+        alignment: center;
+        Icon {
+            data: root.icon;
+            color: Theme.fg-muted;
+            size: 40px;
+        }
+    }
+    Text {
+        text: root.title;
+        color: Theme.fg;
+        font-size: Theme.font-size-l;
+        font-weight: Theme.weight-semibold;
+        horizontal-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        text: root.message;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+    HorizontalLayout {
+        alignment: center;
+        padding-top: Theme.space-s;
+        spacing: Theme.space-s;
+        @children
+    }
+}

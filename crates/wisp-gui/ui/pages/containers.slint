@@ -1,0 +1,17 @@
+import { Icons } from "../components/icon.slint";
+import { ResourcePage } from "../components/resource-page.slint";
+
+export component ContainersPage inherits ResourcePage {
+    title: "Containers";
+    subtitle: "Running and stopped containers";
+    icon: Icons.containers;
+    noun: "containers";
+    columns: [
+        { title: "Name", width: 240px, sortable: true },
+        { title: "Image", width: 220px, sortable: true },
+        { title: "Status", width: 140px, sortable: true },
+        { title: "Ports", width: 160px, sortable: false },
+        { title: "CPU", width: 80px, sortable: true },
+        { title: "Memory", width: 100px, sortable: true },
+    ];
+}

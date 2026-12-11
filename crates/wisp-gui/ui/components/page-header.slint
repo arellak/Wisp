@@ -1,0 +1,35 @@
+import { Theme } from "../theme.slint";
+
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+
+    spacing: Theme.space-m;
+    alignment: stretch;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+
+        Text {
+            text: root.title;
+            color: Theme.fg;
+            font-size: Theme.font-size-xl;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.text;
+        }
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-m;
+            accessible-role: AccessibleRole.text;
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.space-s;
+        horizontal-stretch: 0;
+        @children
+    }
+}

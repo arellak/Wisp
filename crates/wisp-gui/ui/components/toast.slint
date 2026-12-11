@@ -1,0 +1,87 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { ToastData } from "../types.slint";
+import { Icon, Icons } from "icon.slint";
+import { IconButton } from "icon-button.slint";
+
+export component Toast inherits Rectangle {
+    in property <ToastData> data;
+    in property <duration> timeout: 6s;
+    in property <bool> auto-dismiss: true;
+    callback dismissed();
+
+    width: 360px;
+    height: layout.preferred-height;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface-raised;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000030;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.data.title;
+    accessible-description: root.data.message;
+    accessible-live-region: AccessibleLiveness.polite;
+
+    Timer {
+        interval: root.timeout;
+        running: root.auto-dismiss;
+        triggered => {
+            root.dismissed();
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        width: 4px;
+        border-top-left-radius: Theme.radius-l;
+        border-bottom-left-radius: Theme.radius-l;
+        background: Theme.tone-color(root.data.tone);
+    }
+
+    layout := HorizontalLayout {
+        padding: Theme.space-m;
+        padding-left: Theme.space-l;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Icon {
+                data: root.data.tone == StatusTone.danger || root.data.tone == StatusTone.warning ? Icons.alert
+                    : root.data.tone == StatusTone.success ? Icons.check
+                    : Icons.info;
+                color: Theme.tone-color(root.data.tone);
+                size: 18px;
+            }
+        }
+        VerticalLayout {
+            spacing: Theme.space-xs;
+            Text {
+                text: root.data.title;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+            if root.data.message != "": Text {
+                text: root.data.message;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            IconButton {
+                icon: Icons.close;
+                label: "Dismiss";
+                size: 24px;
+                clicked => {
+                    root.dismissed();
+                }
+            }
+        }
+    }
+}

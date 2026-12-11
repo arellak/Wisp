@@ -1,0 +1,91 @@
+import { Theme } from "../theme.slint";
+import { Icon, Icons } from "icon.slint";
+
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "Search";
+    callback edited(text: string);
+
+    height: Theme.control-height;
+    min-width: 160px;
+    preferred-width: 240px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    background: Theme.surface-raised;
+
+    accessible-role: AccessibleRole.text-input;
+    accessible-label: root.placeholder;
+    accessible-value: root.text;
+    accessible-placeholder-text: root.placeholder;
+    accessible-action-set-value(value) => {
+        root.text = value;
+        root.edited(value);
+    }
+
+    forward-focus: input;
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-xs;
+        spacing: Theme.space-s;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: Icons.search;
+                color: Theme.fg-muted;
+            }
+        }
+        Rectangle {
+            placeholder-text := Text {
+                width: 100%;
+                text: root.placeholder;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-m;
+                vertical-alignment: center;
+                visible: root.text == "";
+                accessible-role: AccessibleRole.none;
+            }
+            input := TextInput {
+                width: 100%;
+                text <=> root.text;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: AccessibleRole.none;
+                edited => {
+                    root.edited(self.text);
+                }
+            }
+        }
+        if root.text != "": VerticalLayout {
+            alignment: center;
+            clear := Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.radius-s;
+                background: clear-touch.has-hover ? Theme.hover : transparent;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Clear search";
+                accessible-action-default => {
+                    root.text = "";
+                    root.edited("");
+                }
+                clear-touch := TouchArea {
+                    clicked => {
+                        root.text = "";
+                        root.edited("");
+                    }
+                }
+                Icon {
+                    data: Icons.close;
+                    color: Theme.fg-muted;
+                    size: 12px;
+                }
+            }
+        }
+    }
+}

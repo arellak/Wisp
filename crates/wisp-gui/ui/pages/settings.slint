@@ -1,0 +1,37 @@
+import { Theme } from "../theme.slint";
+import { KeyValue } from "../types.slint";
+import { AboutPanel } from "../components/about-panel.slint";
+import { Card } from "../components/card.slint";
+import { KeyValueList } from "../components/key-value-list.slint";
+import { PageHeader } from "../components/page-header.slint";
+import { Tabs } from "../components/tabs.slint";
+
+export component SettingsPage inherits VerticalLayout {
+    in property <[KeyValue]> settings;
+    in property <[KeyValue]> about;
+    in-out property <int> tab;
+
+    padding: Theme.space-xl;
+    spacing: Theme.space-l;
+    alignment: start;
+    accessible-role: AccessibleRole.main;
+    accessible-label: "Settings";
+
+    PageHeader {
+        title: "Settings";
+        subtitle: "Configuration of wispd and this app";
+    }
+    Tabs {
+        tabs: ["General", "About"];
+        current <=> root.tab;
+    }
+    if root.tab == 0: Card {
+        title: "Current configuration";
+        KeyValueList {
+            items: root.settings;
+        }
+    }
+    if root.tab == 1: AboutPanel {
+        details: root.about;
+    }
+}

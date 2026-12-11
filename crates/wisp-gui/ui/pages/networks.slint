@@ -1,0 +1,16 @@
+import { Icons } from "../components/icon.slint";
+import { ResourcePage } from "../components/resource-page.slint";
+
+export component NetworksPage inherits ResourcePage {
+    title: "Networks";
+    subtitle: "Docker networks";
+    icon: Icons.networks;
+    noun: "networks";
+    columns: [
+        { title: "Name", width: 260px, sortable: true },
+        { title: "Driver", width: 120px, sortable: true },
+        { title: "Scope", width: 100px, sortable: true },
+        { title: "Subnet", width: 180px, sortable: false },
+        { title: "Containers", width: 120px, sortable: true },
+    ];
+}

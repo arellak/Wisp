@@ -35,6 +35,7 @@ inject_host_docker_internal = true
 
 [ui]
 theme = "system"               # system | light | dark
+# window = { x = 100, y = 80, width = 1180, height = 720 }  # written by the GUI on close, physical pixels
 
 [updates]
 check = true

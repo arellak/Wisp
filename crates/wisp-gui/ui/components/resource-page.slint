@@ -1,0 +1,60 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind, ColumnDef, EngineStatus } from "../types.slint";
+import { Button } from "button.slint";
+import { DataTable } from "data-table.slint";
+import { EmptyState } from "empty-state.slint";
+import { Icons } from "icon.slint";
+import { PageHeader } from "page-header.slint";
+import { SearchField } from "search-field.slint";
+
+export component ResourcePage inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> icon;
+    in property <string> noun;
+    in property <[ColumnDef]> columns;
+    in property <EngineStatus> engine;
+    in-out property <string> search;
+    callback start-engine();
+
+    property <bool> running: root.engine.can-stop;
+
+    padding: Theme.space-xl;
+    spacing: Theme.space-l;
+    accessible-role: AccessibleRole.main;
+    accessible-label: root.title;
+
+    PageHeader {
+        title: root.title;
+        subtitle: root.subtitle;
+        SearchField {
+            text <=> root.search;
+            placeholder: "Search " + root.noun;
+        }
+    }
+    DataTable {
+        label: root.title;
+        columns: root.columns;
+        vertical-stretch: 1;
+
+        if root.running: EmptyState {
+            icon: root.icon;
+            title: "No " + root.noun + " yet";
+            message: "They show up here as soon as the engine reports them.";
+        }
+        if !root.running: EmptyState {
+            icon: root.icon;
+            title: "The engine is not running";
+            message: "Start the engine to see your " + root.noun + ".";
+            Button {
+                text: "Start engine";
+                icon: Icons.play;
+                kind: ButtonKind.primary;
+                enabled: root.engine.can-start;
+                clicked => {
+                    root.start-engine();
+                }
+            }
+        }
+    }
+}
