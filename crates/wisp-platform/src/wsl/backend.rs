@@ -49,7 +49,7 @@ pub struct WslBackendConfig {
 impl WslBackendConfig {
     pub fn new(distro: DistroName, paths: &Paths) -> Result<Self, super::MoveError> {
         Ok(Self {
-            install_dir: super::install_dir(paths, &distro)?,
+            install_dir: super::relocation::resolve_install_dir(paths, &distro, true)?,
             distro,
             bundle: paths.resources_dir.join(BUNDLE_FILE),
             agent_program: AGENT_PROGRAM.to_owned(),
@@ -205,6 +205,26 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
         {
             warn!(error = %e, "cannot record the image's file list");
         }
+        Ok(())
+    }
+
+    async fn verify_replacement(&self) -> Result<(), HostError> {
+        let path = self.config.bundle.clone();
+        let image = path.clone();
+        tokio::task::spawn_blocking(move || bundle::read_release(&image))
+            .await
+            .map_err(|_| HostError::NoReplacement)?
+            .map_err(|source| HostError::BundleUnreadable { path, source })?
+            .ok_or(HostError::NoReplacement)?;
+        Ok(())
+    }
+
+    async fn remove_installation(&self) -> Result<(), HostError> {
+        let distro = &self.config.distro;
+        if cli::is_running(distro).await? {
+            return Err(HostError::EngineBusy);
+        }
+        cli::remove_for_reset(distro, &self.config.install_dir).await?;
         Ok(())
     }
 

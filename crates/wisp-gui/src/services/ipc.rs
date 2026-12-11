@@ -78,6 +78,10 @@ pub enum Command {
     RestartDaemon,
     /// Write the default config, keeping the window geometry.
     ResetSettings,
+    EraseEngine {
+        reinstall: bool,
+        confirmation: String,
+    },
     SaveWindow {
         geometry: WindowGeometry,
         done: SyncSender<()>,
@@ -303,6 +307,9 @@ async fn session(
                     return restart_daemon(&client, &mut states, sink).await;
                 }
                 Some(Command::ResetSettings) => spawn_reset(client.clone(), sink.clone()),
+                Some(Command::EraseEngine { reinstall, confirmation }) => {
+                    spawn_erase(client.clone(), sink.clone(), reinstall, confirmation);
+                }
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
                         warn!(error = %error, "cannot save the window geometry");
@@ -427,6 +434,33 @@ fn spawn_disk(client: Arc<Client>, action: DiskAction, sink: Sink) {
     });
 }
 
+fn spawn_erase(client: Arc<Client>, sink: Sink, reinstall: bool, confirmation: String) {
+    tokio::spawn(async move {
+        sink(Update::DiskBusy(true));
+        let result = if reinstall {
+            client.reset_engine(confirmation).await
+        } else {
+            client.purge_engine(confirmation).await
+        };
+        let update = match result {
+            Ok(()) if reinstall => ActionUpdate::Succeeded {
+                title: "Engine reset".to_owned(),
+                message: "A fresh engine is running.".to_owned(),
+            },
+            Ok(()) => ActionUpdate::Succeeded {
+                title: "Engine data purged".to_owned(),
+                message: "The next start installs a fresh engine.".to_owned(),
+            },
+            Err(error) => ActionUpdate::Failed {
+                title: "Engine operation failed".to_owned(),
+                message: error.to_string(),
+            },
+        };
+        sink(Update::DiskBusy(false));
+        sink(Update::Action(update));
+    });
+}
+
 fn spawn_reset(client: Arc<Client>, sink: Sink) {
     tokio::spawn(async move {
         let reset = async {
@@ -528,7 +562,7 @@ async fn wait_offline(
                 Some(Command::TrimDisk) => debug!("wispd is not running, not trimming the disk"),
                 Some(Command::WatchMetrics(wanted)) => *metrics_wanted = wanted,
                 Some(Command::RestartDaemon) => return Wake::Manual,
-                Some(Command::Disk(_) | Command::ResetSettings) => {
+                Some(Command::Disk(_) | Command::ResetSettings | Command::EraseEngine { .. }) => {
                     sink(Update::Action(ActionUpdate::Failed {
                         title: "wispd is not running".to_owned(),
                         message: "Reconnect to start it, then try again.".to_owned(),

@@ -101,6 +101,21 @@ impl<H: EngineHost> Daemon<H> {
         }
     }
 
+    async fn erase(&self, confirmation: String, reinstall: bool) -> Result<Reply, ErrorPayload> {
+        let expected = if reinstall {
+            "RESET WISP"
+        } else {
+            "PURGE WISP"
+        };
+        if confirmation != expected {
+            return Err(ErrorPayload::new(
+                ErrorCode::InvalidArgument,
+                "engine deletion was not confirmed",
+            ));
+        }
+        engine_reply(self.engine.erase(reinstall).await)
+    }
+
     async fn restart_engine(&self) -> Result<(), HostError> {
         self.engine.stop().await?;
         self.engine.start().await
@@ -154,6 +169,8 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::StartEngine => engine_reply(self.engine.start().await),
             Method::StopEngine => engine_reply(self.engine.stop().await),
             Method::RestartEngine => engine_reply(self.restart_engine().await),
+            Method::ResetEngine(text) => self.erase(text, true).await,
+            Method::PurgeEngine(text) => self.erase(text, false).await,
             Method::GetConfig => Ok(Reply::Config(Box::new(self.config.borrow().clone()))),
             Method::SetConfig(config) => self.set_config(*config).await.map(|()| Reply::Ok),
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
@@ -333,6 +350,14 @@ mod tests {
                 return Err(error);
             }
             self.state.send_replace(EngineState::Running);
+            Ok(())
+        }
+
+        async fn erase(&self, reinstall: bool) -> Result<(), HostError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(if reinstall { "reset" } else { "purge" });
             Ok(())
         }
 
@@ -574,6 +599,34 @@ mod tests {
         let (daemon, _) = daemon(&dir, StubEngine::new(false));
         let err = daemon.handle(Method::GetStats).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineNotRunning);
+    }
+
+    #[tokio::test]
+    async fn data_loss_needs_the_exact_phrase_for_the_selected_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        for method in [
+            Method::ResetEngine(String::new()),
+            Method::ResetEngine("PURGE WISP".to_owned()),
+            Method::PurgeEngine("RESET WISP".to_owned()),
+            Method::PurgeEngine("purge wisp".to_owned()),
+        ] {
+            assert_eq!(
+                daemon.handle(method).await.unwrap_err().code,
+                ErrorCode::InvalidArgument
+            );
+        }
+        assert!(engine.calls().is_empty());
+        daemon
+            .handle(Method::ResetEngine("RESET WISP".to_owned()))
+            .await
+            .unwrap();
+        daemon
+            .handle(Method::PurgeEngine("PURGE WISP".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(engine.calls(), ["reset", "purge"]);
     }
 
     #[tokio::test]

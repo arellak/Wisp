@@ -42,6 +42,11 @@ pub trait EngineHost: Send + Sync + 'static {
 
     fn stop(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
+    /// Called only after explicit confirmation to discard the engine disk.
+    fn erase(&self, _reinstall: bool) -> impl Future<Output = Result<(), HostError>> + Send {
+        std::future::ready(Err(HostError::EraseUnsupported))
+    }
+
     /// Like `start`, and tells whether this call launched the engine. The default reads the
     /// state first, which suits hosts whose operations cannot overlap.
     fn start_reporting(&self) -> impl Future<Output = Result<Started, HostError>> + Send {
@@ -86,6 +91,12 @@ pub trait EngineHost: Send + Sync + 'static {
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
+    #[error("this engine does not support erasing its data")]
+    EraseUnsupported,
+    #[error("another engine operation is in progress")]
+    EngineBusy,
+    #[error("cannot verify a replacement engine image. The disk was kept")]
+    NoReplacement,
     #[error(transparent)]
     Wsl(#[from] WslError),
     #[error(transparent)]
@@ -116,6 +127,9 @@ pub enum HostError {
 impl HasErrorCode for HostError {
     fn code(&self) -> ErrorCode {
         match self {
+            Self::EraseUnsupported => ErrorCode::NotImplemented,
+            Self::EngineBusy => ErrorCode::EngineBusy,
+            Self::NoReplacement => ErrorCode::DistroCorrupt,
             Self::Wsl(e) => e.code(),
             Self::Agent(e) => e.code(),
             Self::BundleMissing { .. } => ErrorCode::DistroMissing,

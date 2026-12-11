@@ -391,6 +391,14 @@ impl Client {
         self.expect_ok(Method::RestartEngine).await
     }
 
+    pub async fn reset_engine(&self, confirmation: String) -> Result<(), ClientError> {
+        self.expect_ok(Method::ResetEngine(confirmation)).await
+    }
+
+    pub async fn purge_engine(&self, confirmation: String) -> Result<(), ClientError> {
+        self.expect_ok(Method::PurgeEngine(confirmation)).await
+    }
+
     pub async fn shutdown(&self) -> Result<(), ClientError> {
         self.expect_ok(Method::Shutdown).await
     }
@@ -420,7 +428,10 @@ fn default_timeout(method: &Method) -> Duration {
     match method {
         Method::StartEngine | Method::StopEngine | Method::RestartEngine => ENGINE_REQUEST_TIMEOUT,
         Method::DiskUsage => ENGINE_REQUEST_TIMEOUT,
-        Method::DiskTrim | Method::DiskCompact => DISK_REQUEST_TIMEOUT,
+        Method::DiskTrim
+        | Method::DiskCompact
+        | Method::ResetEngine(_)
+        | Method::PurgeEngine(_) => DISK_REQUEST_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
 }

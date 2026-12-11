@@ -70,7 +70,18 @@ fn resolve_move(
 }
 
 pub fn install_dir(paths: &Paths, distro: &DistroName) -> Result<PathBuf, MoveError> {
-    let text = match fs::read_to_string(record(paths, distro)) {
+    resolve_install_dir(paths, distro, false)
+}
+
+/// Only the daemon holds the instance lock and may finalize a recovered move. A future
+/// purge can then leave the engine unregistered without making recovery ambiguous.
+pub(super) fn resolve_install_dir(
+    paths: &Paths,
+    distro: &DistroName,
+    finalize: bool,
+) -> Result<PathBuf, MoveError> {
+    let path = record(paths, distro);
+    let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(paths.distro_dir()),
         Err(e) => return Err(e.into()),
@@ -81,7 +92,11 @@ pub fn install_dir(paths: &Paths, distro: &DistroName) -> Result<PathBuf, MoveEr
     };
     let base = lxss::base_path(distro)?;
     let file = lxss::vhd_file_name(distro)?.unwrap_or_else(|| "ext4.vhdx".to_owned());
-    resolve_move(source, target, base.as_deref(), &file)
+    let actual = resolve_move(source, target, base.as_deref(), &file)?;
+    if finalize {
+        write_atomic(&path, encode(&actual)?.as_bytes())?;
+    }
+    Ok(actual)
 }
 
 fn check_target(source: &Path, target: &Path) -> Result<(), MoveError> {
