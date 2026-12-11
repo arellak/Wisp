@@ -176,7 +176,7 @@ mod tests {
         ));
         assert!(matches!(
             get(&config, Some("engine..x")),
-            Err(ConfigKeyError::Unknown(_))
+            Err(ConfigKeyError::Unknown(_)),
         ));
     }
 

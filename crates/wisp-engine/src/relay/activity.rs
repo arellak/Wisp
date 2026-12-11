@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(activity.usage().requests, 0);
         assert!(
             activity.quiesce(idle).is_some(),
-            "an observer must not count as recent activity"
+            "an observer must not count as recent activity",
         );
     }
 

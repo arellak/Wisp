@@ -178,7 +178,7 @@ mod tests {
             assert_eq!(
                 is_event_stream(method, target),
                 expected,
-                "{method} {target}"
+                "{method} {target}",
             );
         }
     }

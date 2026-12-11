@@ -183,7 +183,7 @@ async fn stays_running(client: &Client, period: Duration, why: &str) {
         assert_eq!(
             client.get_state().await.unwrap(),
             EngineState::Running,
-            "{why}"
+            "{why}",
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -361,7 +361,7 @@ async fn lazy_start_and_idle_shutdown() {
     eprintln!("[idle] stopped {idle_after:?} after the last request, with a ping every second");
     assert!(
         idle_after >= IDLE - Duration::from_secs(1),
-        "{idle_after:?}"
+        "{idle_after:?}",
     );
     tokio::time::sleep(Duration::from_secs(5)).await;
     let stopped_ws = blocking(vmmem_working_set);

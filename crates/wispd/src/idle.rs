@@ -275,7 +275,7 @@ mod tests {
     fn the_poll_interval_follows_the_timeout() {
         assert_eq!(
             poll_interval(Duration::from_secs(15)),
-            Duration::from_secs(3)
+            Duration::from_secs(3),
         );
         assert_eq!(poll_interval(Duration::from_secs(300)), MAX_POLL);
         assert_eq!(poll_interval(Duration::from_secs(2)), MIN_POLL);
