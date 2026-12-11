@@ -67,6 +67,8 @@ channel = "stable"             # stable | beta
 
 `wisp autostart on` registers wispd under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` as `"<install dir>\wispd.exe" --background` and sets `general.start_at_login = true`; `wisp autostart off` removes the value and sets it to `false`; `wisp autostart status` (`--json`) shows both. The value is named `Wisp`. Neither needs admin rights. The first-run setup of the installer asks before turning it on (#58), so the default is `false`.
 
+To test the login path without changing the Run key or signing out, set `WISP_TEST_LOGIN=1` and `WISP_TEST_DISTRO_TARBALL` to the built archive. With the bundled CLI and plugins in `dist`, run `cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture`. The short fixture uses a temporary home and a unique endpoint. It checks that the distro is absent before the first `docker ps` and the engine is running afterwards. A real login is still needed to check the notification area.
+
 At login, `wispd --background` starts only the tray and the pipes, without a window. The engine starts lazily on the first Docker request, or right away with `engine.start_at_login = true` or when containers with a restart policy ran ([below](#lazy-start-and-idle-shutdown)). When `general.start_at_login` is `false` by then (config.toml edited by hand), wispd removes the value and exits instead.
 
 - **Windows' choice wins.** Settings > Apps > Startup and Task Manager's *Startup apps* keep their own on/off state in `HKCU\…\Explorer\StartupApproved\Run`. Wisp reads it and never writes it: `wisp autostart status` reports *turned off in Windows*, and `wisp autostart on` registers the value but tells the user to turn it on there.

@@ -439,11 +439,12 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
         return;
     };
+    let login = std::env::var("WISP_TEST_LOGIN").as_deref() == Ok("1");
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(
         home.path().join("config/config.toml"),
-        format!("{CONFIG}[engine]\ntransport = \"hvsocket\"\n"),
+        format!("{CONFIG}[general]\nstart_at_login = {login}\n[engine]\nstart_at_login = false\nlazy_start = true\ntransport = \"hvsocket\"\n"),
     )
     .unwrap();
     let suffix = format!(
@@ -459,6 +460,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let distro = format!("wisp-test-relay-{suffix}");
     let endpoint = Endpoint::named(&name).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_wispd"))
+        .args(login.then_some("--background"))
         .args(["--endpoint", &name])
         .env("WISP_HOME", home.path())
         .env("WISP_DISTRO", &distro)
@@ -470,10 +472,38 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let _guard = Guard { child, distro };
+    let guard = Guard { child, distro };
     let client = connect(&endpoint).await;
 
     let mut probe = follow_until_ready(&pipe).await;
+    if login {
+        drop(probe);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = client.get_state().await.unwrap();
+            if state == EngineState::NotInstalled {
+                break;
+            }
+            assert_eq!(state, EngineState::Stopped, "login started the engine");
+            assert!(
+                Instant::now() < deadline,
+                "wispd did not finish its initial state check"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let distro = wisp_platform::wsl::DistroName::new(&guard.distro).unwrap();
+        assert!(
+            !wisp_platform::wsl::cli::is_registered(&distro)
+                .await
+                .unwrap()
+        );
+        let docker = Docker::new(&pipe);
+        let containers = tokio::task::block_in_place(|| docker.run(&["ps", "--quiet"]));
+        assert!(containers.trim().is_empty(), "{containers}");
+        assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
+        client.shutdown().await.unwrap();
+        return;
+    }
     let started = Instant::now();
     probe
         .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
