@@ -65,6 +65,19 @@ Steps:
 6. On engine stop, remove the container cgroups and the `wisp` subtree. A stale subtree can stop WSL from removing the distro's cgroup [I].
 7. Production code never enters PID 1's namespaces (no `nsenter -t 1`), and never reads or writes outside `/sys/fs/cgroup` of its own namespace.
 
+### Scope of writes on WSL
+
+The distro's cgroup namespace root and the utility VM's root are different. Setup enables missing controllers at the distro root, and teardown restores those controllers and the agent's original membership. Live resource limits and light reclaim write only below `/sys/fs/cgroup/wisp`. Neither operation needs access to a sibling distro.
+
+The following operations affect the shared VM and are outside the WSL resource policy ([#78](https://github.com/arellak/Wisp/issues/78)).
+
+- Writing `/proc/sys/vm/drop_caches` discards caches across distros. Wisp never uses it.
+- Writing `/proc/sys/vm/compact_memory` compacts memory across distros. The WSL agent rejects full reclaim before this write.
+- Changes to the VM root cgroup, global VM sysctls or the user's `.wslconfig` can affect other distros. Wisp does not use them to apply engine limits.
+- A WSL shutdown stops all distros. Resource changes do not require one.
+
+The engine's bridge and firewall settings have separate effects in the shared network namespace. See [firewall backend](../config.md#firewall-backend).
+
 ### 2. Limits (#38)
 
 `ApplyLimits` writes these values live; the engine is not restarted.

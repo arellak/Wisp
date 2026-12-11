@@ -426,6 +426,62 @@ mod tests {
     }
 
     #[test]
+    fn live_limits_and_light_reclaim_leave_the_parent_and_its_siblings_untouched() {
+        let root = fake_root();
+        let cgroups = Cgroups::setup(root.path(), 42, None)
+            .unwrap()
+            .with_compact_memory(root.path().join("compact_memory"));
+        let wisp = root.path().join(WISP);
+        let sibling = root.path().join("non-systemd");
+        let protected = [root.path(), &sibling].map(|dir| {
+            [
+                "memory.max",
+                "memory.swap.max",
+                "cpu.max",
+                "memory.high",
+                "memory.reclaim",
+                "cgroup.subtree_control",
+                "compact_memory",
+                "drop_caches",
+            ]
+            .map(|file| dir.join(file))
+        });
+        for path in protected.iter().flatten() {
+            fs::write(path, "unchanged").unwrap();
+        }
+        fs::write(wisp.join("memory.current"), "1073741824").unwrap();
+        fs::write(wisp.join("memory.stat"), "file 536870912\nfile_mapped 0\n").unwrap();
+        fs::write(wisp.join("memory.events"), "oom 0\n").unwrap();
+
+        cgroups
+            .apply_limits(&Limits {
+                memory_max: Some(2 << 30),
+                swap_max: Some(1 << 30),
+                memory_high: Some(1 << 30),
+                cpus: Some(1.5),
+            })
+            .unwrap();
+        let report = cgroups.reclaim(ReclaimMode::Light).unwrap();
+        assert!(!report.compacted);
+        for (file, value) in [
+            ("memory.max", "2147483648"),
+            ("memory.swap.max", "1073741824"),
+            ("containers/memory.high", "1073741824"),
+            ("cpu.max", "150000 100000"),
+            ("memory.reclaim", "469762048 swappiness=0"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(wisp.join(file)).unwrap(),
+                value,
+                "{file}",
+            );
+        }
+        for path in protected.iter().flatten() {
+            assert_eq!(fs::read_to_string(path).unwrap(), "unchanged", "{path:?}");
+        }
+    }
+
+    #[test]
     fn stats_and_reclaim_read_the_wisp_cgroup() {
         let root = fake_root();
         let cgroups = Cgroups::setup(root.path(), 1, None)
