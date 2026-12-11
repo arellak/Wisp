@@ -1,6 +1,6 @@
 # Architecture
 
-Wisp is the Rust host side around an unmodified Docker engine. The decisions behind this document are in [adr/](adr/README.md); the plan is in issue [#1](https://github.com/arellak/Wisp/issues/1).
+Wisp is the Rust host side around an unmodified Docker engine. Every component below is Rust. Go is reserved for the host-side helper of the later opt-in HCS backend, which runs as a separate process behind `EngineHost` ([ADR-015](adr/015-implementation-language.md)). The decisions behind this document are in [adr/](adr/README.md); the plan is in issue [#1](https://github.com/arellak/Wisp/issues/1).
 
 ## Components
 

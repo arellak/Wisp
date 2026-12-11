@@ -1,6 +1,6 @@
 # Wisp
 
-Wisp is a lightweight replacement for Docker Desktop on Windows, written in Rust.
+Wisp is a lightweight replacement for Docker Desktop on Windows, written in Rust. A later opt-in HCS backend adds a small Go helper built on Microsoft's `hcsshim` ([ADR-015](docs/adr/015-implementation-language.md)).
 
 Docker Desktop keeps an Electron GUI, several backend processes and its VM running all the time. Wisp keeps only a tiny daemon and a tray icon. It starts the Docker engine when you use Docker, and stops it again when you don't. The engine itself is upstream Moby (`dockerd`, `containerd`, `runc`) in a dedicated WSL2 distro, so `docker`, `docker compose` and every tool that speaks the Docker API work unchanged.
 

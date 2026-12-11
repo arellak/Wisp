@@ -17,3 +17,5 @@ ADRs are binding. If an issue contradicts an ADR, ask in the issue before coding
 | [ADR-011](011-transport.md) | Host-to-WSL transport for the Docker API | #17 |
 | [ADR-012](012-resource-limits-and-reclaim.md) | Resource limits and memory reclaim | #33 |
 | [ADR-013](013-vm-backend.md) | VM backend: WSL2 distro, own HCS VM, or both | #75 |
+| ADR-014 | HCS access broker service (reserved, not yet written) | #79 |
+| [ADR-015](015-implementation-language.md) | Implementation language: Rust, Go only for the HCS helper | #102 |

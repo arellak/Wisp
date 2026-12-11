@@ -25,6 +25,8 @@ A shared baseline of the toolchain and core libraries keeps the crates consisten
 - Supply chain: `cargo-deny` for licenses and advisories.
 - The musl cross-build of the agent uses `cargo-zigbuild` (Zig as linker), or is built inside the `wisp` distro. #22 decides which, and documents it.
 
+- Go is not part of this baseline. It is allowed only for the HCS backend's helper process, with its own tooling rules ([ADR-015](015-implementation-language.md)).
+
 ## Alternatives considered
 - `async-std` or `smol`: smaller, but bollard and hyper are tokio-native.
 - `docker-api` instead of bollard: less maintained.

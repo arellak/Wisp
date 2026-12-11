@@ -69,4 +69,4 @@ Wisp redistributes Moby, containerd, runc, the docker CLI, compose, buildx and d
 
 ## License of contributions
 
-Contributions are accepted under the project's license, GPL-3.0-or-later with the section 7(b) attribution term in [NOTICE](NOTICE). Do not add dependencies whose license is incompatible with GPL-3.0; `cargo deny check licenses` enforces the allow-list in `deny.toml`.
+Contributions are accepted under the project's license, GPL-3.0-or-later with the section 7(b) attribution term in [NOTICE](NOTICE). Do not add dependencies whose license is incompatible with GPL-3.0; `cargo deny check licenses` enforces the allow-list in `deny.toml`. The same allow-list will apply to Go modules once the HCS helper exists ([ADR-015](docs/adr/015-implementation-language.md)).

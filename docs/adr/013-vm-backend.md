@@ -139,6 +139,7 @@ If the owner prefers **B** anyway, the re-plan list below applies in full, and t
 ### ADR changes
 
 - **ADR-002:** keep the decision. Fix the HCS alternative's wording. Reference this ADR.
+- **ADR-015:** the HCS helper and broker are Go, in a separate process; everything else stays Rust.
 - **ADR-003:** unchanged for C's MVP. The HCS backend adds a broker service, the first exception to "no elevation", which needs its own ADR (ADR-014).
 - **ADR-007:** `EngineHost` gets a second implementation (`hcs`). Add an optional broker client behind it. `HostPaths` maps to the file-server mount on both backends.
 - **ADR-010:** the recipe also emits an HCS image: a stage-1 initramfs plus a read-only system disk plus a data disk. `wsl.conf` applies to WSL only.
@@ -203,11 +204,11 @@ If the owner prefers **B** anyway, the re-plan list below applies in full, and t
 
 **Newly needed**
 
-1. ADR-014 + implementation: HCS access broker service. Verbs, pipe ACLs, data dir by handle, image pin, lease, orphan sweep, fuzzing, two-account tests.
+1. ADR-014 + implementation: HCS access broker service, in Go on `hcsshim` ([ADR-015](015-implementation-language.md)). Verbs, pipe ACLs, data dir by handle, image pin, lease, orphan sweep, fuzzing, two-account tests.
 2. Guest kernel: pinned Alpine `linux-virt` (or own config) with modules; GPL source bundle in releases.
 3. Guest image build: stage-1 initramfs + erofs/ext4 system disk from `distro/`; build without WSL.
-4. `wisp-platform::hcs`: VM lifecycle, `ShouldTerminateOnLastHandleClosed`, pause/resume, VM document template.
-5. User-mode network stack: decide gvproxy sidecar vs Rust (`smoltcp`); published ports, DNS through the Windows resolver, host gateway, IPv6.
+4. `wisp-platform::hcs`: the `EngineHost` side in Rust, talking to the Go helper over typed IPC (ADR-015); the helper does VM lifecycle, `ShouldTerminateOnLastHandleClosed`, pause/resume and the VM document template.
+5. User-mode network stack: decide gvproxy sidecar (Go, allowed by ADR-015) vs Rust (`smoltcp`); published ports, DNS through the Windows resolver, host gateway, IPv6.
 6. File server: FUSE over hvsock with inotify replay (shared with #74).
 7. Data disk: sparse VHDX creation (virtdisk), discard, free-space guard.
 8. HCS compatibility rig: Windows 11 Home and Pro on real hardware; re-run after cumulative updates.
