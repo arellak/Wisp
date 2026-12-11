@@ -9,7 +9,7 @@ The `wisp` distro (#3) should be tiny, start fast and pin exact engine versions.
 ## Decision
 - **Base:**
   - Alpine minirootfs (latest stable, pinned).
-  - Only the packages the engine needs: `iptables` / `ip6tables` (nft backend), `ca-certificates`, `e2fsprogs`, `xz`, `pigz`, `fuse-overlayfs` (fallback), `tini`.
+  - Only the packages the engine needs: `iptables` / `ip6tables` (nft backend), `nftables` (`nft` for dockerd's opt-in nftables firewall backend, #36), `ca-certificates`, `e2fsprogs`, `xz`, `pigz`, `fuse-overlayfs` (fallback), `tini`.
   - No OpenRC and no systemd.
 - **Engine:**
   - Upstream **static** binaries from `download.docker.com/linux/static/stable/x86_64/docker-<ver>.tgz`: `dockerd`, `containerd`, `containerd-shim-runc-v2`, `runc`, `docker-proxy`, `docker-init`, `ctr`.
@@ -31,6 +31,7 @@ The `wisp` distro (#3) should be tiny, start fast and pin exact engine versions.
   - `data-root=/var/lib/docker`
   - `storage-driver=overlay2`
   - `log-driver=local` with size limits
+  - `firewall-backend=iptables`, Docker's default, so Swarm, `DOCKER-USER` and IPv6 networks work. `firewall-backend = "nftables"` in `[docker.daemon]` saves about 0.35 s per start (#36) at the cost of those features ([config.md](../config.md#firewall-backend))
   - `"features": {"containerd-snapshotter": false}` set explicitly: Engine 29 makes the containerd image store the default for new installs, and we keep the classic overlay2 store so images and volumes migrated from Docker Desktop (#57) load unchanged. Revisit with its own ADR.
   - cgroup parent per #38
 - Data lives in the distro's own `ext4.vhdx` at `%LOCALAPPDATA%\Wisp\distro\`.

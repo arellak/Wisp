@@ -7,9 +7,13 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
     time::{Instant, sleep_until, timeout},
 };
-use wisp_agent_proto::{ComponentHealth, ComponentState, Health, Versions};
+use wisp_agent_proto::{
+    AgentError, AgentErrorCode, ComponentHealth, ComponentState, Health, Versions,
+};
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+/// Resolves once dockerd may start, or with the reason it must not.
+pub type Gate = BoxFuture<Result<(), AgentError>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Component {
@@ -134,7 +138,7 @@ impl RestartTracker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SupervisorEvent {
     Ready(Health),
-    StartFailed(String),
+    StartFailed(AgentError),
 }
 
 #[derive(Debug)]
@@ -213,6 +217,8 @@ pub struct Supervisor<L: Launcher> {
     units: [Unit<L::Child>; 2],
     versions: Versions,
     ready_sent: bool,
+    dockerd_gate: Option<Gate>,
+    blocked: bool,
     health: watch::Sender<Health>,
     events: mpsc::Sender<SupervisorEvent>,
 }
@@ -247,10 +253,19 @@ impl<L: Launcher> Supervisor<L> {
             policy,
             versions,
             ready_sent: false,
+            dockerd_gate: None,
+            blocked: false,
             health,
             events,
         };
         (supervisor, rx)
+    }
+
+    /// containerd starts at once; dockerd waits until `gate` resolves, so work such as
+    /// checking `daemon.json` runs beside containerd's start instead of before it.
+    pub fn gate_dockerd(mut self, gate: Gate) -> Self {
+        self.dockerd_gate = Some(gate);
+        self
     }
 
     pub async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
@@ -258,7 +273,9 @@ impl<L: Launcher> Supervisor<L> {
         loop {
             let timers = [self.units[0].phase.timer(), self.units[1].phase.timer()];
             let [containerd, dockerd] = &mut self.units;
+            let gate = &mut self.dockerd_gate;
             let step = tokio::select! {
+                opened = wait_gate(gate) => Step::Gate(opened),
                 exit = wait_child(&mut containerd.child) => Step::Exited(CONTAINERD, exit),
                 exit = wait_child(&mut dockerd.child) => Step::Exited(DOCKERD, exit),
                 ready = wait_ready(&mut containerd.phase) => Step::Ready(CONTAINERD, ready),
@@ -271,6 +288,7 @@ impl<L: Launcher> Supervisor<L> {
                 Step::Exited(index, exit) => self.on_exit(index, exit),
                 Step::Ready(index, ready) => self.on_ready(index, ready).await,
                 Step::Timer(index) => self.on_timer(index),
+                Step::Gate(opened) => self.on_gate(opened),
                 Step::Command(Some(Command::Shutdown { timeout, done })) => {
                     self.shutdown(timeout).await;
                     let _ = done.send(());
@@ -297,6 +315,27 @@ impl<L: Launcher> Supervisor<L> {
                 self.publish();
             }
             Err(e) => self.crashed(index, format!("cannot start: {e}")),
+        }
+    }
+
+    fn on_gate(&mut self, opened: Result<(), AgentError>) {
+        self.dockerd_gate = None;
+        match opened {
+            Ok(()) => self.start_dockerd_when_due(),
+            Err(error) => {
+                self.blocked = true;
+                let _ = self.events.try_send(SupervisorEvent::StartFailed(error));
+            }
+        }
+    }
+
+    fn start_dockerd_when_due(&mut self) {
+        if self.dockerd_gate.is_none()
+            && !self.blocked
+            && matches!(self.units[CONTAINERD].phase, Phase::Running)
+            && matches!(self.units[DOCKERD].phase, Phase::NotStarted)
+        {
+            self.start(DOCKERD);
         }
     }
 
@@ -327,7 +366,12 @@ impl<L: Launcher> Supervisor<L> {
                 self.policy.max_restarts + 1,
                 self.policy.window,
             );
-            let _ = self.events.try_send(SupervisorEvent::StartFailed(message));
+            let _ = self
+                .events
+                .try_send(SupervisorEvent::StartFailed(AgentError::new(
+                    AgentErrorCode::Internal,
+                    message,
+                )));
         }
         self.publish();
     }
@@ -348,8 +392,8 @@ impl<L: Launcher> Supervisor<L> {
         unit.phase = Phase::Running;
         unit.tracker.on_running();
         self.publish();
-        if index == CONTAINERD && matches!(self.units[DOCKERD].phase, Phase::NotStarted) {
-            self.start(DOCKERD);
+        if index == CONTAINERD {
+            self.start_dockerd_when_due();
         }
         if !self.ready_sent
             && matches!(self.units[CONTAINERD].phase, Phase::Running)
@@ -449,6 +493,7 @@ impl<L: Launcher> Supervisor<L> {
 }
 
 enum Step {
+    Gate(Result<(), AgentError>),
     Exited(usize, io::Result<ExitInfo>),
     Ready(usize, io::Result<()>),
     Timer(usize),
@@ -458,6 +503,13 @@ enum Step {
 async fn wait_child<C: ChildProcess>(child: &mut Option<C>) -> io::Result<ExitInfo> {
     match child {
         Some(child) => child.wait().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_gate(gate: &mut Option<Gate>) -> Result<(), AgentError> {
+    match gate {
+        Some(gate) => gate.as_mut().await,
         None => std::future::pending().await,
     }
 }
@@ -602,15 +654,22 @@ mod tests {
 
     impl Harness {
         fn start(configure: impl FnOnce(&mut World)) -> Self {
+            Self::start_gated(configure, None)
+        }
+
+        fn start_gated(configure: impl FnOnce(&mut World), gate: Option<Gate>) -> Self {
             let world = Shared::default();
             configure(&mut world.lock().unwrap());
             let (events_tx, events) = mpsc::channel(8);
-            let (supervisor, health) = Supervisor::new(
+            let (mut supervisor, health) = Supervisor::new(
                 FakeLauncher(world.clone()),
                 RestartPolicy::default(),
                 "test",
                 events_tx,
             );
+            if let Some(gate) = gate {
+                supervisor = supervisor.gate_dockerd(gate);
+            }
             let (commands, commands_rx) = mpsc::channel(1);
             let task = tokio::spawn(supervisor.run(commands_rx));
             Self {
@@ -690,6 +749,58 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn dockerd_waits_for_the_gate_while_containerd_starts() {
+        let gate: Gate = Box::pin(async {
+            sleep(Duration::from_secs(2)).await;
+            Ok(())
+        });
+        let started = Instant::now();
+        let mut h = Harness::start_gated(|_| {}, Some(gate));
+        h.ready().await;
+        assert_eq!(
+            h.spawn_times(Component::Containerd)[0] - started,
+            Duration::ZERO,
+        );
+        assert_eq!(
+            h.spawn_times(Component::Dockerd)[0] - started,
+            Duration::from_secs(2),
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_gate_does_not_delay_dockerd() {
+        let gate: Gate = Box::pin(async { Ok(()) });
+        let started = Instant::now();
+        let mut h = Harness::start_gated(|_| {}, Some(gate));
+        h.ready().await;
+        assert_eq!(
+            h.spawn_times(Component::Dockerd)[0] - started,
+            Duration::from_millis(300),
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_gate_fails_the_start_without_dockerd() {
+        let gate: Gate = Box::pin(async {
+            Err(AgentError::new(
+                AgentErrorCode::InvalidArgument,
+                "dockerd rejects the settings",
+            ))
+        });
+        let mut h = Harness::start_gated(|_| {}, Some(gate));
+        match h.events.recv().await.unwrap() {
+            SupervisorEvent::StartFailed(error) => {
+                assert_eq!(error.code, AgentErrorCode::InvalidArgument);
+            }
+            other => panic!("expected StartFailed, got {other:?}"),
+        }
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(h.spawn_times(Component::Dockerd).len(), 0);
+        let actions = h.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(&actions[1..], [Action::Terminate(Component::Containerd)]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn restarts_a_crashed_dockerd_quickly_and_leaves_containerd_alone() {
         let mut h = Harness::start(|_| {});
         h.ready().await;
@@ -765,8 +876,12 @@ mod tests {
     async fn start_failure_is_reported_when_containerd_never_gets_ready() {
         let mut h = Harness::start(|w| w.never_ready.push(Component::Containerd));
         match h.events.recv().await.unwrap() {
-            SupervisorEvent::StartFailed(message) => {
-                assert!(message.contains("containerd failed 6 times"), "{message}");
+            SupervisorEvent::StartFailed(error) => {
+                assert_eq!(error.code, AgentErrorCode::Internal);
+                assert!(
+                    error.message.contains("containerd failed 6 times"),
+                    "{error}",
+                );
             }
             other => panic!("expected StartFailed, got {other:?}"),
         }

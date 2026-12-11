@@ -170,6 +170,8 @@ These keys are typed and checked when the config is loaded or saved:
 | `default-address-pools` | list of `{base, size}` | `base` is a CIDR, `size` between its prefix and 32 (IPv4) or 128 |
 | `max-concurrent-downloads`, `max-concurrent-uploads` | integer | at least 1 |
 | `storage-driver` | string | a name without spaces |
+| `firewall-backend` | `nftables` or `iptables` | |
+| `ip-forward` | boolean | |
 | `exec-opts` | list of strings | `opt=value` entries; no `native.cgroupdriver` entry in any letter case |
 | `builder` | table | `gc.enabled` boolean, `gc.defaultKeepStorage` a size such as `20GB`; other builder keys pass through |
 
@@ -179,12 +181,33 @@ Every other key passes through to `daemon.json` unchanged (no `null` values). do
 
 `daemon.json` is rendered from three layers, later layers win:
 
-1. **Wisp's defaults:** `storage-driver = "overlay2"`, `log-driver = "local"` with `log-opts = {max-size = "10m", max-file = "3"}`.
+1. **Wisp's defaults:** `storage-driver = "overlay2"`, `firewall-backend = "iptables"` ([below](#firewall-backend)), `log-driver = "local"` with `log-opts = {max-size = "10m", max-file = "3"}`.
 2. **`[docker.daemon]`:** a key replaces the default as a whole, except `features`, which merges key by key. Setting `log-driver` without `log-opts` drops the default `log-opts`, which belong to the `local` driver.
 3. **`host-gateway-ip`**: the Windows host's address ([`host.docker.internal`](#hostdockerinternal)), unless the user set `host-gateway-ip` or `host-gateway-ips`.
 4. **Keys Wisp owns**, below. `exec-opts` keeps the user's entries and gets `native.cgroupdriver=cgroupfs` appended as the last entry: dockerd lowercases the option names and the last entry for a name wins (`parseExecOptions` in moby's `daemon/config/config.go`).
 
 The file is written with sorted keys, so the same settings always give the same file.
+
+### Firewall backend
+
+Wisp runs dockerd with `firewall-backend = "iptables"`, Docker's default, so Swarm, the `DOCKER-USER` chain and IPv6 networks work as usual. dockerd's iptables backend enables IPv4 and, for IPv6 networks, IPv6 forwarding itself and sets the policy of the `FORWARD` chain to `DROP`.
+
+The nftables backend is opt-in. dockerd then writes its bridge rules in one `nft` transaction instead of one `iptables` call per rule, which cut dockerd's firewall setup at every engine start from about 0.6 s to 0.25 s in our measurements (#36):
+
+```toml
+[docker.daemon]
+firewall-backend = "nftables"
+```
+
+It applies at the next engine start. The backend is experimental in Docker Engine 29, and it behaves differently from the iptables backend:
+
+- **Swarm** cannot be enabled (`docker swarm init` fails, per Docker's documentation; not tried with Wisp).
+- **`DOCKER-USER`** does not exist. Own rules go into your own nftables table; see Docker's [nftables documentation](https://docs.docker.com/engine/network/firewall-nftables/).
+- **IPv4 forwarding.** dockerd only checks it, so wisp-agent enables `net.ipv4.ip_forward` before dockerd starts, unless `ip-forward = false`. The iptables backend enables it itself, so both backends leave the same value.
+- **IPv6 networks** (`docker network create --ipv6`, `enable_ipv6` in compose) fail with `IPv6 global forwarding is disabled`, because neither dockerd nor Wisp enables IPv6 forwarding with this backend. The default bridge has no IPv6 and is not affected.
+- The `FORWARD` chain's policy is left alone.
+
+On WSL, every distro shares one network namespace, so either backend's rules, the `docker0` bridge and the forwarding switch are visible to the user's other distros as well, and they stay until the WSL VM restarts.
 
 ### Keys Wisp owns
 

@@ -15,6 +15,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
+    time::Instant,
 };
 use wisp_agent_proto::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ComponentState,
@@ -43,7 +44,7 @@ use crate::{
     metrics::MetricsReader,
     netinfo,
     streams::{Connector, Streams},
-    supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
+    supervisor::{Command, Gate, RestartPolicy, Supervisor, SupervisorEvent},
 };
 
 const AGENT_OOM_SCORE_ADJ: i32 = -999;
@@ -279,6 +280,7 @@ struct Agent {
     health: Option<watch::Receiver<Health>>,
     events: Option<mpsc::Receiver<SupervisorEvent>>,
     send_failed: bool,
+    configured_at: Option<Instant>,
 }
 
 impl Agent {
@@ -301,6 +303,7 @@ impl Agent {
             health: None,
             events: None,
             send_failed: false,
+            configured_at: None,
         }
     }
 
@@ -429,6 +432,7 @@ impl Agent {
             self.logger.warn("ignored a second config message");
             return;
         }
+        self.configured_at = Some(Instant::now());
         let mut engine = Engine::default();
         let result = self.start_engine(&config, &mut engine).await;
         self.engine = Some(engine);
@@ -462,9 +466,25 @@ impl Agent {
             .daemon
             .validate()
             .map_err(|e| AgentError::new(AgentErrorCode::InvalidArgument, e.to_string()))?;
-        env::prepare(&self.logger, &self.cgroup_root)
-            .await
-            .map_err(|e| AgentError::new(AgentErrorCode::Unsupported, e.to_string()))?;
+        let user_daemon = &config.engine.daemon;
+        env::prepare(
+            &self.logger,
+            &self.cgroup_root,
+            user_daemon.firewall_backend(),
+        )
+        .await
+        .map_err(|e| AgentError::new(AgentErrorCode::Unsupported, e.to_string()))?;
+        if user_daemon.needs_ipv4_forwarding() {
+            env::enable_ipv4_forwarding(&self.logger).map_err(|e| {
+                AgentError::new(
+                    AgentErrorCode::Unsupported,
+                    format!(
+                        "{e}; dockerd's nftables backend needs IPv4 forwarding: set \
+                         `firewall-backend = \"iptables\"` or `ip-forward = false` in [docker.daemon]",
+                    ),
+                )
+            })?;
+        }
 
         let origin = fs::read_to_string("/proc/self/cgroup")
             .ok()
@@ -487,7 +507,7 @@ impl Agent {
             .daemon
             .clone()
             .with_host_gateway(config.engine.host_gateway);
-        self.daemon_file.install(&daemon).await?;
+        let validated = self.install_daemon_file(daemon.clone());
         engine.host_gateway = config.engine.host_gateway;
         if let Some(address) = engine.host_gateway {
             self.logger.info(format!("host gateway {address}"));
@@ -517,6 +537,7 @@ impl Agent {
             VERSION,
             events_tx,
         );
+        let supervisor = supervisor.gate_dockerd(validated);
         let (commands, commands_rx) = mpsc::channel(1);
         engine.supervisor = Some((commands, tokio::spawn(supervisor.run(commands_rx))));
         engine.daemon = Some(DaemonApplier::new(
@@ -529,6 +550,22 @@ impl Agent {
         self.health = Some(health);
         self.events = Some(events_rx);
         Ok(())
+    }
+
+    /// `dockerd --validate` reads dockerd from a cold page cache on every start, so it runs
+    /// beside containerd's start; dockerd starts once the file is in place (GH-36).
+    fn install_daemon_file(&self, daemon: DaemonSettings) -> Gate {
+        let daemon_file = Arc::clone(&self.daemon_file);
+        let logger = self.logger.clone();
+        Box::pin(async move {
+            let started = Instant::now();
+            daemon_file.install(&daemon).await?;
+            logger.info(format!(
+                "daemon.json checked by dockerd in {} ms",
+                started.elapsed().as_millis(),
+            ));
+            Ok(())
+        })
     }
 
     async fn handle(&mut self, request: Request) -> Result<Reply, AgentError> {
@@ -622,16 +659,17 @@ impl Agent {
             Some(SupervisorEvent::Ready(health)) => {
                 let vsock_port = self.engine.as_ref().and_then(|e| e.vsock_port);
                 self.logger.info(format!(
-                    "engine ready: dockerd {}, containerd {}",
+                    "engine ready: dockerd {}, containerd {}, {} ms after the config",
                     health.versions.dockerd.as_deref().unwrap_or("?"),
                     health.versions.containerd.as_deref().unwrap_or("?"),
+                    self.configured_at.map_or(0, |at| at.elapsed().as_millis()),
                 ));
                 self.send(&AgentMessage::Ready(Ready { vsock_port, health }))
                     .await;
             }
-            Some(SupervisorEvent::StartFailed(message)) => {
-                self.logger.error(message.clone());
-                let error = AgentError::new(AgentErrorCode::Internal, message);
+            Some(SupervisorEvent::StartFailed(error)) => {
+                self.logger
+                    .error(format!("cannot start the engine: {error}"));
                 self.send(&AgentMessage::StartFailed { error }).await;
             }
             None => self.events = None,

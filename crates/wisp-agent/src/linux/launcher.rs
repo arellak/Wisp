@@ -10,7 +10,7 @@ use tokio::{
     io::AsyncRead,
     net::UnixStream,
     process::{Child, Command},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use wisp_agent_proto::{LogSource, Versions, daemon::CONTAINERD_SOCKET};
 
@@ -26,7 +26,7 @@ use crate::{
 };
 
 const BIN_DIR: &str = "/usr/local/bin";
-const READY_POLL: Duration = Duration::from_millis(50);
+const READY_POLL: Duration = Duration::from_millis(10);
 const ENGINE_ENV: [(&str, &str); 3] = [
     (
         "PATH",
@@ -139,6 +139,8 @@ impl Launcher for EngineLauncher {
     }
 
     fn wait_ready(&self, component: Component) -> BoxFuture<io::Result<()>> {
+        let logger = self.logger.clone();
+        let started = Instant::now();
         Box::pin(async move {
             loop {
                 let ready = match component {
@@ -146,6 +148,11 @@ impl Launcher for EngineLauncher {
                     Component::Dockerd => docker::ping().await,
                 };
                 if ready.is_ok() {
+                    logger.info(format!(
+                        "{} answers {} ms after its start",
+                        component.name(),
+                        started.elapsed().as_millis(),
+                    ));
                     return Ok(());
                 }
                 sleep(READY_POLL).await;

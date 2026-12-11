@@ -141,6 +141,18 @@ pub enum DaemonLogLevel {
     Fatal,
 }
 
+/// dockerd's `firewall-backend`. Wisp keeps dockerd's iptables default, because the nftables
+/// backend is experimental and has no Swarm, `DOCKER-USER` or IPv6 networks; nftables is opt-in
+/// and saves about 0.3 s per start (GH-36).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallBackend {
+    Iptables,
+    Nftables,
+}
+
+pub const DEFAULT_FIREWALL_BACKEND: FirewallBackend = FirewallBackend::Iptables;
+
 /// One entry of `default-address-pools`: networks are cut from `base` in blocks of `/size`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,6 +239,9 @@ daemon_settings! {
     max_concurrent_downloads: u32 => "max-concurrent-downloads",
     max_concurrent_uploads: u32 => "max-concurrent-uploads",
     storage_driver: String => "storage-driver",
+    firewall_backend: FirewallBackend => "firewall-backend",
+    /// `false` keeps dockerd from enabling IPv4 forwarding, and the agent too.
+    ip_forward: bool => "ip-forward",
     /// Kept apart from the cgroup driver, which Wisp appends: dockerd uses the last entry per
     /// key.
     exec_opts: Vec<String> => "exec-opts",
@@ -262,6 +277,16 @@ impl DaemonSettings {
 
     pub fn validate(&self) -> Result<(), DaemonConfigError> {
         self.validated().map(drop)
+    }
+
+    pub fn firewall_backend(&self) -> FirewallBackend {
+        self.firewall_backend.unwrap_or(DEFAULT_FIREWALL_BACKEND)
+    }
+
+    /// dockerd's iptables backend enables IPv4 forwarding itself; its nftables backend only
+    /// checks it and refuses to set up the default bridge without it, so the agent enables it.
+    pub fn needs_ipv4_forwarding(&self) -> bool {
+        self.firewall_backend() == FirewallBackend::Nftables && self.ip_forward != Some(false)
     }
 
     /// Sets `host-gateway-ip` unless the user set `host-gateway-ip` or `host-gateway-ips`.
@@ -458,6 +483,10 @@ fn check_pool(pool: &AddressPool) -> Result<(), DaemonConfigError> {
 fn defaults() -> Map<String, Value> {
     Map::from_iter([
         ("storage-driver".to_owned(), json!("overlay2")),
+        (
+            "firewall-backend".to_owned(),
+            to_json(&DEFAULT_FIREWALL_BACKEND),
+        ),
         ("log-driver".to_owned(), json!("local")),
         (
             LOG_OPTS.to_owned(),
@@ -897,6 +926,11 @@ mod tests {
                 json!({"registry-mirrors": ["https://m.example"], "mtu": 1400}),
                 json!({"registry-mirrors": ["https://m.example"], "mtu": 1400}),
             ),
+            (json!({}), json!({"firewall-backend": "iptables"})),
+            (
+                json!({"firewall-backend": "nftables"}),
+                json!({"firewall-backend": "nftables"}),
+            ),
         ];
         for (user, expected) in cases {
             let merged = merge(&settings(user.clone())).unwrap();
@@ -912,6 +946,39 @@ mod tests {
             assert_eq!(merged["data-root"], DATA_ROOT);
             assert_eq!(merged["features"]["containerd-snapshotter"], false);
         }
+    }
+
+    #[test]
+    fn nftables_needs_forwarding_unless_the_user_turns_it_off() {
+        let cases = [
+            (json!({}), FirewallBackend::Iptables, false),
+            (
+                json!({"firewall-backend": "nftables"}),
+                FirewallBackend::Nftables,
+                true,
+            ),
+            (
+                json!({"firewall-backend": "nftables", "ip-forward": true}),
+                FirewallBackend::Nftables,
+                true,
+            ),
+            (
+                json!({"firewall-backend": "nftables", "ip-forward": false}),
+                FirewallBackend::Nftables,
+                false,
+            ),
+            (
+                json!({"firewall-backend": "iptables"}),
+                FirewallBackend::Iptables,
+                false,
+            ),
+        ];
+        for (user, backend, forwarding) in cases {
+            let user = settings(user);
+            assert_eq!(user.firewall_backend(), backend);
+            assert_eq!(user.needs_ipv4_forwarding(), forwarding, "{user:?}");
+        }
+        assert!(parse(json!({"firewall-backend": "pf"})).is_err());
     }
 
     #[test]

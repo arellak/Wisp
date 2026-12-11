@@ -7,6 +7,7 @@ use std::{
 };
 
 use tokio::process::Command;
+use wisp_agent_proto::daemon::FirewallBackend;
 
 use crate::{log::Logger, mountinfo};
 
@@ -36,7 +37,11 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> EnvE
     }
 }
 
-pub async fn prepare(logger: &Logger, cgroup_root: &Path) -> Result<(), EnvError> {
+pub async fn prepare(
+    logger: &Logger,
+    cgroup_root: &Path,
+    firewall: FirewallBackend,
+) -> Result<(), EnvError> {
     let mountinfo_path = Path::new("/proc/self/mountinfo");
     let mounts = fs::read_to_string(mountinfo_path).map_err(io_error("read", mountinfo_path))?;
     let cgroup_point = cgroup_root.to_string_lossy();
@@ -64,7 +69,7 @@ pub async fn prepare(logger: &Logger, cgroup_root: &Path) -> Result<(), EnvError
     if !var_run.exists() {
         std::os::unix::fs::symlink("/run", var_run).map_err(io_error("link", var_run))?;
     }
-    check_iptables(logger).await;
+    tokio::spawn(check_firewall(logger.clone(), firewall));
     Ok(())
 }
 
@@ -95,13 +100,53 @@ async fn mount(fs_type: &str, source: &str, target: &str, options: &str) -> Resu
     }
 }
 
+const IPV4_FORWARD: &str = "/proc/sys/net/ipv4/ip_forward";
+
+/// For dockerd's nftables backend, which checks IPv4 forwarding but leaves it to the host.
+/// The sysctl belongs to the agent's network namespace, on WSL the one every distro shares;
+/// dockerd's iptables backend writes the same value there itself.
+pub fn enable_ipv4_forwarding(logger: &Logger) -> Result<(), EnvError> {
+    let path = Path::new(IPV4_FORWARD);
+    let current = fs::read_to_string(path).map_err(io_error("read", path))?;
+    if current.trim() == "1" {
+        return Ok(());
+    }
+    fs::write(path, "1\n").map_err(io_error("write", path))?;
+    logger.info("enabled IPv4 forwarding for dockerd's nftables firewall backend");
+    Ok(())
+}
+
+/// Only a warning, so it runs beside the engine start instead of before it.
+async fn check_firewall(logger: Logger, firewall: FirewallBackend) {
+    match firewall {
+        FirewallBackend::Iptables => check_iptables(&logger).await,
+        FirewallBackend::Nftables => check_nft(&logger).await,
+    }
+}
+
+async fn check_nft(logger: &Logger) {
+    match Command::new("nft").arg("--version").output().await {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            logger.info(format!("firewall backend: nftables, {version}"));
+        }
+        Ok(output) => logger.warn(format!(
+            "`nft --version` failed ({}); dockerd's nftables backend needs it",
+            output.status,
+        )),
+        Err(e) => logger.warn(format!(
+            "nft is missing ({e}); dockerd's nftables backend cannot start",
+        )),
+    }
+}
+
 /// dockerd uses whichever `iptables` is on PATH; the distro ships the nft variant (ADR-010).
 async fn check_iptables(logger: &Logger) {
     match Command::new("iptables").arg("-V").output().await {
         Ok(output) => {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if version.contains("nf_tables") {
-                logger.info(format!("iptables backend: {version}"));
+                logger.info(format!("firewall backend: iptables, {version}"));
             } else {
                 logger.warn(format!(
                     "iptables is not the nf_tables variant ({version}); container networking may fail",

@@ -1,6 +1,7 @@
 {
   "data-root": "/var/lib/docker",
   "storage-driver": "overlay2",
+  "firewall-backend": "iptables",
   "log-driver": "local",
   "log-opts": {
     "max-size": "10m",

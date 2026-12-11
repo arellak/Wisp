@@ -25,6 +25,7 @@
     "buildkit": true,
     "containerd-snapshotter": false
   },
+  "firewall-backend": "iptables",
   "hosts": [
     "unix:///var/run/docker.sock"
   ],
