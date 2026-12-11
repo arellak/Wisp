@@ -113,8 +113,18 @@ pub enum DiskCommand {
     Usage(JsonArgs),
     /// Hand space freed inside the running engine back to Windows
     Trim(JsonArgs),
-    /// Shrink the engine disk; a disk that is not sparse yet needs a short engine stop
-    Compact(JsonArgs),
+    /// Shrink the engine disk; a disk that is not sparse yet needs an engine stop, which asks first
+    Compact(CompactArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CompactArgs {
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Stop a running engine without asking
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -181,6 +191,14 @@ mod tests {
         for action in ["trim", "compact"] {
             assert!(Cli::try_parse_from(["wisp", "disk", action]).is_ok());
         }
+        let cli = Cli::try_parse_from(["wisp", "disk", "compact", "--yes"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Disk(DiskCommand::Compact(CompactArgs {
+                yes: true,
+                json: false,
+            })),
+        ));
         assert!(Cli::try_parse_from(["wisp", "disk"]).is_err());
     }
 

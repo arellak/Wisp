@@ -17,7 +17,8 @@ use tracing::{info, warn};
 use wisp_core::{EngineState, ErrorCode};
 
 use super::{
-    AgentControl, AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Transport,
+    AgentControl, AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Started,
+    Transport,
 };
 
 const ANCHOR_EXIT_GRACE: Duration = Duration::from_secs(5);
@@ -286,6 +287,54 @@ impl<B: Backend> Supervisor<B> {
         Ok(RunningEngine { stop, task })
     }
 
+    async fn start_locked(&self, engine: &mut Option<RunningEngine>) -> Result<Started, HostError> {
+        if engine.as_ref().is_some_and(RunningEngine::is_alive) {
+            return Ok(Started::AlreadyRunning);
+        }
+        *engine = None;
+        self.set(EngineState::Starting);
+        let unfinished = self.unfinished("start");
+        let result = self.launch().await;
+        unfinished.finish();
+        match result {
+            Ok(running) => {
+                *engine = Some(running);
+                Ok(Started::Launched)
+            }
+            Err(e) => {
+                warn!(error = %e, "engine start failed");
+                self.verified.store(false, Ordering::Relaxed);
+                self.set(e.to_state());
+                Err(e)
+            }
+        }
+    }
+
+    async fn stop_locked(&self, engine: &mut Option<RunningEngine>) -> Result<(), HostError> {
+        self.transport.send_replace(Connected::default());
+        let running = engine.take().filter(RunningEngine::is_alive);
+        if running.is_none() && !self.guest_dirty.load(Ordering::Relaxed) {
+            if matches!(self.state(), EngineState::Failed { .. }) {
+                self.set(EngineState::Stopped);
+            }
+            return Ok(());
+        }
+        self.set(EngineState::Stopping);
+        let unfinished = self.unfinished("stop");
+        let shutdown = match running {
+            Some(running) => running.stop().await,
+            None => Ok(()),
+        };
+        let halted = self.halt().await;
+        unfinished.finish();
+        if let Err(e) = halted {
+            self.set(e.to_state());
+            return Err(e);
+        }
+        self.set(EngineState::Stopped);
+        shutdown.map_err(HostError::from)
+    }
+
     async fn bring_up(&self, launched: &mut Launched<B::Link, B::Anchor>) -> Result<(), HostError> {
         let Launched { link, anchor } = launched;
         let after = self.timeouts.handshake;
@@ -389,53 +438,31 @@ impl<B: Backend> EngineHost for Supervisor<B> {
     }
 
     async fn start(&self) -> Result<(), HostError> {
-        let mut engine = self.engine.lock().await;
-        if engine.as_ref().is_some_and(RunningEngine::is_alive) {
-            return Ok(());
-        }
-        *engine = None;
-        self.set(EngineState::Starting);
-        let unfinished = self.unfinished("start");
-        let result = self.launch().await;
-        unfinished.finish();
-        match result {
-            Ok(running) => {
-                *engine = Some(running);
-                Ok(())
-            }
-            Err(e) => {
-                warn!(error = %e, "engine start failed");
-                self.verified.store(false, Ordering::Relaxed);
-                self.set(e.to_state());
-                Err(e)
-            }
-        }
+        self.start_reporting().await.map(drop)
     }
 
     async fn stop(&self) -> Result<(), HostError> {
         let mut engine = self.engine.lock().await;
-        self.transport.send_replace(Connected::default());
-        let running = engine.take().filter(RunningEngine::is_alive);
-        if running.is_none() && !self.guest_dirty.load(Ordering::Relaxed) {
-            if matches!(self.state(), EngineState::Failed { .. }) {
-                self.set(EngineState::Stopped);
-            }
-            return Ok(());
+        self.stop_locked(&mut engine).await
+    }
+
+    async fn start_reporting(&self) -> Result<Started, HostError> {
+        let mut engine = self.engine.lock().await;
+        self.start_locked(&mut engine).await
+    }
+
+    async fn with_stopped<T: Send>(
+        &self,
+        operation: impl Future<Output = T> + Send,
+    ) -> Result<T, HostError> {
+        let mut engine = self.engine.lock().await;
+        let was_running = engine.as_ref().is_some_and(RunningEngine::is_alive);
+        self.stop_locked(&mut engine).await?;
+        let output = operation.await;
+        if was_running {
+            self.start_locked(&mut engine).await?;
         }
-        self.set(EngineState::Stopping);
-        let unfinished = self.unfinished("stop");
-        let shutdown = match running {
-            Some(running) => running.stop().await,
-            None => Ok(()),
-        };
-        let halted = self.halt().await;
-        unfinished.finish();
-        if let Err(e) = halted {
-            self.set(e.to_state());
-            return Err(e);
-        }
-        self.set(EngineState::Stopped);
-        shutdown.map_err(HostError::from)
+        Ok(output)
     }
 }
 
@@ -1067,5 +1094,106 @@ mod tests {
         supervisor.start().await.unwrap_err();
         supervisor.stop().await.unwrap();
         assert_eq!(supervisor.state(), EngineState::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn start_reporting_tells_whether_it_launched() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        assert_eq!(
+            supervisor.start_reporting().await.unwrap(),
+            Started::Launched,
+        );
+        assert_eq!(
+            supervisor.start_reporting().await.unwrap(),
+            Started::AlreadyRunning,
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_during_an_operation_on_the_stopped_engine_waits_for_it() {
+        let fake = Fake::default();
+        let supervisor = Arc::new(supervisor(&fake));
+        let (finish, finished) = oneshot::channel::<()>();
+        let operation = tokio::spawn({
+            let supervisor = supervisor.clone();
+            let fake = fake.clone();
+            async move {
+                supervisor
+                    .with_stopped(async move {
+                        fake.call("compact");
+                        let _ = finished.await;
+                        fake.call("compacted");
+                    })
+                    .await
+            }
+        });
+        settle().await;
+        let start = tokio::spawn({
+            let supervisor = supervisor.clone();
+            async move { supervisor.start().await }
+        });
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!start.is_finished());
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert_eq!(fake.calls(), ["compact"]);
+        finish.send(()).unwrap();
+        operation.await.unwrap().unwrap();
+        start.await.unwrap().unwrap();
+        assert_eq!(
+            fake.calls(),
+            [
+                "compact",
+                "compacted",
+                "preflight",
+                "launch",
+                "handshake",
+                "ready",
+            ],
+        );
+        assert_eq!(supervisor.state(), EngineState::Running);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_operation_on_the_stopped_engine_restarts_it_if_it_ran() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        let state = supervisor
+            .with_stopped(async {
+                fake.call("compact");
+                supervisor.state()
+            })
+            .await
+            .unwrap();
+        assert_eq!(state, EngineState::Stopped);
+        assert_eq!(supervisor.state(), EngineState::Running);
+        assert_eq!(
+            fake.calls(),
+            [
+                "preflight",
+                "launch",
+                "handshake",
+                "ready",
+                "shutdown",
+                "halt",
+                "compact",
+                "launch",
+                "handshake",
+                "ready",
+            ],
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_operation_on_a_stopped_engine_leaves_it_stopped() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor
+            .with_stopped(async { fake.call("compact") })
+            .await
+            .unwrap();
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert_eq!(fake.calls(), ["compact"]);
     }
 }

@@ -5,16 +5,20 @@ mod maintenance;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use tokio::{sync::Mutex, time::timeout};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout},
+};
 use tracing::{info, warn};
 use wisp_agent_proto::{Reply as AgentReply, Request};
 use wisp_core::{
     EngineState, ErrorCode, HasErrorCode,
     disk::{CompactMethod, CompactResult, DiskReport, FilesystemUsage, TrimResult, VhdxUsage},
 };
+use wisp_engine::relay::Activity;
 use wisp_ipc::ErrorPayload;
 use wisp_platform::{
-    EngineHost, HostError,
+    EngineHost, HostError, Started,
     disk::{DiskControl, DiskError},
     engine::{AgentControl, AgentError},
 };
@@ -57,6 +61,8 @@ pub enum DiskServiceError {
     Engine(#[from] HostError),
     #[error("a disk compaction is already running")]
     Busy,
+    #[error("the engine is {0}; compact its disk once that has finished")]
+    EngineChanging(EngineState),
     #[error("the disk check failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 }
@@ -70,7 +76,7 @@ impl HasErrorCode for DiskServiceError {
             Self::Agent(e) => e.code(),
             Self::TrimTimeout(_) | Self::UnexpectedReply(_) => ErrorCode::EngineFailed,
             Self::Engine(e) => e.code(),
-            Self::Busy => ErrorCode::EngineBusy,
+            Self::Busy | Self::EngineChanging(_) => ErrorCode::EngineBusy,
             Self::Task(_) => ErrorCode::Internal,
         }
     }
@@ -91,14 +97,16 @@ enum DfError {
 pub struct DiskService<H, D> {
     engine: Arc<H>,
     disk: Arc<D>,
+    activity: Arc<Activity>,
     compacting: Mutex<()>,
 }
 
 impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
-    pub fn new(engine: Arc<H>, disk: Arc<D>) -> Self {
+    pub fn new(engine: Arc<H>, disk: Arc<D>, activity: Arc<Activity>) -> Self {
         Self {
             engine,
             disk,
+            activity,
             compacting: Mutex::new(()),
         }
     }
@@ -208,13 +216,16 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
             .compacting
             .try_lock()
             .map_err(|_| DiskServiceError::Busy)?;
+        let state = self.engine.state();
+        if matches!(state, EngineState::Starting | EngineState::Stopping) {
+            return Err(DiskServiceError::EngineChanging(state));
+        }
         let before = self.installed_vhdx().await?;
-        let was_running = self.engine.state() == EngineState::Running;
         let method = if before.sparse {
-            self.trim_with_engine(was_running).await?;
+            self.trim_with_engine().await?;
             CompactMethod::Trim
         } else {
-            self.compact_stopped(was_running).await?;
+            self.compact_stopped(state == EngineState::Running).await?;
             CompactMethod::WslCompact
         };
         let after = self.installed_vhdx().await?;
@@ -234,33 +245,48 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
         Ok(result)
     }
 
-    async fn trim_with_engine(&self, was_running: bool) -> Result<(), DiskServiceError> {
-        if !was_running {
-            info!("starting the engine to trim its disk");
-            self.engine.start().await?;
+    async fn trim_with_engine(&self) -> Result<(), DiskServiceError> {
+        let since = Instant::now();
+        let started = self.engine.start_reporting().await?;
+        if started == Started::Launched {
+            info!("started the engine to trim its disk");
         }
         let trimmed = self.trim_running().await;
-        if !was_running && let Err(e) = self.engine.stop().await {
-            warn!(error = %e, "the engine did not stop after the trim");
+        if started == Started::Launched {
+            self.stop_unless_used(since).await;
         }
         trimmed.map(drop)
     }
 
-    async fn compact_stopped(&self, was_running: bool) -> Result<(), DiskServiceError> {
-        if was_running {
+    /// A client that used the engine since `since` keeps it running; one that arrives during
+    /// the stop waits for it and then starts the engine again.
+    async fn stop_unless_used(&self, since: Instant) {
+        let Some(quiesced) = self.activity.quiesce(since.elapsed()) else {
+            info!("the engine was used during the trim, so it keeps running");
+            return;
+        };
+        if let Err(e) = self.engine.stop().await {
+            warn!(error = %e, "the engine did not stop after the trim");
+        }
+        drop(quiesced);
+    }
+
+    /// The whole stop, compaction and start runs under the engine's operation lock, so a client
+    /// that starts the engine meanwhile waits for the compaction (GH-90).
+    async fn compact_stopped(&self, running: bool) -> Result<(), DiskServiceError> {
+        if running {
             if let Err(e) = self.trim_running().await {
                 warn!(error = %e, "cannot trim before the compaction");
             }
             info!("stopping the engine to compact its disk");
-            self.engine.stop().await?;
         }
-        let compacted = self.disk.compact().await.map(|outcome| {
-            info!(?outcome, "sparse mode after the compaction");
-        });
-        if was_running {
-            self.engine.start().await?;
-        }
-        Ok(compacted?)
+        let disk = self.disk.clone();
+        let outcome = self
+            .engine
+            .with_stopped(async move { disk.compact().await })
+            .await??;
+        info!(?outcome, "sparse mode after the compaction");
+        Ok(())
     }
 }
 

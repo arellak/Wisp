@@ -1,13 +1,18 @@
-use std::fmt::Write as _;
+use std::{
+    fmt::Write as _,
+    io::{BufRead as _, IsTerminal as _},
+};
 
 use wisp_core::{
-    ByteSize,
+    ByteSize, EngineState,
     disk::{CompactMethod, CompactResult, DiskReport, DiskWarning, TrimResult, UsageRow},
 };
+use wisp_ipc::Client;
 
 use crate::{
     cli::DiskCommand,
-    output::{Painter, Table, Tone, print, print_json},
+    docker_api::{self, ContainerSummary, DockerApiError},
+    output::{Painter, Table, Tone, eprint, print, print_json},
     session::Session,
 };
 
@@ -38,6 +43,10 @@ pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> 
             }
         }
         DiskCommand::Compact(args) => {
+            if !args.yes && !confirm_compact(session, &client, painter).await? {
+                eprint("Not compacted.\n");
+                return Ok(());
+            }
             if !args.json {
                 print(&format!(
                     "{}\n",
@@ -53,6 +62,60 @@ pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+/// Only a disk that is not sparse yet stops the engine; its containers stop with it (GH-90).
+async fn confirm_compact(
+    session: &Session,
+    client: &Client,
+    painter: Painter,
+) -> anyhow::Result<bool> {
+    if client.get_state().await? != EngineState::Running {
+        return Ok(true);
+    }
+    let report = client.disk_usage().await?;
+    if report.vhdx.as_ref().is_none_or(|vhdx| vhdx.sparse) {
+        return Ok(true);
+    }
+    let containers = docker_api::running_containers(&session.docker_pipe).await;
+    eprint(&render_compact_stop(&containers, painter));
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("compacting stops the engine; pass --yes to confirm");
+    }
+    eprint("Stop the engine and compact its disk? [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(is_yes(&answer))
+}
+
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+pub fn render_compact_stop(
+    containers: &Result<Vec<ContainerSummary>, DockerApiError>,
+    painter: Painter,
+) -> String {
+    let mut out = format!(
+        "{} the disk is not sparse yet, so the engine stops for the compaction and starts again afterwards.\n",
+        painter.paint(Tone::Warn, "warning:"),
+    );
+    match containers {
+        Ok(containers) if containers.is_empty() => out.push_str("No containers are running.\n"),
+        Ok(containers) => {
+            out.push_str("These containers stop with it:\n");
+            for container in containers {
+                let _ = writeln!(out, "  {} ({})", container.name(), container.image);
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(
+                out,
+                "Cannot list the running containers ({e}); all of them stop with it.",
+            );
+        }
+    }
+    out
 }
 
 fn size(bytes: u64) -> String {
@@ -277,5 +340,42 @@ mod tests {
             text.starts_with("Compacted. 7GiB released (compacted with wsl --manage --compact)")
         );
         assert!(text.contains("still not sparse"), "{text}");
+    }
+
+    #[test]
+    fn the_compaction_stop_lists_the_containers() {
+        let containers = Ok(vec![
+            ContainerSummary {
+                names: vec!["/web".to_owned()],
+                image: "nginx".to_owned(),
+            },
+            ContainerSummary {
+                names: vec!["/db".to_owned()],
+                image: "postgres:17".to_owned(),
+            },
+        ]);
+        let text = render_compact_stop(&containers, Painter::plain());
+        assert!(
+            text.starts_with("warning: the disk is not sparse yet"),
+            "{text}",
+        );
+        assert!(
+            text.ends_with("These containers stop with it:\n  web (nginx)\n  db (postgres:17)\n"),
+            "{text}",
+        );
+        let none = render_compact_stop(&Ok(Vec::new()), Painter::plain());
+        assert!(none.ends_with("No containers are running.\n"), "{none}");
+        let unknown = render_compact_stop(&Err(DockerApiError::NoResponse), Painter::plain());
+        assert!(unknown.contains("all of them stop"), "{unknown}");
+    }
+
+    #[test]
+    fn only_yes_confirms() {
+        for answer in ["y\n", "Yes\r\n", " YES "] {
+            assert!(is_yes(answer), "{answer:?}");
+        }
+        for answer in ["", "\n", "n\n", "yep\n"] {
+            assert!(!is_yes(answer), "{answer:?}");
+        }
     }
 }

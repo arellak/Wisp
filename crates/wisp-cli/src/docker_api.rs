@@ -1,9 +1,10 @@
-//! Just enough of the Docker Engine API over the Wisp pipe for `doctor`. Callers only query a
-//! running engine: with `engine.lazy_start`, a request to a stopped engine would start it.
+//! Just enough of the Docker Engine API over the Wisp pipe for `doctor` and `disk compact`.
+//! Callers only query a running engine: with `engine.lazy_start`, a request to a stopped engine
+//! would start it.
 
 use std::{io, time::Duration};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
@@ -33,6 +34,8 @@ pub enum DockerApiError {
     Http(#[from] HttpError),
     #[error("the connection closed before a response arrived")]
     NoResponse,
+    #[error("invalid Docker API JSON: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +58,23 @@ impl Response {
 pub struct Ping {
     pub api_version: Option<String>,
     pub os_type: Option<String>,
+}
+
+/// An entry of `GET /containers/json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ContainerSummary {
+    #[serde(rename = "Names", default)]
+    pub names: Vec<String>,
+    #[serde(rename = "Image", default)]
+    pub image: String,
+}
+
+impl ContainerSummary {
+    pub fn name(&self) -> &str {
+        self.names
+            .first()
+            .map_or("", |name| name.trim_start_matches('/'))
+    }
 }
 
 pub async fn get<S>(stream: S, path: &str) -> Result<Response, DockerApiError>
@@ -123,6 +143,14 @@ where
     })
 }
 
+pub async fn running_containers_over<S>(stream: S) -> Result<Vec<ContainerSummary>, DockerApiError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let response = get(stream, "/containers/json").await?;
+    Ok(serde_json::from_slice(&response.body)?)
+}
+
 #[cfg(windows)]
 pub async fn open(
     pipe: &str,
@@ -163,6 +191,10 @@ pub async fn open(pipe: &str) -> Result<tokio::io::DuplexStream, DockerApiError>
 
 pub async fn ping(pipe: &str) -> Result<Ping, DockerApiError> {
     ping_over(open(pipe).await?).await
+}
+
+pub async fn running_containers(pipe: &str) -> Result<Vec<ContainerSummary>, DockerApiError> {
+    running_containers_over(open(pipe).await?).await
 }
 
 #[cfg(test)]
@@ -231,5 +263,17 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn running_containers_are_named_without_the_slash() {
+        let stream = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 76\r\n\r\n[{\"Names\":[\"/web\"],\"Image\":\"nginx\"},{\"Names\":[\"/db\"],\"Image\":\"postgres:17\"}]",
+        )
+        .await;
+        let containers = running_containers_over(stream).await.unwrap();
+        let names: Vec<_> = containers.iter().map(ContainerSummary::name).collect();
+        assert_eq!(names, ["web", "db"]);
+        assert_eq!(containers[1].image, "postgres:17");
     }
 }

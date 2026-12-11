@@ -164,8 +164,6 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let backend = WslBackend::new(backend_config, connector);
     let disk = Arc::new(backend.disk());
     let engine = Arc::new(Supervisor::new(backend, timeouts));
-    let disk = Arc::new(DiskService::new(engine.clone(), disk));
-    let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
     let events = EventBus::new();
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
     let memo = RestartMemo::new(paths.state_dir());
@@ -197,6 +195,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         upstream,
         Arc::new(PathRewriter::new(host_paths)),
     ));
+    let disk = Arc::new(DiskService::new(engine.clone(), disk, relay.activity()));
+    let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
     let idle = IdleMonitor::new(
         engine.clone(),
         relay.activity(),

@@ -22,6 +22,13 @@ pub use transport::{
 
 use crate::wsl::WslError;
 
+/// Whether a start launched the engine or found it running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    Launched,
+    AlreadyRunning,
+}
+
 /// Owns the engine's lifecycle on one platform (ADR-007).
 pub trait EngineHost: Send + Sync + 'static {
     fn state(&self) -> EngineState;
@@ -34,6 +41,39 @@ pub trait EngineHost: Send + Sync + 'static {
     fn start(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
     fn stop(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
+    /// Like `start`, and tells whether this call launched the engine. The default reads the
+    /// state first, which suits hosts whose operations cannot overlap.
+    fn start_reporting(&self) -> impl Future<Output = Result<Started, HostError>> + Send {
+        async {
+            let started = if self.state() == EngineState::Running {
+                Started::AlreadyRunning
+            } else {
+                Started::Launched
+            };
+            self.start().await?;
+            Ok(started)
+        }
+    }
+
+    /// Runs `operation` with the engine stopped and starts the engine again afterwards if it
+    /// ran before. Starts and stops wait until it has finished. The default is not atomic and
+    /// only suits hosts whose operations cannot overlap; `Supervisor` holds its operation lock
+    /// throughout.
+    fn with_stopped<T: Send>(
+        &self,
+        operation: impl Future<Output = T> + Send,
+    ) -> impl Future<Output = Result<T, HostError>> + Send {
+        async {
+            let was_running = self.state() == EngineState::Running;
+            self.stop().await?;
+            let output = operation.await;
+            if was_running {
+                self.start().await?;
+            }
+            Ok(output)
+        }
+    }
 
     /// Opens Docker API connections while the engine runs.
     fn transport(&self) -> Option<Arc<dyn Transport>>;

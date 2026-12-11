@@ -8,5 +8,5 @@ pub mod tray;
 pub mod vm_memory;
 pub mod wsl;
 
-pub use engine::{EngineHost, HostError};
+pub use engine::{EngineHost, HostError, Started};
 pub use host_path::{DriveLetter, HostPath, HostPathKind, HostPaths, PathError};

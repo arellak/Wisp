@@ -10,7 +10,7 @@ use wisp_core::{
     Config,
     disk::{DiskWarning, HostDrive},
 };
-use wisp_engine::relay::Activity;
+use wisp_engine::relay::RequestKind;
 use wisp_platform::{
     disk::SparseOutcome,
     engine::{RequestFuture, Transport},
@@ -23,6 +23,8 @@ use crate::{
 };
 
 const GIB: u64 = 1 << 30;
+const TRIM_TIME: Duration = Duration::from_secs(1);
+const COMPACT_TIME: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default)]
 struct World {
@@ -30,6 +32,8 @@ struct World {
     sparse: bool,
     allocated: u64,
     used: u64,
+    /// A Docker API client that uses the engine while it trims.
+    client_during_trim: Option<Arc<Activity>>,
     calls: Vec<&'static str>,
 }
 
@@ -39,9 +43,30 @@ fn call(world: &Shared, name: &'static str) {
     world.lock().unwrap().calls.push(name);
 }
 
+/// Serializes its operations like `Supervisor` does.
 struct FakeEngine {
     state: watch::Sender<EngineState>,
     world: Shared,
+    operations: tokio::sync::Mutex<()>,
+}
+
+impl FakeEngine {
+    fn launch(&self) -> Started {
+        if self.state() == EngineState::Running {
+            return Started::AlreadyRunning;
+        }
+        call(&self.world, "start");
+        self.state.send_replace(EngineState::Running);
+        Started::Launched
+    }
+
+    fn halt(&self) {
+        if self.state() == EngineState::Stopped {
+            return;
+        }
+        call(&self.world, "stop");
+        self.state.send_replace(EngineState::Stopped);
+    }
 }
 
 struct FakeControl(Shared);
@@ -49,10 +74,16 @@ struct FakeControl(Shared);
 impl AgentControl for FakeControl {
     fn request(&self, request: Request) -> RequestFuture<'_> {
         Box::pin(async move {
+            if matches!(request, Request::Trim) {
+                sleep(TRIM_TIME).await;
+            }
             let mut world = self.0.lock().unwrap();
             match request {
                 Request::Trim => {
                     world.calls.push("trim");
+                    if let Some(client) = &world.client_during_trim {
+                        drop(client.try_enter(RequestKind::Usage));
+                    }
                     if world.sparse {
                         world.allocated = world.used + GIB / 4;
                     }
@@ -87,15 +118,32 @@ impl EngineHost for FakeEngine {
     }
 
     async fn start(&self) -> Result<(), HostError> {
-        call(&self.world, "start");
-        self.state.send_replace(EngineState::Running);
-        Ok(())
+        self.start_reporting().await.map(drop)
     }
 
     async fn stop(&self) -> Result<(), HostError> {
-        call(&self.world, "stop");
-        self.state.send_replace(EngineState::Stopped);
+        let _operation = self.operations.lock().await;
+        self.halt();
         Ok(())
+    }
+
+    async fn start_reporting(&self) -> Result<Started, HostError> {
+        let _operation = self.operations.lock().await;
+        Ok(self.launch())
+    }
+
+    async fn with_stopped<T: Send>(
+        &self,
+        operation: impl Future<Output = T> + Send,
+    ) -> Result<T, HostError> {
+        let _operation = self.operations.lock().await;
+        let was_running = self.state() == EngineState::Running;
+        self.halt();
+        let output = operation.await;
+        if was_running {
+            self.launch();
+        }
+        Ok(output)
     }
 
     fn transport(&self) -> Option<Arc<dyn Transport>> {
@@ -140,22 +188,28 @@ impl DiskControl for FakeDisk {
     }
 
     async fn compact(&self) -> Result<SparseOutcome, DiskError> {
+        call(&self.0, "compact");
+        sleep(COMPACT_TIME).await;
         let mut world = self.0.lock().unwrap();
-        world.calls.push("compact");
+        world.calls.push("compacted");
         world.allocated = world.used + GIB / 2;
         world.sparse = true;
         Ok(SparseOutcome::SetByWsl)
     }
 }
 
-fn service(world: World, state: EngineState) -> (DiskService<FakeEngine, FakeDisk>, Shared) {
+type Service = DiskService<FakeEngine, FakeDisk>;
+
+fn service(world: World, state: EngineState) -> (Service, Shared) {
     let world = Arc::new(Mutex::new(world));
     let engine = Arc::new(FakeEngine {
         state: watch::Sender::new(state),
         world: world.clone(),
+        operations: tokio::sync::Mutex::new(()),
     });
+    let activity = Arc::new(Activity::default());
     (
-        DiskService::new(engine, Arc::new(FakeDisk(world.clone()))),
+        DiskService::new(engine, Arc::new(FakeDisk(world.clone())), activity),
         world,
     )
 }
@@ -166,6 +220,7 @@ fn installed(sparse: bool) -> World {
         sparse,
         allocated: 12 * GIB,
         used: 3 * GIB,
+        client_during_trim: None,
         calls: Vec::new(),
     }
 }
@@ -174,7 +229,7 @@ fn calls(world: &Shared) -> Vec<&'static str> {
     world.lock().unwrap().calls.clone()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn compacting_a_sparse_disk_trims_the_running_engine() {
     let (service, world) = service(installed(true), EngineState::Running);
     let result = service.compact().await.unwrap();
@@ -185,7 +240,7 @@ async fn compacting_a_sparse_disk_trims_the_running_engine() {
     assert_eq!(calls(&world), ["trim"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn compacting_a_sparse_disk_starts_a_stopped_engine_for_the_trim_and_stops_it_again() {
     let (service, world) = service(installed(true), EngineState::Stopped);
     let result = service.compact().await.unwrap();
@@ -194,23 +249,73 @@ async fn compacting_a_sparse_disk_starts_a_stopped_engine_for_the_trim_and_stops
     assert_eq!(service.engine.state(), EngineState::Stopped);
 }
 
-#[tokio::test]
+/// GH-90 TC-3.
+#[tokio::test(start_paused = true)]
+async fn an_engine_a_client_used_during_the_trim_keeps_running() {
+    let (service, world) = service(installed(true), EngineState::Stopped);
+    world.lock().unwrap().client_during_trim = Some(service.activity.clone());
+    service.compact().await.unwrap();
+    assert_eq!(calls(&world), ["start", "trim"]);
+    assert_eq!(service.engine.state(), EngineState::Running);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_non_sparse_disk_is_compacted_stopped_then_made_sparse() {
     let (service, world) = service(installed(false), EngineState::Running);
     let result = service.compact().await.unwrap();
     assert_eq!(result.method, CompactMethod::WslCompact);
     assert_eq!(result.released_bytes(), 12 * GIB - (3 * GIB + GIB / 2));
     assert!(result.sparse);
-    assert_eq!(calls(&world), ["trim", "stop", "compact", "start"]);
+    assert_eq!(
+        calls(&world),
+        ["trim", "stop", "compact", "compacted", "start"],
+    );
     assert_eq!(service.engine.state(), EngineState::Running);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stopped_non_sparse_disk_stays_stopped() {
     let (service, world) = service(installed(false), EngineState::Stopped);
     service.compact().await.unwrap();
-    assert_eq!(calls(&world), ["compact"]);
+    assert_eq!(calls(&world), ["compact", "compacted"]);
     assert_eq!(service.engine.state(), EngineState::Stopped);
+}
+
+/// GH-90 TC-1.
+#[tokio::test(start_paused = true)]
+async fn a_lazy_start_during_the_compaction_waits_for_it() {
+    let (service, world) = service(installed(false), EngineState::Stopped);
+    let service = Arc::new(service);
+    let compaction = tokio::spawn({
+        let service = service.clone();
+        async move { service.compact().await }
+    });
+    while !calls(&world).contains(&"compact") {
+        tokio::task::yield_now().await;
+    }
+    let start = tokio::spawn({
+        let engine = service.engine.clone();
+        async move { engine.start().await }
+    });
+    sleep(COMPACT_TIME / 2).await;
+    assert!(!start.is_finished());
+    assert_eq!(service.engine.state(), EngineState::Stopped);
+    compaction.await.unwrap().unwrap();
+    start.await.unwrap().unwrap();
+    assert_eq!(calls(&world), ["compact", "compacted", "start"]);
+    assert_eq!(service.engine.state(), EngineState::Running);
+}
+
+/// GH-90 TC-2.
+#[tokio::test(start_paused = true)]
+async fn compaction_is_refused_while_the_engine_starts_or_stops() {
+    for state in [EngineState::Starting, EngineState::Stopping] {
+        let (service, world) = service(installed(false), state.clone());
+        let err = service.compact().await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::EngineBusy, "{state}");
+        assert!(calls(&world).is_empty(), "{state}: {:?}", calls(&world));
+        assert_eq!(service.engine.state(), state);
+    }
 }
 
 struct NoContainers;
@@ -233,7 +338,7 @@ async fn an_idle_stop_trims_but_never_compacts() {
     let idle = tokio::spawn(
         IdleMonitor::new(
             service.engine.clone(),
-            Arc::new(Activity::default()),
+            service.activity.clone(),
             NoContainers,
             config.subscribe(),
             None,
@@ -248,14 +353,14 @@ async fn an_idle_stop_trims_but_never_compacts() {
     idle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nothing_to_compact_before_the_install() {
     let (service, _) = service(World::default(), EngineState::NotInstalled);
     let err = service.compact().await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::DistroMissing);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn trimming_needs_a_running_engine() {
     let (service, world) = service(installed(true), EngineState::Stopped);
     let err = service.trim_running().await.unwrap_err();
@@ -263,7 +368,7 @@ async fn trimming_needs_a_running_engine() {
     assert!(calls(&world).is_empty(), "a trim never starts the engine");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn trim_reports_what_the_host_file_released() {
     let (service, _) = service(installed(true), EngineState::Running);
     let result = service.trim_running().await.unwrap();
@@ -272,7 +377,7 @@ async fn trim_reports_what_the_host_file_released() {
     assert_eq!(result.released_bytes(), 12 * GIB - (3 * GIB + GIB / 4));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stopped_engine_reports_only_the_host_side() {
     let (service, _) = service(installed(false), EngineState::Stopped);
     let report = service.report().await.unwrap();
@@ -283,7 +388,7 @@ async fn a_stopped_engine_reports_only_the_host_side() {
     assert_eq!(report.warnings, [DiskWarning::NotSparse]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_running_engine_adds_ext4_usage_and_the_slack() {
     let (service, _) = service(installed(true), EngineState::Running);
     let report = service.report().await.unwrap();
@@ -291,21 +396,20 @@ async fn a_running_engine_adds_ext4_usage_and_the_slack() {
     assert_eq!(report.warnings, [DiskWarning::Slack { bytes: 9 * GIB }]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_upkeep_trims_only_while_running() {
-    tokio::time::pause();
     let (service, world) = service(installed(false), EngineState::Stopped);
     let service = Arc::new(service);
     let task = spawn_maintenance(service.clone(), Duration::from_secs(60));
-    tokio::time::sleep(Duration::from_secs(300)).await;
+    sleep(Duration::from_secs(300)).await;
     assert!(calls(&world).is_empty(), "no trim while stopped");
 
     service.engine.start().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(150)).await;
+    sleep(Duration::from_secs(150)).await;
     assert_eq!(calls(&world), ["start", "trim", "trim"]);
 
     service.engine.stop().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(300)).await;
+    sleep(Duration::from_secs(300)).await;
     assert_eq!(calls(&world).last(), Some(&"stop"));
     task.abort();
 }

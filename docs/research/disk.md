@@ -12,9 +12,11 @@ Status: findings of #40, 2026-12-11, WSL 3.0.5, kernel 6.18.58.1, Windows 10.0.2
 | Engine start | A warning in the log when the drive that holds the VHDX has less than 10 GiB free (or less than a tenth of a drive under 100 GiB), and one when the disk is not sparse yet. |
 | `wisp disk usage` | VHDX allocated size vs. file size, sparse mode, free space of the drive, ext4 usage, `docker system df` and warnings (low space, not sparse, slack ≥ 2 GiB). |
 | `wisp disk trim` | `trim` on the running engine, with the allocated size before and after. |
-| `wisp disk compact` | Sparse disk: `trim` (the engine is started for it if needed, and stopped again). Not sparse: trim, stop the engine, `wsl --manage --compact`, sparse mode, start it again. |
+| `wisp disk compact` | Sparse disk: `trim`. A stopped engine is started for it and stopped again, unless a Docker client used it meanwhile. Not sparse: trim, then stop the engine, `wsl --manage --compact`, sparse mode and start it again as one engine operation (#90). The CLI asks first and lists the running containers (`--yes` skips the question). Refused with `engine_busy` while the engine starts or stops. |
 
 An install from before #40 has a disk that is not sparse. It is compacted once, by `wisp disk compact` only, and not at an engine stop: `wsl --manage --compact` takes seconds per GiB and keeps the engine stopped, so inside a stop it held every Docker request of an idle stop and could make `wisp stop` run into its 5 min IPC deadline (#91). At the next engine start (or a later explicit stop) the compaction would hold the starting client just the same. wispd logs a warning at each engine start and `wisp disk usage` shows one until the disk is sparse.
+
+While the compaction runs, the engine's operation lock is held from the stop to the restart (`EngineHost::with_stopped`). A Docker client that starts the engine lazily meanwhile waits for it, or gets HTTP 503 once `engine.start_timeout` has passed; the start still happens after the compaction.
 
 Sparse mode is the file's `FILE_ATTRIBUTE_SPARSE_FILE`; WSL keeps no other record of it (the Lxss key has no sparse value), so the attribute is the state Wisp reads.
 
