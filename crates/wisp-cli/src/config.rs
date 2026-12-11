@@ -115,7 +115,7 @@ pub fn render(value: &Value) -> String {
     }
 }
 
-async fn load(session: &Session) -> anyhow::Result<Config> {
+pub async fn load(session: &Session) -> anyhow::Result<Config> {
     if let Some(client) = session.connect().await? {
         return Ok(client.get_config().await?);
     }
@@ -131,18 +131,30 @@ pub async fn run_get(session: &Session, key: Option<&str>, json: bool) -> anyhow
     Ok(())
 }
 
-pub async fn run_set(session: &Session, key: &str, raw: &str) -> anyhow::Result<()> {
+/// Changes the settings through a running wispd, or in the file without one. `change`
+/// returns `None` to leave them as they are.
+pub async fn modify<F>(session: &Session, change: F) -> anyhow::Result<Config>
+where
+    F: FnOnce(&Config) -> anyhow::Result<Option<Config>>,
+{
     let client = session.connect().await?;
     let current = match &client {
         Some(client) => client.get_config().await?,
         None => Config::load(&session.paths.config_file())?.config,
     };
-    let updated = set(&current, key, raw)?;
-    let shown = render(&get(&updated, Some(key))?);
+    let Some(updated) = change(&current)? else {
+        return Ok(current);
+    };
     match client {
-        Some(client) => client.set_config(updated).await?,
+        Some(client) => client.set_config(updated.clone()).await?,
         None => updated.save(&session.paths.config_file())?,
     }
+    Ok(updated)
+}
+
+pub async fn run_set(session: &Session, key: &str, raw: &str) -> anyhow::Result<()> {
+    let updated = modify(session, |current| Ok(Some(set(current, key, raw)?))).await?;
+    let shown = render(&get(&updated, Some(key))?);
     print(&format!("{key} = {shown}"));
     Ok(())
 }

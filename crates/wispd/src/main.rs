@@ -1,3 +1,6 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod autostart;
 mod containers;
 mod daemon;
 mod disk;
@@ -70,6 +73,9 @@ struct Args {
     /// Open the Wisp app; when wispd is already running, ask it to
     #[arg(long)]
     show: bool,
+    /// Start as Windows does at login: tray only, and only while general.start_at_login is on
+    #[arg(long, conflicts_with = "show")]
+    background: bool,
     /// Serve the control endpoint under this name instead of the per-user default
     #[arg(long, env = "WISP_IPC_ENDPOINT", hide = true)]
     endpoint: Option<String>,
@@ -94,9 +100,12 @@ async fn main() -> anyhow::Result<()> {
     let _log = logging::init(LogOptions {
         app: LogApp::Daemon,
         dir: Some(paths.logs_dir()),
-        stderr: true,
+        stderr: !args.background,
         default_level: LevelFilter::INFO,
     })?;
+    if args.background && !login_start_wanted(&paths, &args) {
+        return Ok(());
+    }
     let endpoint = match &args.endpoint {
         Some(name) => Endpoint::named(name)?,
         None => Endpoint::for_current_user()?,
@@ -118,6 +127,21 @@ async fn hand_over(client: &Client, show: bool) {
     if show && let Err(e) = client.show_gui(ShowGui::default()).await {
         warn!(error = %e, "the running wispd could not show its window");
     }
+}
+
+/// A login start from a `Run` entry the user turned off by editing config.toml removes the
+/// entry instead of starting.
+fn login_start_wanted(paths: &Paths, args: &Args) -> bool {
+    let wanted = Config::load(&paths.config_file())
+        .map(|loaded| loaded.config.general.start_at_login)
+        .unwrap_or(true);
+    if !wanted {
+        info!("general.start_at_login is off; not starting at login");
+        if let Some(entry) = autostart::for_current_exe(args.endpoint.is_some()) {
+            autostart::repair(&entry, false);
+        }
+    }
+    wanted
 }
 
 fn backend_config(paths: &Paths, args: &Args) -> anyhow::Result<WslBackendConfig> {
@@ -157,6 +181,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         ..Timeouts::default()
     };
     let config = Arc::new(watch::Sender::new(loaded.config));
+    let login_entry = autostart::for_current_exe(args.endpoint.is_some())
+        .map(|entry| autostart::follow(entry, config.subscribe()));
     let connector = CarrierConnector::with_source({
         let config = config.subscribe();
         move || AgentSettings::from_config(&config.borrow())
@@ -279,7 +305,11 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             std::future::pending::<()>().await;
         }
     };
-    info!(version = wisp_core::VERSION, "wispd started");
+    info!(
+        version = wisp_core::VERSION,
+        at_login = args.background,
+        "wispd started",
+    );
     Server::new(listener, daemon, events)
         .run(async {
             tokio::select! {
@@ -305,6 +335,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     upkeep.abort();
     daemon_sync.abort();
     publisher.abort();
+    if let Some(login_entry) = login_entry {
+        login_entry.abort();
+    }
     info!("wispd stopped");
     Ok(())
 }

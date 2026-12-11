@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod cli;
 pub mod config;
 pub mod context;
@@ -12,7 +13,7 @@ pub mod session;
 pub mod stats;
 pub mod status;
 
-use cli::{Cli, Command, ConfigCommand, ContextCommand, LogsArgs};
+use cli::{AutostartCommand, Cli, Command, ConfigCommand, ContextCommand, LogsArgs};
 use engine::EngineAction;
 use output::{Painter, print, print_json};
 use session::Session;
@@ -46,6 +47,15 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
             config::run_set(&session, &key, &value).await?;
         }
         Command::Config(ConfigCommand::Path) => config::run_path(&session),
+        Command::Autostart(AutostartCommand::On(args)) => {
+            autostart::on(&session, args.json).await?
+        }
+        Command::Autostart(AutostartCommand::Off(args)) => {
+            autostart::off(&session, args.json).await?;
+        }
+        Command::Autostart(AutostartCommand::Status(args)) => {
+            autostart::status(&session, args.json).await?;
+        }
         Command::Disk(command) => disk::run(&session, command).await?,
         Command::Version(args) => engine::version(&session, args.json).await?,
         Command::Migrate(args) => return migrate::run(&session, *args).await,

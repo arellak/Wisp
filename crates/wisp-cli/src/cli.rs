@@ -53,6 +53,9 @@ pub enum Command {
     /// Read or change Wisp's settings
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Start wispd at Windows login, minimized to the tray
+    #[command(subcommand)]
+    Autostart(AutostartCommand),
     /// Show, trim or compact the engine's disk
     #[command(subcommand)]
     Disk(DiskCommand),
@@ -152,6 +155,16 @@ pub struct CompactArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum AutostartCommand {
+    /// Register wispd under HKCU\...\Run and set general.start_at_login
+    On(JsonArgs),
+    /// Remove the login entry and clear general.start_at_login
+    Off(JsonArgs),
+    /// Show the login entry and whether Windows lets it run
+    Status(JsonArgs),
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Print a setting such as engine.idle_timeout, or all settings
     Get {
@@ -242,6 +255,19 @@ mod tests {
             Command::Status(StatusArgs { watch: true, .. }),
         ));
         assert!(Cli::try_parse_from(["wisp", "status", "--watch", "--json"]).is_err());
+    }
+
+    #[test]
+    fn autostart_subcommands_parse() {
+        let cli = Cli::try_parse_from(["wisp", "autostart", "status", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Autostart(AutostartCommand::Status(JsonArgs { json: true })),
+        ));
+        for action in ["on", "off"] {
+            assert!(Cli::try_parse_from(["wisp", "autostart", action]).is_ok());
+        }
+        assert!(Cli::try_parse_from(["wisp", "autostart"]).is_err());
     }
 
     #[test]

@@ -10,7 +10,7 @@ wispd reads the file at start. Changes saved through wispd (GUI or CLI) take eff
 
 ```toml
 [general]
-start_at_login = true          # start wispd (tray only) at Windows login
+start_at_login = false         # start wispd (tray only) at Windows login; see `wisp autostart`
 notifications = true           # toast notifications
 
 [engine]
@@ -45,7 +45,17 @@ check = true
 channel = "stable"             # stable | beta
 ```
 
-### Lazy start and idle shutdown
+### Start at login
+
+`wisp autostart on` registers wispd under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` as `"<install dir>\wispd.exe" --background` and sets `general.start_at_login = true`; `wisp autostart off` removes the value and sets it to `false`; `wisp autostart status` (`--json`) shows both. The value is named `Wisp`. Neither needs admin rights. The first-run setup of the installer asks before turning it on (#58), so the default is `false`.
+
+At login, `wispd --background` starts only the tray and the pipes, without a window. The engine starts lazily on the first Docker request, or right away with `engine.start_at_login = true` or when containers with a restart policy ran ([below](#lazy-start-and-idle-shutdown)). When `general.start_at_login` is `false` by then (config.toml edited by hand), wispd removes the value and exits instead.
+
+- **Windows' choice wins.** Settings > Apps > Startup and Task Manager's *Startup apps* keep their own on/off state in `HKCU\…\Explorer\StartupApproved\Run`. Wisp reads it and never writes it: `wisp autostart status` reports *turned off in Windows*, and `wisp autostart on` registers the value but tells the user to turn it on there.
+- **Moved installs.** At each start, wispd checks the value. When it points to a `wispd.exe` that no longer exists, or to this wispd with an older command line, wispd rewrites it for itself, or removes it when `general.start_at_login` is `false`. A value for another `wispd.exe` that exists (a second install) is left alone; `wisp autostart on` switches it to the running install. wispd never creates the value at start, only when `general.start_at_login` changes to `true` through wispd (GUI or `wisp config set`) or through `wisp autostart on`.
+- **Why the Run key, not Task Scheduler.** The Run key needs no admin rights and no COM, and it is the entry users see and switch in Settings and Task Manager. A scheduled task offers delays and conditions Wisp does not need, and it does not show up there.
+- **No console.** Release builds of wispd are Windows GUI-subsystem programs, so a login start opens no console window; they log only to `logs\`. Debug builds keep their console.
+
 
 With `engine.lazy_start = true`, the first request on `\\.\pipe\wisp_engine` starts a stopped engine and is held until it is ready. Clients that connect during the start wait for the same start. Each gives up after `start_timeout` (plus two minutes when the engine is not installed yet) with HTTP 503 and a JSON body `{"message": "Wisp engine did not start within 60s; …"}`; a failed start gives every waiting client a 503 with the reason, and the next request tries again. With `false`, clients get HTTP 503 with "Wisp engine is stopped. Run `wisp start`." The engine state (`starting`, `running`, …) is published over IPC.
 
@@ -208,6 +218,7 @@ Before wisp-agent writes `daemon.json`, at engine start and for every change, it
 | `WISP_RESOURCES` | Directory with bundled resources (distro tarball, CLI binaries); default: next to the executable |
 | `WISP_LOG` | Log filter, e.g. `debug` or `wispd=debug,wisp_engine=trace` |
 | `WISP_DOCKER_PIPE` | Serve the Docker API on `\\.\pipe\<name>` instead of `wisp_engine` (tests use unique names) |
+| `WISP_AUTOSTART_NAME` | Use this `Run` value instead of `Wisp`; only `WispTest-*` names are accepted (tests) |
 
 ## Data layout
 

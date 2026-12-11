@@ -35,7 +35,7 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            start_at_login: true,
+            start_at_login: false,
             notifications: true,
         }
     }
