@@ -1,0 +1,78 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { Button } from "../components/button.slint";
+import { BuildList } from "../components/build-list.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { LogView } from "../components/log-view.slint";
+import { Notice } from "../components/notice.slint";
+import { PageHeader } from "../components/page-header.slint";
+import { BuildState } from "../globals/build-state.slint";
+
+export component BuildsPage inherits Rectangle {
+    in property <bool> running;
+    callback start-engine();
+    property <bool> confirm;
+    init => { BuildState.refresh(); }
+    changed running => {
+        root.confirm = false;
+        if root.running { BuildState.refresh(); }
+    }
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-m;
+        PageHeader {
+            title: "Builds";
+            subtitle: "Recent builds on Wisp’s default builder";
+            if !root.running: Button {
+                text: "Start engine";
+                clicked => { root.start-engine(); }
+            }
+            if root.running: Button {
+                text: "Refresh";
+                enabled: !BuildState.busy;
+                clicked => { BuildState.refresh(); }
+            }
+        }
+        if !root.running: Notice { text: "Start the engine to read build history and cache usage."; }
+        if root.running: VerticalLayout {
+            spacing: Theme.space-m;
+            HorizontalLayout {
+                spacing: Theme.space-s;
+                Text {
+                    text: "Build cache   " + BuildState.cache;
+                    color: Theme.fg;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "Prune cache";
+                    enabled: !BuildState.busy;
+                    clicked => { root.confirm = true; }
+                }
+            }
+            if BuildState.note != "": Notice { text: BuildState.note; }
+            BuildList { vertical-stretch: 1; }
+            if BuildState.selected != "": Notice { text: BuildState.selected; }
+            if BuildState.selected != "": LogView {
+                vertical-stretch: 2;
+                label: "Build output";
+                follow: false;
+                lines: BuildState.lines;
+            }
+        }
+    }
+    if root.confirm: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Prune unused build cache?";
+        message: "Later builds may need to download layers or repeat steps. Wisp will request a disk trim after pruning.";
+        confirm-kind: ButtonKind.danger;
+        confirm-text: "Prune cache";
+        confirmed => {
+            root.confirm = false;
+            BuildState.prune();
+        }
+        cancelled => { root.confirm = false; }
+    }
+}

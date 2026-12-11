@@ -13,6 +13,7 @@ import { ContainerDetailPage } from "pages/container-detail.slint";
 import { ContainersPage } from "pages/containers.slint";
 import { DashboardPage } from "pages/dashboard.slint";
 import { GalleryPage } from "pages/gallery.slint";
+import { BuildsPage } from "pages/builds.slint";
 import { ImagesPage } from "pages/images.slint";
 import { NetworksPage } from "pages/networks.slint";
 import { SettingsPage } from "pages/settings.slint";
@@ -124,6 +125,7 @@ export component AppWindow inherits Window {
         { page: Page.containers, label: "Containers", icon: Icons.containers },
         { page: Page.compose, label: "Compose", icon: Icons.compose },
         { page: Page.images, label: "Images", icon: Icons.images },
+        { page: Page.builds, label: "Builds", icon: Icons.compose },
         { page: Page.volumes, label: "Volumes", icon: Icons.volumes },
         { page: Page.networks, label: "Networks", icon: Icons.networks },
         { page: Page.settings, label: "Settings", icon: Icons.settings },
@@ -312,6 +314,10 @@ export component AppWindow inherits Window {
                     start-engine => {
                         root.start-engine();
                     }
+                }
+                if root.page == Page.builds: BuildsPage {
+                    running: root.engine.phase == EnginePhase.running;
+                    start-engine => { root.start-engine(); }
                 }
                 if root.page == Page.images: ImagesPage {
                     engine: root.engine;

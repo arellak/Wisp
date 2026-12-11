@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod builds;
 pub mod clipboard;
 pub mod compose;
 pub mod daemon;
