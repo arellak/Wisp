@@ -327,6 +327,7 @@ fn json_output_is_stable() {
             "creds_store",
             "docker_desktop",
             "bind_mounts",
+            "published_ports",
         ],
     );
 }

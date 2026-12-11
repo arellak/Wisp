@@ -53,6 +53,7 @@ pub fn healthy() -> Facts {
             state: Ok(PipeState::Served { pid: 42 }),
             server: Some("wispd.exe".to_owned()),
         },
+        published_ports: Some(Default::default()),
         bind_mounts: Some(crate::facts::BindMounts {
             threshold_mib: 512,
             large: 0,
