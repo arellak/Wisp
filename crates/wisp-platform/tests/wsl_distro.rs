@@ -104,6 +104,64 @@ fn config(distro: &DistroName, home: &tempfile::TempDir, tarball: PathBuf) -> Ws
     }
 }
 
+#[tokio::test]
+#[ignore = "needs WSL 2 and a distro tarball in WISP_TEST_DISTRO_TARBALL"]
+async fn move_stopped_disk_keeps_the_marker_and_updates_the_backend() {
+    let Some(tarball) = std::env::var_os(TARBALL_ENV).map(PathBuf::from) else {
+        eprintln!("skipped: set {TARBALL_ENV} to a distro tarball");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::under(home.path().to_owned(), home.path().join("resources"));
+    let distro = unique_distro();
+    assert!(!cli::is_registered(&distro).await.unwrap());
+    let cleanup = Cleanup {
+        distro: distro.clone(),
+        helper: None,
+    };
+    let source = paths.distro_dir();
+    std::fs::create_dir_all(&source).unwrap();
+    cli::import(&distro, &source, &tarball).await.unwrap();
+    let target = home.path().join("moved disk");
+    cli::exec(
+        &distro,
+        "/bin/sh",
+        &["-c", "echo retained > /root/move-marker"],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        wsl::move_disk(&paths, &distro, &target).await,
+        Err(wsl::MoveError::Running)
+    ));
+    cli::terminate(&distro).await.unwrap();
+    let expected = match wsl::move_disk(&paths, &distro, &target).await {
+        Ok(()) => {
+            assert!(!source.join("ext4.vhdx").exists());
+            eprintln!("WSL moved the disk");
+            target
+        }
+        Err(wsl::MoveError::Attached(path)) => {
+            assert!(wsl::same_dir(&path, &source));
+            assert!(!target.join("ext4.vhdx").exists());
+            eprintln!("WSL kept the disk attached. Checking recovery only.");
+            source
+        }
+        Err(error) => panic!("unexpected move failure: {error}"),
+    };
+    let config = WslBackendConfig::new(distro.clone(), &paths).unwrap();
+    assert!(wsl::same_dir(&config.install_dir, &expected));
+    let backend = WslBackend::new(config, CarrierConnector::new(AgentSettings::default()));
+    assert!(backend.is_installed().await.unwrap());
+    assert!(backend.disk().path().unwrap().unwrap().is_file());
+    let marker = cli::exec(&distro, "/bin/cat", &["/root/move-marker"])
+        .await
+        .unwrap();
+    assert_eq!(marker.trim(), "retained");
+    drop(cleanup);
+    assert!(!registered(&distro));
+}
+
 /// Runs in a child process: starts an anchor in a kill-on-close job and waits to be killed.
 #[tokio::test]
 #[ignore = "helper for install_upgrade_anchor_and_terminate"]
