@@ -46,6 +46,24 @@ pub trait Upstream: Send + Sync + 'static {
     fn availability(&self) -> Availability {
         Availability::Running
     }
+
+    /// Resolves once dockerd runs, without starting the engine.
+    fn running(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
+    /// Connects only while dockerd runs; `None` where `connect` would start the engine.
+    fn connect_running(
+        &self,
+    ) -> impl Future<Output = Result<Option<EngineStream>, UpstreamError>> + Send {
+        async move {
+            if self.availability() == Availability::Running {
+                self.connect().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        }
+    }
 }
 
 fn request_kind(head: &[u8]) -> RequestKind {
@@ -176,9 +194,9 @@ impl<U: Upstream> Relay<U> {
                 Ok(None) | Err(_) => return None,
             };
         }
-        let request = self.activity.enter(request_kind(&head)).await;
-        let upstream = match self.upstream.connect().await {
-            Ok(upstream) => upstream,
+        let (upstream, request) = match self.open(&head, client_read).await {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return None,
             Err(e) => {
                 warn!(error = %e, "cannot reach the engine for a Docker API client");
                 let _ = client_write
@@ -236,6 +254,44 @@ impl<U: Upstream> Relay<U> {
 }
 
 impl<U: Upstream> Relay<U> {
+    /// Passes the activity gate and connects. An events request does not start a stopped
+    /// engine: it waits until something else starts it (GH-84). `None` when the client leaves
+    /// while it waits.
+    async fn open<C: AsyncRead>(
+        &self,
+        head: &[u8],
+        client: &mut ClientReader<C>,
+    ) -> Result<Option<(EngineStream, Tracked)>, UpstreamError> {
+        let kind = request_kind(head);
+        loop {
+            if kind != RequestKind::Observer
+                || self.upstream.availability() == Availability::Unavailable
+            {
+                let request = self.activity.enter(kind).await;
+                return Ok(Some((self.upstream.connect().await?, request)));
+            }
+            if self.upstream.availability() == Availability::OnDemand {
+                debug!("holding an events request until the engine runs");
+            }
+            let observe = async {
+                self.upstream.running().await;
+                self.activity.enter(kind).await
+            };
+            let request = tokio::select! {
+                request = observe => request,
+                gone = connection_closed(client) => {
+                    if let Err(e) = gone {
+                        debug!(error = %e, "a held events client failed");
+                    }
+                    return Ok(None);
+                }
+            };
+            if let Some(upstream) = self.upstream.connect_running().await? {
+                return Ok(Some((upstream, request)));
+            }
+        }
+    }
+
     /// While the engine is stopped, a ping gets dockerd's last answer instead of starting it,
     /// so IDEs that poll `/_ping` neither start the engine nor keep it running (#36). The next
     /// real request on the connection starts the engine.

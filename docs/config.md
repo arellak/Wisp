@@ -49,6 +49,8 @@ With `engine.lazy_start = true`, the first request on `\\.\pipe\wisp_engine` sta
 
 `GET /_ping` and `HEAD /_ping` do not start a stopped engine: once wispd has seen one real ping answer, it answers pings itself with dockerd's last headers (`Api-Version`, `Ostype`, …), so the docker CLI negotiates the API version as usual and the request after the ping starts the engine. IDEs that poll `/_ping` therefore neither start the engine nor keep it running. Only the very first ping after wispd starts, before any answer is known, starts the engine. `/version`, `/info` and every other request start it and wait.
 
+`GET /events` does not start a stopped engine either. wispd holds the request without an answer until something else starts the engine (a docker command, `wisp start`, the GUI's start button) and then forwards it, so `docker events` and watchers such as Portainer or lazydocker show events again once the engine runs. Holding is preferred over an immediate HTTP 503 because watchers reconnect when a request fails: each retry would either start the engine (with lazy start) or turn into a retry loop. A held client can give up at any time by closing the connection. An events request that arrives during an idle stop waits for the stop and is then held the same way, so a reconnecting watcher does not restart the engine it just stopped. With `engine.lazy_start = false`, an events request to a stopped engine gets the same 503 as every other request.
+
 The engine stops after `engine.idle_timeout` (`0` turns this off) when all of these hold for the whole period:
 
 - no running, paused or restarting containers (wispd asks dockerd every `idle_timeout / 5`, between 1 s and 30 s). A container in `restarting` state counts as running.

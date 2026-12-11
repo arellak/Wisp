@@ -133,6 +133,24 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
             Availability::Unavailable
         }
     }
+
+    async fn running(&self) {
+        let mut states = self.engine.subscribe();
+        let observable = states
+            .wait_for(|state| *state == EngineState::Running && self.engine.transport().is_some())
+            .await
+            .is_ok();
+        if !observable {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn connect_running(&self) -> Result<Option<EngineStream>, UpstreamError> {
+        match self.engine.transport() {
+            Some(transport) => Ok(Some(transport.connect().await?)),
+            None => Ok(None),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -304,6 +322,24 @@ mod tests {
         let started = tokio::time::Instant::now();
         upstream.connect().await.err().unwrap();
         assert_eq!(started.elapsed(), Duration::from_secs(180));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn observers_wait_for_a_start_by_another_client() {
+        let engine = SlowEngine::new(Outcome::Up);
+        let upstream = Arc::new(EngineUpstream::new(engine.clone(), || policy(true)));
+        assert!(upstream.connect_running().await.unwrap().is_none());
+        let running = tokio::spawn({
+            let upstream = upstream.clone();
+            async move { upstream.running().await }
+        });
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!running.is_finished());
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 0);
+        upstream.connect().await.unwrap();
+        running.await.unwrap();
+        assert!(upstream.connect_running().await.unwrap().is_some());
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]

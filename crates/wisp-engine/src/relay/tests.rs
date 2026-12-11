@@ -9,6 +9,7 @@ use std::{
 
 use tokio::{
     io::{AsyncReadExt, DuplexStream, duplex},
+    sync::watch,
     time::timeout,
 };
 use wisp_platform::wsl::WslHostPaths;
@@ -406,27 +407,28 @@ async fn an_upstream_close_between_requests_closes_the_client() {
 #[derive(Clone, Default)]
 struct LazyUpstream {
     streams: Arc<Mutex<VecDeque<EngineStream>>>,
-    running: Arc<Mutex<bool>>,
+    running: Arc<watch::Sender<bool>>,
     connects: Arc<AtomicUsize>,
 }
 
 impl Upstream for LazyUpstream {
     async fn connect(&self) -> Result<EngineStream, UpstreamError> {
         self.connects.fetch_add(1, Ordering::SeqCst);
-        *self.running.lock().unwrap() = true;
-        self.streams
-            .lock()
-            .unwrap()
-            .pop_front()
-            .ok_or(UpstreamError::Stopped)
+        let stream = self.streams.lock().unwrap().pop_front();
+        self.start();
+        stream.ok_or(UpstreamError::Stopped)
     }
 
     fn availability(&self) -> Availability {
-        if *self.running.lock().unwrap() {
+        if *self.running.borrow() {
             Availability::Running
         } else {
             Availability::OnDemand
         }
+    }
+
+    async fn running(&self) {
+        let _ = self.running.subscribe().wait_for(|running| *running).await;
     }
 }
 
@@ -451,8 +453,12 @@ impl LazyUpstream {
         client
     }
 
+    fn start(&self) {
+        self.running.send_replace(true);
+    }
+
     fn stop(&self) {
-        *self.running.lock().unwrap() = false;
+        self.running.send_replace(false);
     }
 }
 
@@ -507,6 +513,58 @@ async fn a_keep_alive_request_during_the_idle_stop_reaches_the_restarted_engine(
     let (head, _) = read_message(&mut client).await;
     assert!(head.starts_with(b"HTTP/1.1 204 "));
     assert_eq!(upstream.connects(), 2);
+}
+
+const EVENTS: &[u8] = b"GET /v1.52/events HTTP/1.1\r\nHost: docker\r\n\r\n";
+
+#[tokio::test]
+async fn an_events_request_waits_for_the_engine_instead_of_starting_it() {
+    let (upstream, relay) = lazy_relay();
+    let mut watcher = upstream.client(&relay);
+    watcher.write_all(EVENTS).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        upstream.connects(),
+        0,
+        "the events request did not start the engine (GH-84 TC-1)",
+    );
+    assert_eq!(upstream.availability(), Availability::OnDemand);
+
+    let mut started = upstream.dockerd();
+    let mut events = upstream.dockerd();
+    let mut client = upstream.client(&relay);
+    client
+        .write_all(b"GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut started).await;
+    assert!(head.starts_with(b"GET /containers/json "));
+    let (head, _) = read_message(&mut events).await;
+    assert!(
+        head.starts_with(b"GET /v1.52/events "),
+        "the held request is forwarded once another request started the engine",
+    );
+    assert_eq!(upstream.connects(), 2);
+}
+
+#[tokio::test]
+async fn an_events_request_during_the_idle_stop_does_not_restart_the_engine() {
+    let (upstream, relay) = lazy_relay();
+    let activity = relay.activity();
+    upstream.start();
+    let stop = activity.quiesce(Duration::ZERO).unwrap();
+    let mut watcher = upstream.client(&relay);
+    watcher.write_all(EVENTS).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    upstream.stop();
+    drop(stop);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(upstream.connects(), 0, "the stopped engine stays stopped");
+
+    let mut events = upstream.dockerd();
+    upstream.start();
+    let (head, _) = read_message(&mut events).await;
+    assert!(head.starts_with(b"GET /v1.52/events "));
 }
 
 const PING_ANSWER: &[u8] =
