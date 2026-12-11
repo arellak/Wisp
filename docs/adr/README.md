@@ -19,3 +19,4 @@ ADRs are binding. If an issue contradicts an ADR, ask in the issue before coding
 | [ADR-013](013-vm-backend.md) | VM backend: WSL2 distro, own HCS VM, or both | #75 |
 | ADR-014 | HCS access broker service (reserved, not yet written) | #79 |
 | [ADR-015](015-implementation-language.md) | Implementation language: Rust, Go only for the HCS helper | #102 |
+| [ADR-016](016-macos-backend.md) | macOS engine backend (proposed) | #70 |
