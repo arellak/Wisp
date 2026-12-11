@@ -16,7 +16,7 @@ use tracing::{debug, warn};
 use wisp_platform::engine::EngineStream;
 
 use crate::rewrite::{
-    ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, is_ping, rewrite_body,
+    ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, is_event_stream, is_ping, rewrite_body,
 };
 use http::{Framing, HttpError};
 
@@ -50,6 +50,7 @@ pub trait Upstream: Send + Sync + 'static {
 fn request_kind(head: &[u8]) -> RequestKind {
     match http::parse_request(head) {
         Ok(request) if is_ping(&request.method, &request.target) => RequestKind::Probe,
+        Ok(request) if is_event_stream(&request.method, &request.target) => RequestKind::Observer,
         _ => RequestKind::Usage,
     }
 }
@@ -72,7 +73,7 @@ enum Verdict {
 enum Exchange {
     Forwarded {
         head_request: bool,
-        ping: bool,
+        kind: RequestKind,
         verdict: oneshot::Sender<Verdict>,
     },
     Local {
@@ -274,7 +275,7 @@ async fn send_forwarded(
     exchanges
         .send(Exchange::Forwarded {
             head_request,
-            ping: request_kind(head) == RequestKind::Probe,
+            kind: request_kind(head),
             verdict,
         })
         .await
@@ -370,7 +371,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
             },
             closed = connection_closed(&mut upstream) => return closed,
         };
-        let (head_request, ping, verdict) = match exchange {
+        let (head_request, kind, verdict) = match exchange {
             Exchange::Local {
                 response,
                 close,
@@ -387,9 +388,9 @@ async fn forward_responses<C: AsyncWrite + Send>(
             }
             Exchange::Forwarded {
                 head_request,
-                ping,
+                kind,
                 verdict,
-            } => (head_request, ping, verdict),
+            } => (head_request, kind, verdict),
         };
         let response = loop {
             let Some(raw) = http::read_head(&mut upstream).await? else {
@@ -402,7 +403,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
                 break response;
             }
         };
-        if ping {
+        if kind == RequestKind::Probe {
             pings.remember(&response);
         }
         let framing = if response.is_switching_protocols() {
@@ -413,7 +414,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
         if framing == Framing::UntilClose {
             client.flush().await?;
             let _ = verdict.send(Verdict::Raw);
-            let _stream = activity.stream();
+            let _stream = (kind != RequestKind::Observer).then(|| activity.stream());
             tokio::io::copy_buf(&mut upstream, &mut client).await?;
             client.flush().await?;
             return Ok(());

@@ -52,7 +52,7 @@ With `engine.lazy_start = true`, the first request on `\\.\pipe\wisp_engine` sta
 The engine stops after `engine.idle_timeout` (`0` turns this off) when all of these hold for the whole period:
 
 - no running, paused or restarting containers (wispd asks dockerd every `idle_timeout / 5`, between 1 s and 30 s). A container in `restarting` state counts as running.
-- no Docker API request in flight: a pull, a build, `logs -f` or `events` keeps it running for as long as the response streams.
+- no Docker API request in flight: a pull, a build or `logs -f` keeps it running for as long as the response streams. `GET /events` is the exception: passive watchers (the Wisp GUI, IDE plugins, Portainer) keep it open all the time, so an open events stream neither blocks the idle stop nor counts as activity. The stop ends the stream, and watchers see the engine as stopped.
 - no open attach, exec or BuildKit session.
 - no request other than a ping started or ended.
 

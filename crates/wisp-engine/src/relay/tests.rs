@@ -306,7 +306,7 @@ async fn an_unreachable_engine_is_a_json_503() {
 async fn activity_counts_requests_and_streams() {
     let (mut client, mut dockerd, activity) = relayed_with_activity();
     client
-        .write_all(b"GET /events HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .write_all(b"GET /containers/c1/logs?follow=1 HTTP/1.1\r\nHost: docker\r\n\r\n")
         .await
         .unwrap();
     read_message(&mut dockerd).await;
@@ -315,7 +315,7 @@ async fn activity_counts_requests_and_streams() {
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
         .await
         .unwrap();
-    eventually("the events stream is counted", || {
+    eventually("the logs stream is counted", || {
         activity.usage().streams == 1 && activity.usage().requests == 0
     })
     .await;
@@ -325,6 +325,39 @@ async fn activity_counts_requests_and_streams() {
         activity.usage().streams == 0
     })
     .await;
+}
+
+#[tokio::test]
+async fn an_open_events_stream_is_not_counted() {
+    let (mut client, mut dockerd, activity) = relayed_with_activity();
+    client
+        .write_all(b"GET /v1.52/events HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    assert_eq!(activity.usage().requests, 0);
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        .await
+        .unwrap();
+    dockerd
+        .write_all(b"{\"Type\":\"container\"}\n")
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"\"container\"}\n") {
+        let mut chunk = [0u8; 256];
+        let n = timeout(LIMIT, client.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "the events stream ended early");
+        seen.extend_from_slice(&chunk[..n]);
+    }
+    let usage = activity.usage();
+    assert_eq!((usage.requests, usage.streams), (0, 0));
+    dockerd.shutdown().await.unwrap();
+    read_to_end(&mut client).await;
 }
 
 async fn ping_once(client: &mut DuplexStream, dockerd: &mut DuplexStream) {

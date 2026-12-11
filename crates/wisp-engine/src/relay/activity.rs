@@ -28,6 +28,9 @@ pub enum RequestKind {
     Usage,
     /// `/_ping`: counted while in flight, but it does not keep an idle engine running.
     Probe,
+    /// `GET /events`: passive watchers such as the GUI or IDE plugins hold it open for good. It
+    /// neither counts as in flight nor as recent activity, so the idle stop ends it.
+    Observer,
 }
 
 impl Default for Activity {
@@ -59,13 +62,18 @@ impl Activity {
             let mut waiting = {
                 let mut usage = self.lock();
                 if !*self.quiesced.borrow() {
-                    usage.requests += 1;
+                    let counter = if kind == RequestKind::Observer {
+                        Counter::Uncounted
+                    } else {
+                        usage.requests += 1;
+                        Counter::Requests
+                    };
                     if kind == RequestKind::Usage {
                         usage.last = Instant::now();
                     }
                     return Tracked {
                         activity: self.clone(),
-                        counter: Counter::Requests,
+                        counter,
                         kind,
                     };
                 }
@@ -109,6 +117,7 @@ impl Activity {
 enum Counter {
     Requests,
     Streams,
+    Uncounted,
 }
 
 #[derive(Debug)]
@@ -124,6 +133,7 @@ impl Drop for Tracked {
         match self.counter {
             Counter::Requests => usage.requests = usage.requests.saturating_sub(1),
             Counter::Streams => usage.streams = usage.streams.saturating_sub(1),
+            Counter::Uncounted => {}
         }
         if self.kind == RequestKind::Usage {
             usage.last = Instant::now();
@@ -157,6 +167,24 @@ mod tests {
         assert!(activity.quiesce(idle).is_none(), "a ping is in flight");
         drop(ping);
         assert!(activity.quiesce(idle).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_event_stream_does_not_keep_the_engine_running() {
+        let activity = Arc::new(Activity::default());
+        let idle = Duration::from_secs(10);
+        tokio::time::advance(idle).await;
+        let events = activity.enter(RequestKind::Observer).await;
+        assert_eq!(activity.usage().requests, 0);
+        let stop = activity.quiesce(idle);
+        assert!(stop.is_some(), "an observer must not block the idle stop");
+        drop(stop);
+        drop(events);
+        assert_eq!(activity.usage().requests, 0);
+        assert!(
+            activity.quiesce(idle).is_some(),
+            "an observer must not count as recent activity"
+        );
     }
 
     #[tokio::test(start_paused = true)]

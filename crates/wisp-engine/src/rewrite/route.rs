@@ -33,11 +33,16 @@ impl ApiRoute {
 
 /// `GET` or `HEAD /_ping`, the health probe clients and IDEs poll.
 pub fn is_ping(method: &str, target: &str) -> bool {
-    if method != "GET" && method != "HEAD" {
-        return false;
-    }
+    (method == "GET" || method == "HEAD") && path_is(target, "/_ping")
+}
+
+pub fn is_event_stream(method: &str, target: &str) -> bool {
+    method == "GET" && path_is(target, "/events")
+}
+
+fn path_is(target: &str, expected: &str) -> bool {
     let raw = target.split_once('?').map_or(target, |(path, _)| path);
-    percent_decode(raw).is_some_and(|path| strip_api_version(&path) == "/_ping")
+    percent_decode(raw).is_some_and(|path| strip_api_version(&path) == expected)
 }
 
 fn strip_api_version(path: &str) -> &str {
@@ -135,6 +140,24 @@ mod tests {
             ("GET", "/vx/_ping", false),
         ] {
             assert_eq!(is_ping(method, target), expected, "{method} {target}");
+        }
+    }
+
+    #[test]
+    fn event_streams_are_recognized_with_and_without_a_version() {
+        for (method, target, expected) in [
+            ("GET", "/events", true),
+            ("GET", "/v1.52/events?filters=%7B%7D", true),
+            ("GET", "/%65vents", true),
+            ("POST", "/events", false),
+            ("GET", "/events/x", false),
+            ("GET", "/containers/json", false),
+        ] {
+            assert_eq!(
+                is_event_stream(method, target),
+                expected,
+                "{method} {target}"
+            );
         }
     }
 
