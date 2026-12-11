@@ -1,15 +1,30 @@
 use std::path::Path;
 
 use wisp_core::{
-    Config,
+    ByteSize, Config,
     config::{ReclaimMode, Theme},
     duration,
+    resources::DEFAULT_MEMORY_MAX_MIN,
 };
 use wisp_ipc::PROTOCOL_VERSION;
 
 use crate::{state::Connection, ui::KeyValue};
 
 const NOT_CONNECTED: &str = "not connected";
+pub const MEMORY_LIMIT: &str = "Memory limit";
+const DEFAULT: &str = "(default)";
+
+/// An unset `resources.memory_max` is half the VM's memory, which only the running engine knows.
+pub fn default_memory_limit(effective: Option<u64>) -> String {
+    match effective {
+        Some(bytes) => format!("{} {DEFAULT}", ByteSize(bytes)),
+        None => format!("half the VM's memory, at least {DEFAULT_MEMORY_MAX_MIN} {DEFAULT}"),
+    }
+}
+
+pub fn is_default_memory_limit(value: &str) -> bool {
+    value.ends_with(DEFAULT)
+}
 
 fn entry(key: &str, value: impl Into<String>) -> KeyValue {
     KeyValue {
@@ -73,10 +88,10 @@ pub fn settings(config: &Config) -> Vec<KeyValue> {
             },
         ),
         entry(
-            "Memory limit",
+            MEMORY_LIMIT,
             resources
                 .memory_max
-                .map_or_else(|| "none".to_owned(), |size| size.to_string()),
+                .map_or_else(|| default_memory_limit(None), |limit| limit.to_string()),
         ),
         entry(
             "CPU limit",
@@ -166,7 +181,18 @@ mod tests {
         let items = settings(&Config::default());
         assert_eq!(value(&items, "Theme"), "system");
         assert_eq!(value(&items, "Idle shutdown"), "5m");
-        assert_eq!(value(&items, "Memory limit"), "none");
+        assert_eq!(
+            value(&items, "Memory limit"),
+            "half the VM's memory, at least 2GiB (default)",
+        );
+        assert_eq!(default_memory_limit(Some(4 << 30)), "4GiB (default)");
+        assert!(is_default_memory_limit(&default_memory_limit(None)));
+        let mut config = Config::default();
+        config.resources.memory_max = Some("unlimited".parse().unwrap());
+        assert_eq!(value(&settings(&config), "Memory limit"), "unlimited");
+        config.resources.memory_max = Some("3GiB".parse().unwrap());
+        let items = settings(&config);
+        assert!(!is_default_memory_limit(value(&items, "Memory limit")));
         assert_eq!(value(&items, "Memory reclaim"), "gentle");
     }
 

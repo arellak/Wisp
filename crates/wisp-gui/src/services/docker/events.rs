@@ -59,7 +59,7 @@ impl DockerEvent {
                     "pause" => ContainerAction::Paused,
                     "die" => ContainerAction::Died,
                     "destroy" => ContainerAction::Destroyed,
-                    "rename" | "update" | "health_status" => ContainerAction::Changed,
+                    "rename" | "update" | "health_status" | "oom" => ContainerAction::Changed,
                     _ => return None,
                 };
                 Some(Self::Container {
@@ -200,6 +200,18 @@ mod tests {
                     id: "c1".to_owned(),
                     state: ContainerState::Exited,
                 }),
+                refresh: Some(Refresh::Container("c1".to_owned())),
+            },
+        );
+    }
+
+    #[test]
+    fn an_oom_kill_rereads_the_container() {
+        let event = DockerEvent::parse(EventType::Container, "oom", "c1").unwrap();
+        assert_eq!(
+            plan(event),
+            Plan {
+                change: None,
                 refresh: Some(Refresh::Container("c1".to_owned())),
             },
         );

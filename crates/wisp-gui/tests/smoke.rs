@@ -48,6 +48,7 @@ fn sample_snapshot() -> Snapshot {
             name: format!("shop-web-{i}"),
             image: "nginx:1.27".to_owned(),
             image_id: format!("sha256:{:064x}", 7),
+            oom_killed: false,
             state: if i % 3 == 0 {
                 ContainerState::Exited
             } else {

@@ -1,7 +1,11 @@
 use std::{path::PathBuf, rc::Rc};
 
 use slint::{Model, ModelRc, VecModel};
-use wisp_core::{Config, config::Theme};
+use wisp_core::{
+    ByteSize, Config,
+    config::Theme,
+    resources::{EngineStats, OomEvent},
+};
 
 use crate::{
     services::{Update, docker::ActionUpdate, docker::control::ImageDetail},
@@ -227,7 +231,43 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Resources(changes) => apply_resources(app, changes),
         Update::Show(request) => navigation::show(app, request),
         Update::Action(update) => apply_action(app, update),
+        Update::Stats(stats) => apply_stats(app, &stats),
+        Update::Oom(oom) => app.invoke_show_toast(toast(
+            StatusTone::Danger,
+            "A container ran out of memory",
+            &oom_message(&oom),
+            ToastAction::None,
+        )),
     }
+}
+
+fn apply_stats(app: &AppWindow, stats: &EngineStats) {
+    let settings = app.get_settings();
+    for row in 0..settings.row_count() {
+        let Some(mut item) = settings.row_data(row) else {
+            continue;
+        };
+        if item.key == details::MEMORY_LIMIT && details::is_default_memory_limit(&item.value) {
+            item.value = details::default_memory_limit(stats.memory_max).into();
+            settings.set_row_data(row, item);
+        }
+    }
+}
+
+fn oom_message(oom: &OomEvent) -> String {
+    let limit = oom.memory_max.map_or_else(
+        || "its memory limit".to_owned(),
+        |bytes| format!("the {} memory limit", ByteSize(bytes)),
+    );
+    let processes = if oom.kills == 1 {
+        "1 process".to_owned()
+    } else {
+        format!("{} processes", oom.kills)
+    };
+    format!(
+        "The engine stopped {processes} that went over {limit}. Raise resources.memory_max to give \
+         containers more memory.",
+    )
 }
 
 fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
@@ -242,6 +282,19 @@ fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oom_toasts_name_the_limit() {
+        assert_eq!(
+            oom_message(&OomEvent {
+                kills: 2,
+                total: 3,
+                memory_max: Some(512 << 20),
+            }),
+            "The engine stopped 2 processes that went over the 512MiB memory limit. Raise \
+             resources.memory_max to give containers more memory.",
+        );
+    }
 
     #[test]
     fn layer_commands_read_like_docker_history() {

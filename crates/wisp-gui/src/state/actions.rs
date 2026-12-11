@@ -127,6 +127,7 @@ mod tests {
             name: name.to_owned(),
             image: "alpine".to_owned(),
             image_id: "sha256:a".to_owned(),
+            oom_killed: false,
             state,
             status: String::new(),
             created: 0,

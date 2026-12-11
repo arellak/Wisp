@@ -9,7 +9,11 @@ use tokio::{
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tracing::{debug, info, warn};
-use wisp_core::config::WindowGeometry;
+use wisp_core::{
+    EngineState,
+    config::WindowGeometry,
+    resources::{EngineStats, OomEvent},
+};
 use wisp_ipc::{
     Client, ClientError, Endpoint, Event, LogLine, PeerInfo, ShowGui, Subscription, Topic,
 };
@@ -64,6 +68,8 @@ pub enum Update {
     Resources(Vec<Change>),
     Show(ShowGui),
     Action(ActionUpdate),
+    Stats(Box<EngineStats>),
+    Oom(OomEvent),
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -165,10 +171,11 @@ async fn session(
     let subscribed = async {
         let states = client.subscribe(Topic::EngineState).await?;
         let logs = client.subscribe(Topic::Log).await?;
+        let ooms = client.subscribe(Topic::Oom).await?;
         let engine = client.get_state().await?;
-        Ok::<_, ClientError>((states, logs, engine))
+        Ok::<_, ClientError>((states, logs, ooms, engine))
     };
-    let (mut states, mut logs, engine) = match subscribed.await {
+    let (mut states, mut logs, mut ooms, engine) = match subscribed.await {
         Ok(subscribed) => subscribed,
         Err(error) => return SessionEnd::Disconnected(Some(error)),
     };
@@ -180,17 +187,31 @@ async fn session(
         }
     };
     info!(version = %daemon_version, state = %engine, "connected to wispd");
-    let online = |engine| {
+    let update = |engine| {
         Update::Connection(Connection::Online {
             daemon_version: daemon_version.clone(),
             engine,
         })
     };
-    sink(online(engine));
+    let online = |engine: EngineState| {
+        if engine == EngineState::Running {
+            spawn_stats(client.clone(), sink.clone());
+        }
+        sink(update(engine));
+    };
+    online(engine);
     loop {
         tokio::select! {
             event = states.recv() => match event {
-                Some(Event::EngineState(engine)) => sink(online(engine)),
+                Some(Event::EngineState(engine)) => online(engine),
+                Some(_) => {}
+                None => return SessionEnd::Disconnected(None),
+            },
+            event = ooms.recv() => match event {
+                Some(Event::Oom(oom)) => {
+                    sink(Update::Oom(oom));
+                    spawn_stats(client.clone(), sink.clone());
+                }
                 Some(_) => {}
                 None => return SessionEnd::Disconnected(None),
             },
@@ -207,7 +228,7 @@ async fn session(
             command = commands.recv() => match command {
                 None => return SessionEnd::Exit,
                 Some(Command::Reconnect) => match client.get_state().await {
-                    Ok(engine) => sink(online(engine)),
+                    Ok(engine) => online(engine),
                     Err(error) => return SessionEnd::Disconnected(Some(error)),
                 },
                 Some(Command::Engine(action)) => spawn_action(client.clone(), action, sink.clone()),
@@ -227,6 +248,16 @@ async fn next_event(subscription: &mut Option<Subscription>) -> Option<Event> {
         Some(subscription) => subscription.recv().await,
         None => std::future::pending().await,
     }
+}
+
+/// The effective limits, for the settings that leave them at their defaults.
+fn spawn_stats(client: Arc<Client>, sink: Sink) {
+    tokio::spawn(async move {
+        match client.get_stats().await {
+            Ok(stats) => sink(Update::Stats(Box::new(stats))),
+            Err(error) => debug!(error = %error, "cannot read the engine stats"),
+        }
+    });
 }
 
 fn spawn_action(client: Arc<Client>, action: EngineAction, sink: Sink) {

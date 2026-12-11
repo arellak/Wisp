@@ -54,6 +54,7 @@ fn snapshot(count: usize) -> Snapshot {
             name: format!("svc-{i:03}"),
             image: format!("app-{}:latest", i % 10),
             image_id: image_id(i % 10),
+            oom_killed: false,
             state: state(i),
             status: "Up 5 minutes".to_owned(),
             created: 1_700_000_000 + i64::try_from(i).unwrap(),

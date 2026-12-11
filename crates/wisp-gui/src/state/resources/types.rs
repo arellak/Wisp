@@ -102,6 +102,8 @@ pub struct Container {
     pub image: String,
     pub image_id: String,
     pub state: ContainerState,
+    /// `State.OOMKilled`: the kernel killed it for going over a memory limit.
+    pub oom_killed: bool,
     pub status: String,
     pub created: i64,
     pub ports: Vec<PortMapping>,

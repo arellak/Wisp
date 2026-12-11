@@ -11,11 +11,11 @@ use bollard::{
         Volume as VolumeSummary,
     },
     query_parameters::{
-        EventsOptionsBuilder, ListContainersOptionsBuilder, ListImagesOptions, ListNetworksOptions,
-        ListVolumesOptions,
+        EventsOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
+        ListImagesOptions, ListNetworksOptions, ListVolumesOptions,
     },
 };
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::join_all};
 use tracing::debug;
 
 use super::{
@@ -44,6 +44,32 @@ impl BollardApi {
     }
 }
 
+impl BollardApi {
+    /// The list lacks `State.OOMKilled`, so it is read from the containers that could have it.
+    async fn oom_killed(&self, id: &str) -> bool {
+        debug!(id, "Docker API: inspect container");
+        match self
+            .docker
+            .inspect_container(id, None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(inspect) => inspect
+                .state
+                .and_then(|state| state.oom_killed)
+                .unwrap_or_default(),
+            Err(error) => {
+                debug!(id, %error, "cannot inspect the container");
+                false
+            }
+        }
+    }
+}
+
+/// A process killed for memory exits with SIGKILL, so the status reads `Exited (137) ...`.
+fn maybe_oom_killed(status: &str) -> bool {
+    status.starts_with("Exited (137)")
+}
+
 impl DockerApi for BollardApi {
     async fn containers(&self, ids: Option<&[String]>) -> Result<Vec<Container>, ApiError> {
         let mut options = ListContainersOptionsBuilder::new().all(true);
@@ -55,7 +81,15 @@ impl DockerApi for BollardApi {
             "Docker API: list containers"
         );
         let listed = self.docker.list_containers(Some(options.build())).await?;
-        Ok(listed.into_iter().filter_map(container).collect())
+        let mut containers: Vec<Container> = listed.into_iter().filter_map(container).collect();
+        let checks = containers
+            .iter_mut()
+            .filter(|c| maybe_oom_killed(&c.status))
+            .map(|c| async {
+                c.oom_killed = self.oom_killed(&c.id).await;
+            });
+        join_all(checks).await;
+        Ok(containers)
     }
 
     async fn images(&self) -> Result<Vec<Image>, ApiError> {
@@ -141,6 +175,7 @@ fn container(summary: ContainerSummary) -> Option<Container> {
         state: summary
             .state
             .map_or(ContainerState::Unknown, container_state),
+        oom_killed: false,
         status: summary.status.unwrap_or_default(),
         created: summary.created.unwrap_or_default(),
         ports: summary

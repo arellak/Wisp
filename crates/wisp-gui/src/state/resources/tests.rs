@@ -13,6 +13,7 @@ fn container(id: &str, name: &str, state: ContainerState) -> Container {
         name: name.to_owned(),
         image: "alpine".to_owned(),
         image_id: "sha256:alpine".to_owned(),
+        oom_killed: false,
         state,
         status: format!("{} (details)", state.label()),
         created: 0,
@@ -243,4 +244,32 @@ fn a_resync_keeps_the_selection_of_surviving_rows() {
     assert!(resources.containers.is_empty());
     assert!(resources.projects.is_empty());
     assert!(resources.containers.selected().is_empty());
+}
+
+#[test]
+fn oom_killed_containers_say_so_until_they_run_again() {
+    let resources = Resources::default();
+    let view = resources.view();
+    let killed = Container {
+        oom_killed: true,
+        ..container("1", "web", ContainerState::Exited)
+    };
+    view.apply_all([Change::Containers {
+        scope: Scope::All,
+        items: vec![killed.clone()],
+    }]);
+    let row = resources.containers.row_data(0).unwrap();
+    assert_eq!(
+        (row.state.as_str(), row.tone),
+        ("Out of memory", StatusTone::Danger)
+    );
+
+    view.apply_all([Change::Containers {
+        scope: Scope::Ids(vec!["1".to_owned()]),
+        items: vec![Container {
+            state: ContainerState::Running,
+            ..killed
+        }],
+    }]);
+    assert_eq!(resources.containers.row_data(0).unwrap().state, "Running");
 }

@@ -29,6 +29,19 @@ pub fn state_tone(state: ContainerState) -> StatusTone {
     }
 }
 
+/// A container the kernel killed for memory shows that instead of a plain "Exited".
+fn state_badge(container: &Container) -> (&'static str, StatusTone) {
+    let stopped = matches!(
+        container.state,
+        ContainerState::Exited | ContainerState::Dead
+    );
+    if container.oom_killed && stopped {
+        ("Out of memory", StatusTone::Danger)
+    } else {
+        (container.state.label(), state_tone(container.state))
+    }
+}
+
 fn port_links(container: &Container) -> ModelRc<PortLink> {
     let links: Vec<PortLink> = format::port_links(&container.ports)
         .into_iter()
@@ -67,12 +80,13 @@ impl Resource for Container {
     type Column = ContainerColumn;
 
     fn row(&self, selected: bool) -> ContainerRow {
+        let (state, tone) = state_badge(self);
         ContainerRow {
             id: self.id.as_str().into(),
             name: self.name.as_str().into(),
             image: self.image.as_str().into(),
-            state: self.state.label().into(),
-            tone: state_tone(self.state),
+            state: state.into(),
+            tone,
             status: self.status.as_str().into(),
             created: format::ago(self.created, format::unix_now()).into(),
             ports: port_links(self),

@@ -35,7 +35,12 @@ use wisp_gui::{
 
 const IMAGE: &str = "busybox:1.36";
 const WAIT: Duration = Duration::from_secs(30);
-const CONTAINERS: [&str; 3] = ["wisp-gui-run-a", "wisp-gui-run-b", "wisp-gui-act"];
+const CONTAINERS: [&str; 4] = [
+    "wisp-gui-run-a",
+    "wisp-gui-run-b",
+    "wisp-gui-act",
+    "wisp-gui-oom",
+];
 
 struct Env {
     pipe: String,
@@ -120,6 +125,14 @@ impl Harness {
             .map(|c| c.state)
     }
 
+    fn oom_killed(&self, name: &str) -> bool {
+        self.resources
+            .containers
+            .items()
+            .into_iter()
+            .any(|c| c.name == name && c.oom_killed && c.state == ContainerState::Exited)
+    }
+
     fn has_image(&self, key: &str) -> bool {
         self.resources.images.items().iter().any(|i| i.key == key)
     }
@@ -154,6 +167,13 @@ fn without(mut value: Value, paths: &[&str]) -> Value {
         }
     }
     value
+}
+
+async fn feed_snapshot(pipe: &str) -> Vec<wisp_gui::state::resources::Container> {
+    let api = BollardApi::for_pipe(pipe).unwrap();
+    wisp_gui::services::docker::DockerApi::containers(&api, None)
+        .await
+        .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -354,6 +374,27 @@ async fn actions_against_a_real_engine() {
                     if title == "Could not stop wisp-gui-missing" && message.contains("No such container"),
             ));
 
+            // A container over its memory limit shows up as killed for memory.
+            let (_, output) = env.docker(&[
+                "run", "--name", "wisp-gui-oom", "-m", "32m", "--memory-swap", "32m", IMAGE, "sh",
+                "-c", "x=$(head -c 200000000 /dev/zero | tr '\\0' a); echo ${#x}",
+            ]);
+            let inspected = env.inspect("wisp-gui-oom");
+            eprintln!(
+                "oom container: OOMKilled {} ExitCode {} ({})",
+                inspected["State"]["OOMKilled"],
+                inspected["State"]["ExitCode"],
+                output.trim(),
+            );
+            assert_eq!(inspected["State"]["OOMKilled"], true);
+            let took = h.until("the OOM mark", |h| h.oom_killed("wisp-gui-oom")).await;
+            eprintln!("OOM kill shown after {took:?}");
+            let fresh = feed_snapshot(&env.pipe).await;
+            assert!(
+                fresh.iter().any(|c| c.name == "wisp-gui-oom" && c.oom_killed),
+                "a fresh list knows it too",
+            );
+
             // Images: tag, remove, refuse an image in use, prune.
             let image_id = h
                 .resources
@@ -398,7 +439,7 @@ async fn actions_against_a_real_engine() {
                 .find(|i| i.key == IMAGE)
                 .unwrap()
                 .containers;
-            assert_eq!(used, 2, "two run containers use the image");
+            assert_eq!(used, 3, "the two run containers and the OOM one use the image");
 
             h.requests.send(Request::PruneImages(PruneScope::Dangling)).unwrap();
             h.until("the prune", |h| !h.actions.is_empty()).await;
