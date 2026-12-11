@@ -173,6 +173,19 @@ pub fn current_context(
     Ok(resolve_context(&ConfigFile::load(config_dir)?.config, env))
 }
 
+/// Maintain a context for a pipe name already validated by the daemon's listener.
+pub fn ensure_wisp_context_for_pipe(
+    config_dir: &Path,
+    pipe: &str,
+) -> Result<EnsureOutcome, ContextError> {
+    meta::ensure_context(
+        config_dir,
+        WISP_CONTEXT,
+        &format!("npipe:////./pipe/{pipe}"),
+        WISP_CONTEXT_DESCRIPTION,
+    )
+}
+
 pub fn ensure_wisp_context(config_dir: &Path) -> Result<EnsureOutcome, ContextError> {
     meta::ensure_context(
         config_dir,
@@ -345,6 +358,25 @@ mod tests {
             resolve_context(&empty, &env(None, None)).source,
             ContextSource::Default,
         );
+    }
+
+    #[test]
+    fn maintains_the_bound_pipe_without_selecting_it() {
+        let dir = desktop_dir();
+        let original = fs::read(dir.path().join(CONFIG_FILE)).unwrap();
+        assert_eq!(
+            ensure_wisp_context_for_pipe(dir.path(), "wisp-test-custom").unwrap(),
+            EnsureOutcome::Created
+        );
+        assert!(matches!(
+            ensure_wisp_context(dir.path()).unwrap(),
+            EnsureOutcome::Updated { .. }
+        ));
+        assert_eq!(
+            ensure_wisp_context_for_pipe(dir.path(), "wisp_engine").unwrap(),
+            EnsureOutcome::Unchanged
+        );
+        assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
     }
 
     #[test]
