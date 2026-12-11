@@ -16,7 +16,7 @@ use tokio::{
 use tracing::{info, warn};
 use wisp_core::EngineState;
 
-use super::{AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release};
+use super::{AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Transport};
 
 const ANCHOR_EXIT_GRACE: Duration = Duration::from_secs(5);
 
@@ -100,6 +100,7 @@ impl Default for Timeouts {
 }
 
 type StopReply = oneshot::Sender<Result<(), AgentError>>;
+type SharedTransport = Arc<watch::Sender<Option<Arc<dyn Transport>>>>;
 
 struct RunningEngine {
     stop: oneshot::Sender<StopReply>,
@@ -130,6 +131,7 @@ pub struct Supervisor<B: Backend> {
     backend: B,
     timeouts: Timeouts,
     state: Arc<watch::Sender<EngineState>>,
+    transport: SharedTransport,
     engine: Mutex<Option<RunningEngine>>,
     preflight_passed: AtomicBool,
 }
@@ -140,6 +142,7 @@ impl<B: Backend> Supervisor<B> {
             backend,
             timeouts,
             state: Arc::new(watch::Sender::new(EngineState::Stopped)),
+            transport: Arc::new(watch::Sender::new(None)),
             engine: Mutex::new(None),
             preflight_passed: AtomicBool::new(false),
         }
@@ -201,11 +204,13 @@ impl<B: Backend> Supervisor<B> {
             }
             return Err(e);
         }
+        self.transport.send_replace(launched.link.transport());
         self.set(EngineState::Running);
         let (stop, stop_requests) = oneshot::channel();
         let task = tokio::spawn(supervise(
             launched,
             self.state.clone(),
+            self.transport.clone(),
             stop_requests,
             self.timeouts.shutdown,
         ));
@@ -236,16 +241,19 @@ impl<B: Backend> Supervisor<B> {
 async fn supervise<L: AgentLink, A: Anchor>(
     mut launched: Launched<L, A>,
     state: Arc<watch::Sender<EngineState>>,
+    transport: SharedTransport,
     stop_requests: oneshot::Receiver<StopReply>,
     shutdown_timeout: Duration,
 ) {
     tokio::select! {
         exit = launched.anchor.exited() => {
+            transport.send_replace(None);
             let error = HostError::AnchorExited(exit);
             warn!(error = %error, "engine stopped unexpectedly");
             state.send_replace(error.to_state());
         }
         Ok(reply) = stop_requests => {
+            transport.send_replace(None);
             let result = shut_down(&mut launched, shutdown_timeout).await;
             let _ = reply.send(result);
         }
@@ -280,6 +288,10 @@ impl<B: Backend> EngineHost for Supervisor<B> {
 
     fn subscribe(&self) -> watch::Receiver<EngineState> {
         self.state.subscribe()
+    }
+
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        self.transport.borrow().clone()
     }
 
     async fn refresh(&self) -> EngineState {
@@ -325,6 +337,7 @@ impl<B: Backend> EngineHost for Supervisor<B> {
 
     async fn stop(&self) -> Result<(), HostError> {
         let mut engine = self.engine.lock().await;
+        self.transport.send_replace(None);
         let shutdown = match engine.take() {
             Some(running) if running.is_alive() => {
                 self.set(EngineState::Stopping);

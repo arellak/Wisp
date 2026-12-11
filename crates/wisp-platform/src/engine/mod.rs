@@ -1,17 +1,21 @@
 mod agent;
+pub mod carrier;
 mod release;
 mod supervisor;
+mod transport;
 
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, sync::Arc};
 
 use tokio::sync::watch;
 use wisp_core::{EngineState, ErrorCode, HasErrorCode};
 
-pub use agent::{
-    AgentConnector, AgentError, AgentInfo, AgentIo, AgentLink, AgentPhase, UnimplementedAgent,
-};
+pub use agent::{AgentConnector, AgentError, AgentInfo, AgentIo, AgentLink, AgentPhase};
+pub use carrier::{AgentSettings, CarrierConnector, CarrierLink, StdioMuxTransport};
 pub use release::Release;
 pub use supervisor::{Anchor, AnchorExit, Backend, Installed, Launched, Supervisor, Timeouts};
+pub use transport::{
+    ConnectFuture, EngineIo, EngineStream, Transport, TransportError, TransportKind,
+};
 
 use crate::wsl::WslError;
 
@@ -27,6 +31,9 @@ pub trait EngineHost: Send + Sync + 'static {
     fn start(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
     fn stop(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
+    /// Opens Docker API connections while the engine runs.
+    fn transport(&self) -> Option<Arc<dyn Transport>>;
 }
 
 #[derive(Debug, thiserror::Error)]

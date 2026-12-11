@@ -1,10 +1,12 @@
-use std::{fmt, future::Future, time::Duration};
+use std::{fmt, future::Future, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
 };
 use wisp_core::{ErrorCode, HasErrorCode};
+
+use super::{Transport, TransportError};
 
 /// The anchor process's stdio, which carries the control channel to wisp-agent (ADR-011).
 pub struct AgentIo {
@@ -39,6 +41,11 @@ pub trait AgentLink: Send + 'static {
         &mut self,
         timeout: Duration,
     ) -> impl Future<Output = Result<(), AgentError>> + Send;
+
+    /// The Docker API data path, once the agent is ready.
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        None
+    }
 }
 
 pub trait AgentConnector: Send + Sync + 'static {
@@ -76,8 +83,8 @@ pub enum AgentError {
     Failed(String),
     #[error("the control channel to wisp-agent failed: {0}")]
     Io(#[from] std::io::Error),
-    #[error("the control channel to wisp-agent is not implemented yet")]
-    Unimplemented,
+    #[error(transparent)]
+    Transport(#[from] TransportError),
 }
 
 impl HasErrorCode for AgentError {
@@ -91,33 +98,7 @@ impl HasErrorCode for AgentError {
                 ErrorCode::EngineFailed
             }
             Self::Protocol(_) => ErrorCode::AgentProtocol,
-            Self::Unimplemented => ErrorCode::NotImplemented,
+            Self::Transport(e) => e.code(),
         }
-    }
-}
-
-/// Stands in until the wisp-agent control protocol is wired in: every start fails cleanly.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct UnimplementedAgent;
-
-impl AgentConnector for UnimplementedAgent {
-    type Link = UnimplementedAgent;
-
-    fn connect(&self, _io: AgentIo) -> Self::Link {
-        Self
-    }
-}
-
-impl AgentLink for UnimplementedAgent {
-    async fn handshake(&mut self, _deadline: Instant) -> Result<AgentInfo, AgentError> {
-        Err(AgentError::Unimplemented)
-    }
-
-    async fn wait_ready(&mut self, _deadline: Instant) -> Result<(), AgentError> {
-        Err(AgentError::Unimplemented)
-    }
-
-    async fn shutdown(&mut self, _timeout: Duration) -> Result<(), AgentError> {
-        Ok(())
     }
 }

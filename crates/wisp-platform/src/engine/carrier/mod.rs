@@ -1,0 +1,469 @@
+//! The wispd side of the agent carrier (docs/agent-protocol.md): handshake, `config`,
+//! readiness, events, `shutdown`, and the stdio mux for Docker connections.
+
+mod mux;
+mod wire;
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::Instant,
+};
+use tracing::{debug, error, info, trace, warn};
+use wisp_agent_proto::{
+    AgentConfig, AgentHello, AgentMessage, EngineSettings, Event, Frame, FrameKind, Health,
+    HostMessage, LogLevel, LogLine, PROTOCOL_VERSION, Ready, Reply, Request, RequestId, TOKEN_LEN,
+    Token,
+};
+use wisp_core::config::EngineTransport;
+
+pub use mux::StdioMuxTransport;
+use mux::Mux;
+use wire::{Inbox, Outbox};
+
+use super::{AgentConnector, AgentError, AgentInfo, AgentIo, AgentLink, Transport, TransportError};
+
+const VSOCK_PORT_BASE: u32 = 0x1000_0000;
+const VSOCK_PORT_SPAN: u32 = 0x7000_0000;
+/// The agent stops dockerd within the shutdown timeout minus this, then containerd.
+const CONTAINERD_STOP_MARGIN: Duration = Duration::from_secs(10);
+const WRITER_GRACE: Duration = Duration::from_secs(2);
+const CALLS: usize = 8;
+
+/// What wispd tells the agent at each start.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentSettings {
+    pub transport: EngineTransport,
+    pub engine: EngineSettings,
+}
+
+/// Speaks wisp-agent-proto over the anchor's stdio (ADR-011).
+#[derive(Debug, Clone, Default)]
+pub struct CarrierConnector {
+    settings: AgentSettings,
+}
+
+impl CarrierConnector {
+    pub fn new(settings: AgentSettings) -> Self {
+        Self { settings }
+    }
+}
+
+impl AgentConnector for CarrierConnector {
+    type Link = CarrierLink;
+
+    fn connect(&self, io: AgentIo) -> CarrierLink {
+        CarrierLink {
+            settings: self.settings.clone(),
+            io: Some(io),
+            started: None,
+            running: None,
+        }
+    }
+}
+
+struct Started {
+    outbox: Outbox,
+    writer: JoinHandle<()>,
+    inbox: Inbox,
+    hello: AgentHello,
+    token: Token,
+}
+
+struct Running {
+    outbox: Outbox,
+    writer: JoinHandle<()>,
+    calls: mpsc::Sender<Call>,
+    exited: watch::Receiver<bool>,
+    transport: Arc<dyn Transport>,
+    _dispatcher: JoinHandle<()>,
+}
+
+struct Call {
+    request: Request,
+    reply: oneshot::Sender<Result<Reply, AgentError>>,
+}
+
+pub struct CarrierLink {
+    settings: AgentSettings,
+    io: Option<AgentIo>,
+    started: Option<Started>,
+    running: Option<Running>,
+}
+
+impl CarrierLink {
+    fn out_of_order(phase: &str) -> AgentError {
+        AgentError::Protocol(format!("{phase} called out of order"))
+    }
+}
+
+async fn choose_transport(
+    mode: EngineTransport,
+    started: &Started,
+    ready: &Ready,
+    mux: Arc<Mux>,
+    deadline: Instant,
+) -> Result<Arc<dyn Transport>, AgentError> {
+    let stdio = || Arc::new(StdioMuxTransport::new(mux.clone())) as Arc<dyn Transport>;
+    if mode == EngineTransport::Stdio {
+        return Ok(stdio());
+    }
+    let found = match ready.vsock_port {
+        Some(port) => hv_socket(port, &started.token, started.hello.boot_id.clone(), deadline).await,
+        None => Err(TransportError::Discovery(
+            "the agent did not open its vsock listener".to_owned(),
+        )),
+    };
+    match (found, mode) {
+        (Ok(transport), _) => Ok(transport),
+        (Err(e), EngineTransport::Auto) => {
+            warn!(error = %e, "Hyper-V sockets are unavailable, using the stdio mux");
+            Ok(stdio())
+        }
+        (Err(e), _) => Err(e.into()),
+    }
+}
+
+#[cfg(windows)]
+async fn hv_socket(
+    port: u32,
+    token: &Token,
+    boot_id: Option<String>,
+    deadline: Instant,
+) -> Result<Arc<dyn Transport>, TransportError> {
+    let transport = crate::hvsock::HvSocketTransport::discover(port, token.clone(), boot_id, deadline)
+        .await?;
+    Ok(Arc::new(transport))
+}
+
+#[cfg(not(windows))]
+async fn hv_socket(
+    _port: u32,
+    _token: &Token,
+    _boot_id: Option<String>,
+    _deadline: Instant,
+) -> Result<Arc<dyn Transport>, TransportError> {
+    Err(TransportError::Unsupported)
+}
+
+impl AgentLink for CarrierLink {
+    async fn handshake(&mut self, _deadline: Instant) -> Result<AgentInfo, AgentError> {
+        let AgentIo {
+            to_agent,
+            mut from_agent,
+        } = self.io.take().ok_or_else(|| Self::out_of_order("handshake"))?;
+        wire::read_magic(&mut from_agent).await?;
+        let (mut inbox, _reader) = wire::spawn_reader(from_agent);
+        let (outbox, writer) = wire::spawn_writer(to_agent);
+        let hello = match next_message(&mut inbox).await? {
+            AgentMessage::Hello(hello) => hello,
+            other => {
+                return Err(AgentError::Protocol(format!(
+                    "expected hello, got {}",
+                    message_name(&other),
+                )));
+            }
+        };
+        if !hello.protocol_version.is_compatible_with(PROTOCOL_VERSION) {
+            return Err(AgentError::Protocol(format!(
+                "wisp-agent {} speaks protocol {}, wispd {PROTOCOL_VERSION}",
+                hello.agent_version, hello.protocol_version,
+            )));
+        }
+        let token = random_token()?;
+        let vsock_port = match self.settings.transport {
+            EngineTransport::Stdio => None,
+            EngineTransport::Auto | EngineTransport::Hvsocket => Some(random_vsock_port()?),
+        };
+        let config = HostMessage::Config(Box::new(AgentConfig {
+            protocol_version: PROTOCOL_VERSION,
+            token: token.clone(),
+            vsock_port,
+            engine: self.settings.engine.clone(),
+        }));
+        send_control(&outbox, &config).await?;
+        let info = AgentInfo {
+            version: hello.agent_version.clone(),
+        };
+        debug!(boot_id = hello.boot_id.as_deref(), vsock_port, "sent the agent config");
+        self.started = Some(Started {
+            outbox,
+            writer,
+            inbox,
+            hello,
+            token,
+        });
+        Ok(info)
+    }
+
+    async fn wait_ready(&mut self, deadline: Instant) -> Result<(), AgentError> {
+        let mut started = self
+            .started
+            .take()
+            .ok_or_else(|| Self::out_of_order("wait_ready"))?;
+        let ready = loop {
+            match next_message(&mut started.inbox).await? {
+                AgentMessage::Ready(ready) => break ready,
+                AgentMessage::StartFailed { error } => {
+                    return Err(AgentError::Failed(error.to_string()));
+                }
+                AgentMessage::Exiting(exit) => {
+                    return Err(AgentError::Failed(format!(
+                        "wisp-agent exited during startup ({:?})",
+                        exit.reason,
+                    )));
+                }
+                AgentMessage::Event(event) => log_event(&event),
+                other => debug!(message = message_name(&other), "ignored during startup"),
+            }
+        };
+        info!(
+            dockerd = ready.health.versions.dockerd.as_deref(),
+            containerd = ready.health.versions.containerd.as_deref(),
+            "the engine is ready",
+        );
+        let mux = Mux::new(started.outbox.clone());
+        let transport =
+            choose_transport(self.settings.transport, &started, &ready, mux.clone(), deadline)
+                .await?;
+        info!(transport = %transport.kind(), "Docker API transport selected");
+        let (calls, calls_rx) = mpsc::channel(CALLS);
+        let (exited_tx, exited) = watch::channel(false);
+        let dispatcher = tokio::spawn(dispatch(
+            started.inbox,
+            started.outbox.clone(),
+            mux,
+            calls_rx,
+            exited_tx,
+        ));
+        self.running = Some(Running {
+            outbox: started.outbox,
+            writer: started.writer,
+            calls,
+            exited,
+            transport,
+            _dispatcher: dispatcher,
+        });
+        Ok(())
+    }
+
+    async fn shutdown(&mut self, timeout: Duration) -> Result<(), AgentError> {
+        let Some(running) = self.running.take() else {
+            if let Some(started) = self.started.take() {
+                wire::close_writer(started.outbox, started.writer, WRITER_GRACE).await;
+            }
+            return Ok(());
+        };
+        let agent_timeout = timeout
+            .saturating_sub(CONTAINERD_STOP_MARGIN)
+            .max(Duration::from_secs(1));
+        let (reply, answer) = oneshot::channel();
+        let request = Call {
+            request: Request::Shutdown {
+                timeout: agent_timeout,
+            },
+            reply,
+        };
+        let result = match running.calls.send(request).await {
+            Ok(()) => answer.await.unwrap_or(Err(AgentError::Closed)),
+            Err(_) => Err(AgentError::Closed),
+        };
+        let mut exited = running.exited.clone();
+        let outcome = match result {
+            Ok(Reply::Ok) => {
+                let _ = exited.wait_for(|done| *done).await;
+                Ok(())
+            }
+            Ok(other) => Err(AgentError::Protocol(format!(
+                "unexpected reply to shutdown: {other:?}",
+            ))),
+            Err(e) => Err(e),
+        };
+        wire::close_writer(running.outbox, running.writer, WRITER_GRACE).await;
+        outcome
+    }
+
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        self.running.as_ref().map(|r| r.transport.clone())
+    }
+}
+
+async fn next_message(inbox: &mut Inbox) -> Result<AgentMessage, AgentError> {
+    loop {
+        let frame = inbox.recv().await.ok_or(AgentError::Closed)??;
+        if frame.stream.is_control() && frame.kind == FrameKind::Data {
+            return frame
+                .decode_control()
+                .map_err(|e| AgentError::Protocol(e.to_string()));
+        }
+        trace!(kind = ?frame.kind, stream = %frame.stream, "ignored a frame before the engine was ready");
+    }
+}
+
+async fn send_control(outbox: &Outbox, message: &HostMessage) -> Result<(), AgentError> {
+    let frame = Frame::control(message).map_err(|e| AgentError::Protocol(e.to_string()))?;
+    outbox.send(frame).await.map_err(|_| AgentError::Closed)
+}
+
+async fn dispatch(
+    mut inbox: Inbox,
+    outbox: Outbox,
+    mux: Arc<Mux>,
+    mut calls: mpsc::Receiver<Call>,
+    exited: watch::Sender<bool>,
+) {
+    let mut pending: HashMap<RequestId, oneshot::Sender<Result<Reply, AgentError>>> =
+        HashMap::new();
+    let mut next_id: RequestId = 1;
+    let mut calls_open = true;
+    loop {
+        tokio::select! {
+            frame = inbox.recv() => match frame {
+                None => break,
+                Some(Err(e)) => {
+                    warn!(error = %e, "the agent carrier failed");
+                    break;
+                }
+                Some(Ok(frame)) if frame.stream.is_control() => {
+                    on_control(frame, &outbox, &mut pending, &exited);
+                }
+                Some(Ok(frame)) => {
+                    if let Some(answer) = mux.deliver(frame) {
+                        answer_soon(&outbox, answer);
+                    }
+                }
+            },
+            call = calls.recv(), if calls_open => match call {
+                Some(Call { request, reply }) => {
+                    let id = next_id;
+                    next_id += 1;
+                    match send_control(&outbox, &HostMessage::Request { id, request }).await {
+                        Ok(()) => {
+                            pending.insert(id, reply);
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                        }
+                    }
+                }
+                None => calls_open = false,
+            },
+        }
+    }
+    mux.close();
+    for (_, reply) in pending.drain() {
+        let _ = reply.send(Err(AgentError::Closed));
+    }
+    exited.send_replace(true);
+    debug!("the agent carrier closed");
+}
+
+fn on_control(
+    frame: Frame,
+    outbox: &Outbox,
+    pending: &mut HashMap<RequestId, oneshot::Sender<Result<Reply, AgentError>>>,
+    exited: &watch::Sender<bool>,
+) {
+    match frame.kind {
+        FrameKind::Data => {}
+        FrameKind::Ping => {
+            if let Ok(nonce) = frame.nonce() {
+                answer_soon(outbox, Frame::pong(nonce));
+            }
+            return;
+        }
+        _ => return,
+    }
+    let message = match frame.decode_control::<AgentMessage>() {
+        Ok(message) => message,
+        Err(e) => {
+            warn!(error = %e, "ignored a control message from the agent");
+            return;
+        }
+    };
+    match message {
+        AgentMessage::Response { id, outcome } => {
+            if let Some(reply) = pending.remove(&id) {
+                let result = match outcome {
+                    wisp_agent_proto::Outcome::Result(reply) => Ok(reply),
+                    wisp_agent_proto::Outcome::Error(e) => Err(AgentError::Failed(e.to_string())),
+                };
+                let _ = reply.send(result);
+            }
+        }
+        AgentMessage::Event(event) => log_event(&event),
+        AgentMessage::Exiting(exit) => {
+            info!(reason = ?exit.reason, error = exit.error.as_ref().map(ToString::to_string), "wisp-agent is exiting");
+            exited.send_replace(true);
+        }
+        AgentMessage::StartFailed { error } => {
+            error!(error = %error, "the engine failed after it was ready");
+        }
+        AgentMessage::Hello(_) | AgentMessage::Ready(_) => {
+            debug!("ignored a repeated startup message");
+        }
+    }
+}
+
+/// Small answers must not block the dispatcher, or a full carrier in both directions deadlocks.
+fn answer_soon(outbox: &Outbox, frame: Frame) {
+    if outbox.try_send(frame).is_err() {
+        debug!("dropped an answer frame: the carrier is busy");
+    }
+}
+
+fn log_event(event: &Event) {
+    match event {
+        Event::Log(line) => log_line(line),
+        Event::Health(health) => log_health(health),
+    }
+}
+
+fn log_health(health: &Health) {
+    info!(
+        containerd = ?health.containerd.state,
+        dockerd = ?health.dockerd.state,
+        dockerd_restarts = health.dockerd.restarts,
+        "engine health",
+    );
+}
+
+fn log_line(line: &LogLine) {
+    let source = format!("{:?}", line.source).to_lowercase();
+    let message = &line.message;
+    match line.level {
+        LogLevel::Error => error!(target: "wisp_agent", source, "{message}"),
+        LogLevel::Warn => warn!(target: "wisp_agent", source, "{message}"),
+        LogLevel::Info => info!(target: "wisp_agent", source, "{message}"),
+        LogLevel::Debug => debug!(target: "wisp_agent", source, "{message}"),
+        LogLevel::Trace => trace!(target: "wisp_agent", source, "{message}"),
+    }
+}
+
+fn message_name(message: &AgentMessage) -> &'static str {
+    match message {
+        AgentMessage::Hello(_) => "hello",
+        AgentMessage::Ready(_) => "ready",
+        AgentMessage::StartFailed { .. } => "start_failed",
+        AgentMessage::Response { .. } => "response",
+        AgentMessage::Event(_) => "event",
+        AgentMessage::Exiting(_) => "exiting",
+    }
+}
+
+fn random_token() -> Result<Token, AgentError> {
+    let mut bytes = [0; TOKEN_LEN];
+    getrandom::fill(&mut bytes).map_err(|e| AgentError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(Token::from_bytes(bytes))
+}
+
+fn random_vsock_port() -> Result<u32, AgentError> {
+    let random =
+        getrandom::u32().map_err(|e| AgentError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(VSOCK_PORT_BASE + random % VSOCK_PORT_SPAN)
+}
+
+#[cfg(test)]
+mod tests;

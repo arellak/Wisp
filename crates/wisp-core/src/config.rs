@@ -50,6 +50,18 @@ pub struct EngineConfig {
     #[serde(with = "duration")]
     pub start_timeout: Duration,
     pub keep_running_with_restart_policies: bool,
+    pub transport: EngineTransport,
+}
+
+/// The data path for the Docker API between wispd and the engine VM (ADR-011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineTransport {
+    /// Hyper-V sockets when the VM can be found, otherwise the stdio mux.
+    #[default]
+    Auto,
+    Hvsocket,
+    Stdio,
 }
 
 impl Default for EngineConfig {
@@ -60,6 +72,7 @@ impl Default for EngineConfig {
             idle_timeout: Duration::from_secs(5 * 60),
             start_timeout: Duration::from_secs(60),
             keep_running_with_restart_policies: true,
+            transport: EngineTransport::Auto,
         }
     }
 }
@@ -395,6 +408,7 @@ mod tests {
         .unwrap();
         assert_eq!(loaded.config.engine.idle_timeout, Duration::from_secs(600));
         assert!(loaded.config.engine.lazy_start);
+        assert_eq!(loaded.config.engine.transport, EngineTransport::Auto);
         assert_eq!(loaded.config.resources.memory_max, Some(ByteSize::gib(4)));
         assert_eq!(loaded.config.docker, DockerConfig::default());
     }
@@ -499,6 +513,7 @@ mod tests {
         for value_error in [
             "[engine]\nidle_timeout = -5\n",
             "[ui]\ntheme = \"blue\"\n",
+            "[engine]\ntransport = \"tcp\"\n",
             "[resources]\nmemory_max = \"4XB\"\n",
         ] {
             assert!(

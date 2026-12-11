@@ -5966,12 +5966,14 @@ name = "wisp-platform"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "getrandom",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "windows",
+ "wisp-agent-proto",
  "wisp-core",
 ]
 

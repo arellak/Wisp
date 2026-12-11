@@ -1,0 +1,304 @@
+use std::time::Duration;
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, duplex},
+    time::timeout,
+};
+use wisp_agent_proto::{
+    AgentErrorCode, ComponentHealth, ComponentState, Exit, ExitReason, Limits, Outcome,
+    ProtocolVersion, StreamId, Versions,
+};
+
+use super::*;
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+struct FakeAgent {
+    outbox: Outbox,
+    inbox: Inbox,
+}
+
+impl FakeAgent {
+    async fn send(&self, message: &AgentMessage) {
+        self.outbox
+            .send(Frame::control(message).unwrap())
+            .await
+            .unwrap();
+    }
+
+    async fn frame(&mut self) -> Frame {
+        timeout(LIMIT, self.inbox.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn message(&mut self) -> HostMessage {
+        loop {
+            let frame = self.frame().await;
+            if frame.stream.is_control() && frame.kind == FrameKind::Data {
+                return frame.decode_control().unwrap();
+            }
+        }
+    }
+}
+
+fn running_health() -> Health {
+    let running = ComponentHealth {
+        state: ComponentState::Running,
+        pid: Some(1),
+        restarts: 0,
+        last_exit: None,
+    };
+    Health {
+        containerd: running.clone(),
+        dockerd: running,
+        versions: Versions {
+            agent: "0.1.0".to_owned(),
+            dockerd: Some("29.10.2".to_owned()),
+            containerd: None,
+        },
+    }
+}
+
+fn hello(major: u16) -> AgentMessage {
+    AgentMessage::Hello(AgentHello {
+        protocol_version: ProtocolVersion { major, minor: 0 },
+        agent_version: "0.1.0".to_owned(),
+        boot_id: Some("boot".to_owned()),
+    })
+}
+
+/// Returns the link and a fake agent that has already sent its magic and `hello`.
+async fn start(settings: AgentSettings, hello: AgentMessage) -> (CarrierLink, FakeAgent) {
+    let (to_agent, mut agent_in) = duplex(1 << 20);
+    let (agent_out, from_agent) = duplex(1 << 20);
+    let link = CarrierConnector::new(settings).connect(AgentIo {
+        to_agent: Box::new(to_agent),
+        from_agent: Box::new(from_agent),
+    });
+    let (outbox, _writer) = wire::spawn_writer(agent_out);
+    outbox.send(Frame::control(&hello).unwrap()).await.unwrap();
+    let agent = tokio::spawn(async move {
+        wire::read_magic(&mut agent_in).await.unwrap();
+        let (inbox, _reader) = wire::spawn_reader(agent_in);
+        inbox
+    });
+    let mut link = link;
+    let deadline = Instant::now() + LIMIT;
+    let info = link.handshake(deadline).await;
+    let inbox = agent.await.unwrap();
+    let fake = FakeAgent { outbox, inbox };
+    if let Ok(info) = info {
+        assert_eq!(info.version, "0.1.0");
+    }
+    (link, fake)
+}
+
+fn stdio_settings() -> AgentSettings {
+    AgentSettings {
+        transport: EngineTransport::Stdio,
+        engine: EngineSettings {
+            daemon: Default::default(),
+            limits: Limits {
+                memory_max: Some(2 << 30),
+                swap_max: Some(0),
+                memory_high: None,
+                cpus: None,
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    let HostMessage::Config(config) = agent.message().await else {
+        panic!("expected config");
+    };
+    assert_eq!(config.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(config.vsock_port, None);
+    assert_eq!(config.engine.limits.memory_max, Some(2 << 30));
+    assert!(link.transport().is_none());
+
+    agent
+        .send(&AgentMessage::Event(Event::Log(LogLine {
+            source: wisp_agent_proto::LogSource::Dockerd,
+            level: LogLevel::Info,
+            message: "API listen on /var/run/docker.sock".to_owned(),
+            fields: Default::default(),
+        })))
+        .await;
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    let transport = link.transport().unwrap();
+    assert_eq!(transport.kind(), super::super::TransportKind::StdioMux);
+
+    let mut stream = transport.connect().await.unwrap();
+    stream.write_all(b"GET /_ping HTTP/1.1\r\n\r\n").await.unwrap();
+    stream.shutdown().await.unwrap();
+    let open = agent.frame().await;
+    assert_eq!((open.stream, open.kind), (StreamId(1), FrameKind::Open));
+    let mut request = Vec::new();
+    loop {
+        let frame = agent.frame().await;
+        match frame.kind {
+            FrameKind::Data => request.extend_from_slice(&frame.payload),
+            FrameKind::Fin => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(request, b"GET /_ping HTTP/1.1\r\n\r\n");
+    agent
+        .outbox
+        .send(Frame::data(StreamId(1), b"HTTP/1.1 200 OK\r\n\r\nOK".to_vec()))
+        .await
+        .unwrap();
+    agent.outbox.send(Frame::fin(StreamId(1))).await.unwrap();
+    let mut response = Vec::new();
+    timeout(LIMIT, stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response, b"HTTP/1.1 200 OK\r\n\r\nOK");
+
+    let shutdown = tokio::spawn(async move {
+        let result = link.shutdown(Duration::from_secs(30)).await;
+        (link, result)
+    });
+    let (id, timeout_asked) = loop {
+        match agent.message().await {
+            HostMessage::Request {
+                id,
+                request: Request::Shutdown { timeout },
+            } => break (id, timeout),
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(timeout_asked, Duration::from_secs(20));
+    agent
+        .send(&AgentMessage::Response {
+            id,
+            outcome: Outcome::Result(Reply::Ok),
+        })
+        .await;
+    agent
+        .send(&AgentMessage::Exiting(Exit {
+            reason: ExitReason::Shutdown,
+            error: None,
+        }))
+        .await;
+    let (link, result) = timeout(LIMIT, shutdown).await.unwrap().unwrap();
+    result.unwrap();
+    assert!(link.transport().is_none());
+}
+
+#[tokio::test]
+async fn start_failed_is_reported() {
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    agent.message().await;
+    agent
+        .send(&AgentMessage::StartFailed {
+            error: wisp_agent_proto::AgentError::new(
+                AgentErrorCode::Unsupported,
+                "cgroup v2 is not mounted",
+            ),
+        })
+        .await;
+    match link.wait_ready(Instant::now() + LIMIT).await {
+        Err(AgentError::Failed(message)) => assert!(message.contains("cgroup v2")),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_incompatible_agent_is_refused() {
+    let (to_agent, _agent_in) = duplex(1 << 16);
+    let (agent_out, from_agent) = duplex(1 << 16);
+    let mut link = CarrierConnector::new(stdio_settings()).connect(AgentIo {
+        to_agent: Box::new(to_agent),
+        from_agent: Box::new(from_agent),
+    });
+    let (outbox, _writer) = wire::spawn_writer(agent_out);
+    outbox.send(Frame::control(&hello(2)).unwrap()).await.unwrap();
+    match link.handshake(Instant::now() + LIMIT).await {
+        Err(AgentError::Protocol(message)) => assert!(message.contains("protocol 2.0")),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn auto_falls_back_to_stdio_without_a_vsock_listener() {
+    let settings = AgentSettings {
+        transport: EngineTransport::Auto,
+        ..stdio_settings()
+    };
+    let (mut link, mut agent) = start(settings, hello(1)).await;
+    let HostMessage::Config(config) = agent.message().await else {
+        panic!("expected config");
+    };
+    let port = config.vsock_port.unwrap();
+    assert!((VSOCK_PORT_BASE..VSOCK_PORT_BASE + VSOCK_PORT_SPAN).contains(&port));
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    assert_eq!(
+        link.transport().unwrap().kind(),
+        super::super::TransportKind::StdioMux,
+    );
+}
+
+#[tokio::test]
+async fn hvsocket_without_a_listener_fails_the_start() {
+    let settings = AgentSettings {
+        transport: EngineTransport::Hvsocket,
+        ..stdio_settings()
+    };
+    let (mut link, mut agent) = start(settings, hello(1)).await;
+    agent.message().await;
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    assert!(matches!(
+        link.wait_ready(Instant::now() + LIMIT).await,
+        Err(AgentError::Transport(TransportError::Discovery(_))),
+    ));
+}
+
+#[tokio::test]
+async fn a_dead_carrier_closes_streams_and_shutdown_succeeds() {
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    agent.message().await;
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    let transport = link.transport().unwrap();
+    let mut stream = transport.connect().await.unwrap();
+    drop(agent);
+    let mut buf = Vec::new();
+    timeout(LIMIT, stream.read_to_end(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        link.shutdown(Duration::from_secs(5)).await,
+        Err(AgentError::Closed),
+    ));
+}

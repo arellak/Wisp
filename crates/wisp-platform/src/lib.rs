@@ -1,5 +1,7 @@
 pub mod engine;
 pub mod host_path;
+#[cfg(windows)]
+pub mod hvsock;
 pub mod wsl;
 
 pub use engine::{EngineHost, HostError};

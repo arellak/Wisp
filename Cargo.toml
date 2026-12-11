@@ -20,6 +20,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 ctrlc = "3"
 flate2 = "1"
+getrandom = "0.4"
 libc = "0.2"
 notify = "9"
 serde = { version = "1", features = ["derive"] }
