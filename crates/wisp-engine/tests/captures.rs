@@ -178,7 +178,7 @@ fn compose_short_syntax() {
             proj("/src:/selinux:rw,z"),
             proj("/data:/rel-parent:rw"),
             "/var/run/docker.sock:/var/run/docker.sock:rw".to_owned(),
-            "/mnt/c/Users/nimbl/cfg:/home-cfg:rw".to_owned(),
+            "/mnt/c/Users/alice/cfg:/home-cfg:rw".to_owned(),
         ];
         expected.sort();
         assert_eq!(binds, expected, "{id}");
