@@ -3,6 +3,28 @@ use std::time::{Duration, Instant};
 use wisp_core::{ByteSize, Config, EngineState, resources::OomEvent};
 use wisp_platform::tray::{Notice, NoticeLevel};
 
+#[derive(Default)]
+pub(super) struct DesktopWarning {
+    warned: bool,
+}
+
+impl DesktopWarning {
+    pub(super) fn observe(
+        &mut self,
+        processes: &[wisp_platform::probe::ProcessEntry],
+    ) -> Option<Notice> {
+        let active = processes
+            .iter()
+            .any(|process| process.name.eq_ignore_ascii_case("com.docker.backend.exe"));
+        let previous = std::mem::replace(&mut self.warned, active);
+        (active && !previous).then(|| Notice {
+            level: NoticeLevel::Warning,
+            title: "Docker Desktop is also running".to_owned(),
+            body: "Both backends can use memory and compete for ports. Run wisp doctor to check which engine your Docker CLI uses.".to_owned(),
+        })
+    }
+}
+
 /// A start that takes at least this long gets a notification when it completes.
 pub const SLOW_START: Duration = Duration::from_secs(20);
 
@@ -132,6 +154,24 @@ mod tests {
         enabled: true,
         idle_stop: false,
     };
+
+    #[test]
+    fn desktop_warning_follows_backend_lifetime_and_ignores_the_cli() {
+        let mut warning = DesktopWarning::default();
+        let mut processes = [wisp_platform::probe::ProcessEntry {
+            pid: 7,
+            name: "docker.exe".to_owned(),
+        }];
+        assert!(warning.observe(&processes).is_none());
+        processes[0].name = "com.docker.Backend.exe".to_owned();
+        assert_eq!(
+            warning.observe(&processes).unwrap().level,
+            NoticeLevel::Warning,
+        );
+        assert!(warning.observe(&processes).is_none());
+        assert!(warning.observe(&[]).is_none());
+        assert!(warning.observe(&processes).is_some());
+    }
 
     fn failed(message: &str) -> EngineState {
         EngineState::Failed {
