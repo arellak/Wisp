@@ -1,0 +1,19 @@
+import { LogLine } from "../types.slint";
+
+export struct BuildRow {
+    id: string,
+    name: string,
+    summary: string,
+}
+
+export global BuildState {
+    in property <[BuildRow]> rows;
+    in property <[LogLine]> lines;
+    in property <string> selected;
+    in property <string> cache;
+    in property <string> note;
+    in property <bool> busy;
+    callback refresh();
+    callback inspect(string);
+    callback prune();
+}

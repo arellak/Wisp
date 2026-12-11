@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod bindings;
+pub(crate) mod builds;
 pub mod compose;
 pub mod connection;
 pub mod dashboard;

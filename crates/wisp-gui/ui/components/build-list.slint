@@ -1,0 +1,43 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { BuildState } from "../globals/build-state.slint";
+import { Button } from "button.slint";
+
+export component BuildList inherits ListView {
+    for row in BuildState.rows: Rectangle {
+        height: 56px;
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: row.name + " " + row.summary;
+        HorizontalLayout {
+            spacing: Theme.space-m;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: row.name;
+                    color: Theme.fg;
+                    overflow: elide;
+                }
+                Text {
+                    text: row.id;
+                    color: Theme.fg-muted;
+                    font-size: Theme.font-size-s;
+                    overflow: elide;
+                }
+            }
+            Text {
+                text: row.summary;
+                color: Theme.fg;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "View log";
+                    enabled: !BuildState.busy;
+                    clicked => { BuildState.inspect(row.id); }
+                }
+            }
+        }
+    }
+}

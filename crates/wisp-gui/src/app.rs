@@ -126,6 +126,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         .flatten()
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
     let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
+    let builds = crate::state::builds::bind(&app);
     let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
     let commands = spawn_services(
         IpcOptions {
@@ -140,6 +141,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             detail: detail_commands,
             compose: compose_commands,
             troubleshoot: troubleshoot_commands,
+            builds,
         },
         terminal,
         compose,
@@ -254,6 +256,7 @@ struct Channels {
     detail: UnboundedReceiver<DetailCommand>,
     compose: UnboundedReceiver<ComposeCommand>,
     troubleshoot: UnboundedReceiver<TroubleshootCommand>,
+    builds: UnboundedReceiver<crate::state::builds::Job>,
 }
 
 /// Runs the wispd client, the Docker feed, the action service, the container detail service and
@@ -308,7 +311,10 @@ fn spawn_services(
         detail,
         compose: compose_commands,
         troubleshoot: troubleshoot_commands,
+        builds,
     } = channels;
+    let buildx = crate::services::builds::Buildx::new(&target.paths, docker_pipe, TokioRunner);
+    let prune = commands.clone();
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
@@ -342,6 +348,7 @@ fn spawn_services(
                     running.clone(),
                     sink.clone(),
                 );
+                let builds = crate::state::builds::run(buildx, builds, running.clone(), prune);
                 let troubleshoot = troubleshoot::run(target, troubleshoot_commands, sink.clone());
                 let feed = async move {
                     if let Some(api) = api {
@@ -355,6 +362,7 @@ fn spawn_services(
                     details,
                     compose,
                     troubleshoot,
+                    builds,
                 );
             });
         })?;
