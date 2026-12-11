@@ -1,4 +1,4 @@
-//! `cargo xtask agent-acceptance`: runs wisp-agent in a throwaway `wisp-test-agent` distro
+//! `cargo xtask agent-acceptance`: runs wisp-agent in a throwaway `wisp-test-agent-*` distro
 //! and checks the acceptance criteria of GH-23 and GH-31 against a real engine.
 
 mod session;
@@ -23,9 +23,9 @@ use crate::{
     util::workspace_root,
     wsl::{self, TempDistro, User},
 };
-use session::AgentSession;
+use session::{AgentSession, Network};
 
-const DISTRO: &str = "wisp-test-agent";
+const DISTRO_PREFIX: &str = "wisp-test-agent-";
 const GIB: u64 = 1024 * 1024 * 1024;
 const MEMORY_MAX: u64 = 2 * GIB;
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -34,6 +34,7 @@ const RESTART_LIMIT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 const MIRROR_AT_START: &str = "https://mirror-start.wisp.invalid";
 const MIRROR_RELOADED: &str = "https://mirror-reload.wisp.invalid";
+const UNKNOWN_KEY: &str = "wisp-acceptance-unknown-option";
 const ENGINE_PROCESSES: &str =
     "^(containerd|dockerd|containerd-shim.*|runc|docker-proxy|sleep|hello)$";
 
@@ -45,6 +46,11 @@ pub struct AgentAcceptanceArgs {
     /// Skip the steps that pull images from Docker Hub (hello-world, alpine)
     #[arg(long)]
     offline: bool,
+    /// Run the agent in a network namespace of its own, so dockerd's firewall rules and
+    /// `ip_forward` do not reach the namespace WSL shares with the user's other distros.
+    /// Implies --offline.
+    #[arg(long)]
+    isolated_network: bool,
 }
 
 struct Report {
@@ -74,15 +80,27 @@ pub fn run(args: AgentAcceptanceArgs) -> anyhow::Result<()> {
             tarball.display(),
         );
     }
-    if wsl::list_distros()?.iter().any(|name| name == DISTRO) {
-        println!("==> unregister the leftover {DISTRO}");
-        wsl::unregister(DISTRO)?;
+    let stale: Vec<String> = wsl::list_distros()?
+        .into_iter()
+        .filter(|name| name.starts_with(DISTRO_PREFIX))
+        .collect();
+    if !stale.is_empty() {
+        eprintln!(
+            "warning: test distros from earlier runs are still registered: {}",
+            stale.join(", "),
+        );
     }
-    let work = workspace_root().join(".cache").join("test").join(DISTRO);
-    println!("==> import {DISTRO} from {}", tarball.display());
-    let distro = TempDistro::import(DISTRO, &work, &tarball)?;
+    let name = format!("{DISTRO_PREFIX}{}", wsl::random_suffix());
+    let work = workspace_root().join(".cache").join("test").join(&name);
+    println!("==> import {name} from {}", tarball.display());
+    let distro = TempDistro::import(&name, &work, &tarball)?;
     let mut report = Report { rows: Vec::new() };
-    let result = acceptance(distro.name(), args.offline, &mut report);
+    let (network, offline) = if args.isolated_network {
+        (Network::Isolated, true)
+    } else {
+        (Network::Shared, args.offline)
+    };
+    let result = acceptance(distro.name(), network, offline, &mut report);
     drop(distro);
 
     println!();
@@ -96,9 +114,15 @@ pub fn run(args: AgentAcceptanceArgs) -> anyhow::Result<()> {
     }
 }
 
-fn acceptance(distro: &str, offline: bool, report: &mut Report) -> anyhow::Result<()> {
+fn acceptance(
+    distro: &str,
+    network: Network,
+    offline: bool,
+    report: &mut Report,
+) -> anyhow::Result<()> {
+    check_validate_at_start(distro, network, report)?;
     let started = Instant::now();
-    let mut agent = AgentSession::start(distro)?;
+    let mut agent = AgentSession::start(distro, network)?;
     report.check(
         "hello",
         true,
@@ -112,21 +136,7 @@ fn acceptance(distro: &str, offline: bool, report: &mut Report) -> anyhow::Resul
 
     let vsock_port = 0x4000_0000 | (random_u64() as u32 & 0x0fff_ffff);
     let configured = Instant::now();
-    agent.send(&HostMessage::Config(Box::new(AgentConfig {
-        protocol_version: PROTOCOL_VERSION,
-        token: random_token(),
-        vsock_port: Some(vsock_port),
-        engine: EngineSettings {
-            daemon: mirror_settings(MIRROR_AT_START),
-            limits: Limits {
-                memory_max: Some(MEMORY_MAX),
-                swap_max: Some(0),
-                memory_high: None,
-                cpus: None,
-            },
-            host_gateway: None,
-        },
-    })))?;
+    agent.send(&config(mirror_settings(MIRROR_AT_START), Some(vsock_port)))?;
     let ready = agent.wait_for(READY_TIMEOUT, |m| match m {
         AgentMessage::Ready(ready) => Some(Ok(ready.clone())),
         AgentMessage::StartFailed { error } => Some(Err(error.clone())),
@@ -342,6 +352,64 @@ fn check_requests(
     Ok(())
 }
 
+fn config(daemon: DaemonSettings, vsock_port: Option<u32>) -> HostMessage {
+    HostMessage::Config(Box::new(AgentConfig {
+        protocol_version: PROTOCOL_VERSION,
+        token: random_token(),
+        vsock_port,
+        engine: EngineSettings {
+            daemon,
+            limits: Limits {
+                memory_max: Some(MEMORY_MAX),
+                swap_max: Some(0),
+                memory_high: None,
+                cpus: None,
+            },
+            host_gateway: None,
+        },
+    }))
+}
+
+fn unknown_key(mut settings: DaemonSettings) -> DaemonSettings {
+    settings.extra.insert(UNKNOWN_KEY.to_owned(), json!(true));
+    settings
+}
+
+/// GH-31: settings dockerd rejects never reach the engine; the start fails with dockerd's
+/// own message.
+fn check_validate_at_start(
+    distro: &str,
+    network: Network,
+    report: &mut Report,
+) -> anyhow::Result<()> {
+    let mut agent = AgentSession::start(distro, network)?;
+    agent.send(&config(unknown_key(mirror_settings(MIRROR_AT_START)), None))?;
+    let outcome = agent.wait_for(READY_TIMEOUT, |m| match m {
+        AgentMessage::Ready(_) => Some(Ok(())),
+        AgentMessage::StartFailed { error } => Some(Err(error.clone())),
+        _ => None,
+    })?;
+    let file = sh(distro, "cat /etc/docker/daemon.json")?;
+    report.check(
+        "dockerd --validate rejects a start",
+        matches!(&outcome, Err(e) if e.code == AgentErrorCode::InvalidArgument
+            && e.message.contains(UNKNOWN_KEY))
+            && !stdout(&file).contains(UNKNOWN_KEY),
+        format!("{outcome:?}"),
+    );
+    let stopped = agent.request(
+        Request::Shutdown {
+            timeout: SHUTDOWN_TIMEOUT,
+        },
+        REQUEST_TIMEOUT,
+    )?;
+    let exited = agent.wait_exit(Duration::from_secs(30))?;
+    if stopped.is_err() || !exited.success() {
+        bail!("the agent of the rejected start did not stop cleanly: {stopped:?}, {exited}");
+    }
+    Ok(())
+}
+
 fn mirror_settings(mirror: &str) -> DaemonSettings {
     DaemonSettings {
         registry_mirrors: Some(vec![mirror.to_owned()]),
@@ -408,6 +476,42 @@ fn check_daemon_settings(
         "apply_daemon rejects hosts",
         matches!(&rejected, Err(e) if e.code == AgentErrorCode::InvalidArgument),
         format!("{rejected:?}"),
+    );
+
+    let before = sh(distro, "cat /etc/docker/daemon.json")?;
+    let unknown = agent.request(
+        Request::ApplyDaemon(Box::new(unknown_key(mirror_settings(MIRROR_RELOADED)))),
+        REQUEST_TIMEOUT,
+    )?;
+    report.check(
+        "dockerd --validate rejects an unknown key",
+        matches!(&unknown, Err(e) if e.code == AgentErrorCode::InvalidArgument
+            && e.message.contains(UNKNOWN_KEY)),
+        format!("{unknown:?}"),
+    );
+    let mut attempts = mirror_settings(MIRROR_RELOADED);
+    attempts
+        .extra
+        .insert("max-download-attempts".to_owned(), json!(-1));
+    let invalid = agent.request(Request::ApplyDaemon(Box::new(attempts)), REQUEST_TIMEOUT)?;
+    let after = sh(distro, "cat /etc/docker/daemon.json")?;
+    let candidates = sh(distro, "ls -A /etc/docker")?;
+    let mirrors = registry_mirrors(distro)?;
+    report.check(
+        "dockerd --validate rejects a reloadable value",
+        matches!(&invalid, Err(e) if e.code == AgentErrorCode::InvalidArgument
+            && e.message.contains("max download attempts"))
+            && stdout(&before) == stdout(&after)
+            && stdout(&candidates).trim() == "daemon.json"
+            && mirrors.contains("mirror-reload.wisp.invalid"),
+        format!(
+            "{invalid:?}; daemon.json unchanged: {}; /etc/docker: {}; mirrors {mirrors}",
+            stdout(&before) == stdout(&after),
+            stdout(&candidates)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     );
     Ok(())
 }

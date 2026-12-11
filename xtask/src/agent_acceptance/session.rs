@@ -26,6 +26,14 @@ enum Incoming {
     Closed,
 }
 
+/// WSL distros share one network namespace; dockerd's firewall rules and `ip_forward` land
+/// there unless the agent runs in a namespace of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    Shared,
+    Isolated,
+}
+
 pub struct AgentSession {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -38,8 +46,18 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
-    pub fn start(distro: &str) -> anyhow::Result<Self> {
-        let mut command = wsl::exec(distro, User::Root, "/usr/local/bin/wisp-agent", &["serve"])?;
+    pub fn start(distro: &str, network: Network) -> anyhow::Result<Self> {
+        let mut command = match network {
+            Network::Shared => {
+                wsl::exec(distro, User::Root, "/usr/local/bin/wisp-agent", &["serve"])?
+            }
+            Network::Isolated => wsl::exec(
+                distro,
+                User::Root,
+                "/usr/bin/unshare",
+                &["-n", "/usr/local/bin/wisp-agent", "serve"],
+            )?,
+        };
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
