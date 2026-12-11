@@ -8,16 +8,21 @@ use std::{
     },
 };
 
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::{Duration, timeout},
+};
 use wisp_cli::{
     engine::{self, EngineAction},
+    output::Painter,
     session::Session,
     status::{self, DaemonStatus},
 };
 use wisp_core::{Config, EngineState, ErrorCode, Paths};
 use wisp_ipc::{
     Endpoint, EngineVersions, ErrorPayload, Event, EventBus, Handler, Instance, Method, PeerInfo,
-    Reply, Server, VersionInfo,
+    ProtocolVersion, Reply, Server, VersionInfo,
 };
 use wisp_platform::wsl::DistroName;
 
@@ -98,6 +103,11 @@ impl Running {
 }
 
 async fn serve() -> Running {
+    serve_as(None).await
+}
+
+/// `version` makes the fake answer like an older wispd.
+async fn serve_as(version: Option<ProtocolVersion>) -> Running {
     let name = unique_name();
     let endpoint = Endpoint::named(&name).unwrap();
     let Instance::Primary(listener) = wisp_ipc::acquire(&endpoint, PeerInfo::new("test"))
@@ -114,7 +124,10 @@ async fn serve() -> Running {
         calls: Mutex::default(),
     });
     let (stop, stopped) = oneshot::channel();
-    let server = Server::new(listener, Shared(daemon.clone()), events);
+    let mut server = Server::new(listener, Shared(daemon.clone()), events);
+    if let Some(version) = version {
+        server = server.with_protocol_version(version);
+    }
     let task = tokio::spawn(server.run(async {
         let _ = stopped.await;
     }));
@@ -288,4 +301,85 @@ fn the_binary_reports_a_missing_daemon_on_stop() {
         String::from_utf8_lossy(&output.stdout),
         "wispd is not running, so the engine is stopped.\n",
     );
+}
+
+fn watch(
+    session: Session,
+) -> (
+    JoinHandle<anyhow::Result<()>>,
+    mpsc::UnboundedReceiver<String>,
+) {
+    let (frames, received) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        status::watch_into(&session, Painter::plain(), move |text| {
+            let _ = frames.send(text);
+        })
+        .await
+    });
+    (task, received)
+}
+
+/// Publishes samples until the watch has subscribed and drawn one, then drops frames still on
+/// their way, so the next frame is drawn from a sample published after this returns.
+async fn first_frame(daemon: &Running, frames: &mut mpsc::UnboundedReceiver<String>) -> String {
+    let frame = timeout(Duration::from_secs(10), async {
+        loop {
+            daemon.daemon.events.publish(Event::Metrics(Box::default()));
+            if let Ok(Some(frame)) = timeout(Duration::from_millis(100), frames.recv()).await {
+                return frame;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    while let Ok(Some(_)) = timeout(Duration::from_millis(300), frames.recv()).await {}
+    frame
+}
+
+/// TC-2 of GH-96.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_watch_drops_the_docker_rows_once_the_engine_stops() {
+    let daemon = serve().await;
+    *daemon.daemon.state.lock().unwrap() = EngineState::Running;
+    let home = tempfile::tempdir().unwrap();
+    let (task, mut frames) = watch(session(&daemon.name, home.path()));
+    let running = first_frame(&daemon, &mut frames).await;
+    assert!(running.contains("docker     29.1.3"), "{running}");
+    assert!(running.contains("engine     running"), "{running}");
+
+    *daemon.daemon.state.lock().unwrap() = EngineState::Stopped;
+    daemon.daemon.events.publish(Event::Metrics(Box::default()));
+    let stopped = timeout(Duration::from_secs(10), frames.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stopped.contains("engine     stopped"), "{stopped}");
+    assert!(!stopped.contains("29.1.3"), "stale docker row: {stopped}");
+    let calls = daemon.daemon.calls.lock().unwrap().clone();
+    assert!(
+        !calls.contains(&"get_stats"),
+        "the watch shows live use, not get_stats: {calls:?}",
+    );
+    task.abort();
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_watch_against_a_wispd_without_metrics_shows_the_status_first() {
+    let daemon = serve_as(Some(ProtocolVersion { major: 1, minor: 2 })).await;
+    let home = tempfile::tempdir().unwrap();
+    let (task, mut frames) = watch(session(&daemon.name, home.path()));
+    let error = timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("does not publish metrics"),
+        "{error}",
+    );
+    let shown = frames.recv().await.unwrap();
+    assert!(shown.contains("protocol 1.2"), "{shown}");
+    assert!(shown.contains("engine     stopped"), "{shown}");
+    daemon.stop().await;
 }

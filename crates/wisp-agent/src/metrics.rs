@@ -179,7 +179,20 @@ fn read_cgroup(dir: &Path) -> Result<CgroupMetrics, CgroupError> {
             .unwrap_or(0),
         io: parse_io_stat(&io),
         pids: read_u64(&dir.join("pids.current")).unwrap_or(0),
+        cgroup_id: cgroup_id(dir),
     })
+}
+
+#[cfg(unix)]
+fn cgroup_id(dir: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    fs::metadata(dir).ok().map(|m| m.ino())
+}
+
+#[cfg(not(unix))]
+fn cgroup_id(_dir: &Path) -> Option<u64> {
+    None
 }
 
 fn is_container_id(name: &str) -> bool {
@@ -369,6 +382,21 @@ mod tests {
         assert_eq!(container.name.as_deref(), Some("web"));
         assert_eq!(container.usage.cpu_usage_usec, 1_500_000);
         assert_eq!(container.net, Some(NetBytes { rx: 1296, tx: 648 }));
+        assert_eq!(container.usage.cgroup_id.is_some(), cfg!(unix));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recreated_cgroup_has_a_new_id() {
+        let mut f = fixture();
+        let dir = f.root.join(CONTAINERS).join(ID);
+        let before = f.reader.read().unwrap().containers[0].usage.cgroup_id;
+        let parked = f.root.join("parked");
+        fs::rename(&dir, &parked).unwrap();
+        write_cgroup(&dir, 64 << 20, 1_500_000);
+        let after = f.reader.read().unwrap().containers[0].usage.cgroup_id;
+        assert!(before.is_some() && after.is_some());
+        assert_ne!(before, after, "a restarted container gets a new cgroup");
     }
 
     #[test]

@@ -120,6 +120,7 @@ pub struct CpuRate {
 
 #[derive(Debug, Clone, Copy)]
 struct Reading {
+    origin: Option<u64>,
     busy_usec: u64,
     at_usec: u64,
 }
@@ -128,7 +129,25 @@ impl CpuRate {
     /// `None` for the first reading, and when the counter or the clock went back: a restarted
     /// container or engine starts its counters at 0 again.
     pub fn update(&mut self, busy_usec: u64, at_usec: u64) -> Option<f64> {
-        let previous = self.last.replace(Reading { busy_usec, at_usec })?;
+        self.update_from(None, busy_usec, at_usec)
+    }
+
+    /// Also `None` when the counter's `origin` changed: a container that restarted between two
+    /// readings has a new cgroup, whose counter can already be past the old one's (GH-96).
+    pub fn update_from(
+        &mut self,
+        origin: Option<u64>,
+        busy_usec: u64,
+        at_usec: u64,
+    ) -> Option<f64> {
+        let previous = self.last.replace(Reading {
+            origin,
+            busy_usec,
+            at_usec,
+        })?;
+        if previous.origin != origin {
+            return None;
+        }
         let elapsed = at_usec
             .checked_sub(previous.at_usec)
             .filter(|&elapsed| elapsed > 0)?;
@@ -151,10 +170,11 @@ impl ContainerRates {
             .containers
             .iter()
             .map(|c| {
-                self.rates
-                    .entry(c.id.clone())
-                    .or_default()
-                    .update(c.usage.cpu_usage_usec, metrics.at_usec)
+                self.rates.entry(c.id.clone()).or_default().update_from(
+                    c.usage.cgroup_id,
+                    c.usage.cpu_usage_usec,
+                    metrics.at_usec,
+                )
             })
             .collect()
     }
@@ -245,10 +265,11 @@ impl<H: EngineHost, P: HostProbe> MetricsMonitor<H, P> {
         };
         match self.agent_metrics().await {
             Some(metrics) => {
-                let engine_cpu = self
-                    .rates
-                    .engine
-                    .update(metrics.engine.cpu_usage_usec, metrics.at_usec);
+                let engine_cpu = self.rates.engine.update_from(
+                    metrics.engine.cgroup_id,
+                    metrics.engine.cpu_usage_usec,
+                    metrics.at_usec,
+                );
                 let container_cpu = self.rates.containers.update(&metrics);
                 sample.vm = Some(VmUsage {
                     mem_total: metrics.vm.mem_total,
@@ -322,11 +343,12 @@ impl<H: EngineHost, P: HostProbe> MetricsMonitor<H, P> {
     }
 }
 
-/// An agent older than protocol 1.2 never answers `metrics`.
+/// An agent older than protocol 1.2 never answers `metrics`, so one that did not report its
+/// version is not asked either.
 fn supports_metrics(control: &dyn AgentControl) -> bool {
     control
         .protocol_version()
-        .is_none_or(|version| version.supports(METRICS_VERSION))
+        .is_some_and(|version| version.supports(METRICS_VERSION))
 }
 
 fn process_usage(rate: &mut CpuRate, usage: vm_memory::ProcessUsage, now: u64) -> ProcessUsage {
@@ -387,6 +409,10 @@ mod tests {
     const ID_B: &str = "bbbb";
 
     fn container(id: &str, cpu_usage_usec: u64) -> ContainerMetrics {
+        restarted(id, cpu_usage_usec, 1)
+    }
+
+    fn restarted(id: &str, cpu_usage_usec: u64, cgroup_id: u64) -> ContainerMetrics {
         ContainerMetrics {
             id: id.to_owned(),
             name: Some(format!("name-{id}")),
@@ -401,6 +427,7 @@ mod tests {
                 cpu_usage_usec,
                 io: wisp_agent_proto::IoBytes { read: 1, write: 2 },
                 pids: 4,
+                cgroup_id: Some(cgroup_id),
             },
             net: Some(NetBytes { rx: 10, tx: 20 }),
         }
@@ -480,6 +507,32 @@ mod tests {
         assert_eq!(rates.rates.len(), 1, "removed containers are forgotten");
     }
 
+    /// TC-1 of GH-96: the new cgroup's counter passed the old one's within one tick.
+    #[test]
+    fn a_fast_restart_shows_no_rate_even_when_the_counter_grew() {
+        let mut rates = ContainerRates::default();
+        rates.update(&metrics(0, 0, vec![restarted(ID_A, 1_000_000, 7)]));
+        assert_eq!(
+            rates.update(&metrics(2_000_000, 0, vec![restarted(ID_A, 1_800_000, 8)])),
+            [None],
+            "a new cgroup is no continuation of the old counter",
+        );
+        assert_eq!(
+            rates.update(&metrics(4_000_000, 0, vec![restarted(ID_A, 2_800_000, 8)])),
+            [Some(50.0)],
+        );
+        let mut engine = CpuRate::default();
+        engine.update_from(Some(1), 5_000_000, 1_000_000);
+        assert_eq!(engine.update_from(Some(2), 6_000_000, 3_000_000), None);
+        let mut old_agent = CpuRate::default();
+        old_agent.update_from(None, 1_000_000, 0);
+        assert_eq!(
+            old_agent.update_from(None, 2_000_000, 2_000_000),
+            Some(50.0),
+            "without ids only a counter that went back resets",
+        );
+    }
+
     #[test]
     fn history_keeps_the_newest_samples() {
         let history = History::new(3);
@@ -499,7 +552,7 @@ mod tests {
     struct FakeControl {
         requests: AtomicUsize,
         metrics: Mutex<Metrics>,
-        version: ProtocolVersion,
+        version: Option<ProtocolVersion>,
     }
 
     impl AgentControl for FakeControl {
@@ -518,7 +571,7 @@ mod tests {
         }
 
         fn protocol_version(&self) -> Option<ProtocolVersion> {
-            Some(self.version)
+            self.version
         }
     }
 
@@ -528,7 +581,7 @@ mod tests {
     }
 
     impl FakeEngine {
-        fn new(version: ProtocolVersion) -> Arc<Self> {
+        fn new(version: Option<ProtocolVersion>) -> Arc<Self> {
             Arc::new(Self {
                 state: watch::Sender::new(EngineState::Running),
                 control: Arc::new(FakeControl {
@@ -605,7 +658,7 @@ mod tests {
         }
     }
 
-    const V1_2: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
+    const V1_2: Option<ProtocolVersion> = Some(ProtocolVersion { major: 1, minor: 2 });
 
     #[tokio::test(start_paused = true)]
     async fn samples_only_while_someone_subscribes() {
@@ -682,25 +735,31 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_stopped_engine_or_an_old_agent_leaves_the_engine_out() {
-        let old = FakeEngine::new(ProtocolVersion { major: 1, minor: 1 });
-        let events = EventBus::new();
-        let monitor = tokio::spawn(
-            MetricsMonitor::new(
-                old.clone(),
-                events.clone(),
-                Arc::default(),
-                FakeHost::default(),
-            )
-            .run(),
-        );
-        let mut subscriber = events.subscribe(Topic::Metrics);
-        let Event::Metrics(sample) = subscriber.recv().await.unwrap() else {
-            panic!("a metrics event");
-        };
-        assert!(sample.engine.is_none());
-        assert!(sample.host.wispd.is_some());
-        assert_eq!(old.requests(), 0, "an old agent would never answer");
-        monitor.abort();
+        for version in [Some(ProtocolVersion { major: 1, minor: 1 }), None] {
+            let old = FakeEngine::new(version);
+            let events = EventBus::new();
+            let monitor = tokio::spawn(
+                MetricsMonitor::new(
+                    old.clone(),
+                    events.clone(),
+                    Arc::default(),
+                    FakeHost::default(),
+                )
+                .run(),
+            );
+            let mut subscriber = events.subscribe(Topic::Metrics);
+            let Event::Metrics(sample) = subscriber.recv().await.unwrap() else {
+                panic!("a metrics event");
+            };
+            assert!(sample.engine.is_none(), "{version:?}");
+            assert!(sample.host.wispd.is_some());
+            assert_eq!(
+                old.requests(),
+                0,
+                "an old or unknown agent would never answer ({version:?})",
+            );
+            monitor.abort();
+        }
 
         let stopped = FakeEngine::new(V1_2);
         stopped.stop().await.unwrap();

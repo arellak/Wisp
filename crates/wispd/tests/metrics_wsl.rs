@@ -160,6 +160,25 @@ fn sample_lines(logs: &Path) -> usize {
         .sum()
 }
 
+/// The `elapsed_us` of every log line with `message`, sorted.
+fn elapsed_us(logs: &Path, message: &str) -> Vec<u64> {
+    let mut elapsed: Vec<u64> = std::fs::read_dir(logs)
+        .unwrap()
+        .flat_map(|entry| {
+            let log = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
+            log.lines()
+                .filter(|l| l.contains(message))
+                .filter_map(|l| {
+                    let (_, rest) = l.split_once("elapsed_us=")?;
+                    rest.split_whitespace().next()?.parse().ok()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    elapsed.sort_unstable();
+    elapsed
+}
+
 fn find<'a>(sample: &'a MetricsSample, name: &str) -> &'a ContainerUsage {
     sample
         .containers
@@ -197,7 +216,10 @@ async fn metrics_match_docker_stats_and_cost_little() {
         .env("WISP_DISTRO", &distro)
         .env("WISP_DISTRO_BUNDLE", &tarball)
         .env("WISP_DOCKER_PIPE", &pipe)
-        .env("WISP_LOG", "info,wispd::metrics=trace")
+        .env(
+            "WISP_LOG",
+            "info,wispd::metrics=trace,wispd::resources=trace",
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -254,11 +276,19 @@ async fn metrics_match_docker_stats_and_cost_little() {
     let idle_cpu = blocking(|| cpu_time(pid)) - idle_before;
     let idle_elapsed = idle_started.elapsed();
     let idle_after = sample_lines(&logs);
+    let polls = elapsed_us(&logs, "engine poll");
     eprintln!(
         "no subscriber: wispd used {idle_cpu:?} CPU in {idle_elapsed:?} ({:.3}% of a core), \
-         {} metrics samples logged",
+         {} metrics samples logged; {} engine polls so far, round trip median {} us, max {} us",
         idle_cpu.as_secs_f64() * 100.0 / idle_elapsed.as_secs_f64(),
         idle_after - idle_lines,
+        polls.len(),
+        polls.get(polls.len() / 2).copied().unwrap_or(0),
+        polls.last().copied().unwrap_or(0),
+    );
+    assert!(
+        !polls.is_empty(),
+        "the engine poll runs without subscribers"
     );
     assert_eq!(idle_after, idle_lines, "no samples without a subscriber");
     assert!(client.get_metrics().await.unwrap().is_empty());
@@ -292,21 +322,7 @@ async fn metrics_match_docker_stats_and_cost_little() {
         watched_percent < 1.0,
         "wispd must stay below 1% of a core with one subscriber",
     );
-    let elapsed: Vec<u64> = std::fs::read_dir(&logs)
-        .unwrap()
-        .flat_map(|entry| {
-            let log = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
-            log.lines()
-                .filter(|l| l.contains("metrics sample"))
-                .filter_map(|l| {
-                    let (_, rest) = l.split_once("elapsed_us=")?;
-                    rest.split_whitespace().next()?.parse().ok()
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let mut sorted = elapsed.clone();
-    sorted.sort_unstable();
+    let sorted = elapsed_us(&logs, "metrics sample");
     if !sorted.is_empty() {
         eprintln!(
             "time per sample (host probes + agent round trip): median {} us, max {} us",
@@ -368,15 +384,27 @@ async fn metrics_match_docker_stats_and_cost_little() {
     assert_eq!(mem.memory.max, Some(256 << 20));
 
     blocking(|| docker.run(&["restart", "-t", "0", "wisp-test-busy"]));
-    for _ in 0..3 {
+    let mut after_restart = Vec::new();
+    while after_restart.len() < 3 {
         let sample = next_sample(&mut samples).await;
-        let busy = find(&sample, "wisp-test-busy");
-        eprintln!("after a restart: busy CPU {:?}", busy.cpu_percent);
-        assert!(
-            busy.cpu_percent
-                .is_none_or(|cpu| (0.0..=100.0).contains(&cpu))
-        );
+        if let Some(busy) = sample
+            .containers
+            .iter()
+            .find(|c| c.name.as_deref() == Some("wisp-test-busy"))
+        {
+            after_restart.push(busy.cpu_percent);
+        }
     }
+    eprintln!("after a restart: busy CPU {after_restart:?}");
+    assert!(
+        after_restart
+            .iter()
+            .all(|cpu| cpu.is_none_or(|cpu| (0.0..=100.0).contains(&cpu))),
+    );
+    assert!(
+        after_restart.contains(&None),
+        "the first sample of the new cgroup has no rate (GH-96 TC-1)",
+    );
 
     if let Some(cli) = std::env::var_os(CLI_ENV) {
         let output: Output = blocking(|| {

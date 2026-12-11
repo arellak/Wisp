@@ -8,7 +8,7 @@ use wisp_core::{disk::DiskReport, metrics::MetricsSample};
 use wisp_ipc::{Client, ClientError, EngineVersions};
 
 use crate::{
-    output::{Painter, Table, Tone, print},
+    output::{Painter, Table, Tone},
     session::Session,
     stats::{self, Screen},
 };
@@ -96,35 +96,47 @@ impl SettingsSummary {
     }
 }
 
+impl StatusReport {
+    fn new() -> Self {
+        Self {
+            cli_version: wisp_core::VERSION.to_owned(),
+            daemon: DaemonStatus::NotRunning,
+            engine: None,
+            docker: None,
+            docker_error: None,
+            active_transport: None,
+            settings: None,
+            usage: None,
+        }
+    }
+}
+
 pub async fn gather(session: &Session) -> StatusReport {
-    let mut report = StatusReport {
-        cli_version: wisp_core::VERSION.to_owned(),
-        daemon: DaemonStatus::NotRunning,
-        engine: None,
-        docker: None,
-        docker_error: None,
-        active_transport: None,
-        settings: None,
-        usage: None,
-    };
-    let client = match session.connect().await {
-        Ok(Some(client)) => client,
-        Ok(None) => return report,
-        Err(e) => {
-            report.daemon = DaemonStatus::Unreachable {
+    match session.connect().await {
+        Ok(Some(client)) => gather_from(&client).await,
+        Ok(None) => StatusReport::new(),
+        Err(e) => StatusReport {
+            daemon: DaemonStatus::Unreachable {
                 code: e.code().to_string(),
                 message: e.to_string(),
-            };
-            return report;
-        }
-    };
-    fill(&mut report, &client).await;
+            },
+            ..StatusReport::new()
+        },
+    }
+}
+
+async fn gather_from(client: &Client) -> StatusReport {
+    let mut report = read_without_usage(client).await;
+    if report.engine == Some(EngineState::Running) {
+        report.usage = client.get_stats().await.ok();
+    }
     report
 }
 
-async fn fill(report: &mut StatusReport, client: &Client) {
-    report.active_transport = None;
-    fill_from_daemon(report, client).await;
+/// A fresh report without the engine's memory, which `--watch` takes from the metrics instead.
+async fn read_without_usage(client: &Client) -> StatusReport {
+    let mut report = StatusReport::new();
+    fill_from_daemon(&mut report, client).await;
     if report.engine == Some(EngineState::Running) {
         match client.get_engine_versions().await {
             Ok(versions) => {
@@ -135,24 +147,41 @@ async fn fill(report: &mut StatusReport, client: &Client) {
             Err(e) => report.docker_error = Some(e.to_string()),
         }
     }
+    report
 }
 
 /// `wisp status --watch`: the status, read again with every metrics sample, and the live
 /// resource use below it.
 pub async fn watch(session: &Session) -> anyhow::Result<()> {
-    let painter = Painter::ansi();
-    let report = gather(session).await;
-    let Ok(Some(client)) = session.connect().await else {
-        print(&render(&report, painter));
-        return Ok(());
-    };
-    let mut samples = stats::subscribe(&client).await?;
     let mut screen = Screen::default();
+    watch_into(session, Painter::ansi(), |text| screen.show(&text)).await
+}
+
+/// [`watch`] with each screen handed to `show`. A wispd that publishes no metrics still gets
+/// its status shown once, followed by the error.
+pub async fn watch_into(
+    session: &Session,
+    painter: Painter,
+    mut show: impl FnMut(String),
+) -> anyhow::Result<()> {
+    let client = match session.connect().await {
+        Ok(Some(client)) => client,
+        Ok(None) | Err(_) => {
+            show(render(&gather(session).await, painter));
+            return Ok(());
+        }
+    };
+    let mut samples = match stats::subscribe(&client).await {
+        Ok(samples) => samples,
+        Err(e) => {
+            show(render(&gather_from(&client).await, painter));
+            return Err(e);
+        }
+    };
+    let mut disks = Screen::default();
     while let Some(sample) = stats::next_sample(&mut samples).await {
-        let mut report = report.clone();
-        fill(&mut report, &client).await;
-        let text = render_watch(&report, &sample, screen.disk(&sample), painter);
-        screen.show(&text);
+        let report = read_without_usage(&client).await;
+        show(render_watch(&report, &sample, disks.disk(&sample), painter));
     }
     Err(ClientError::Disconnected.into())
 }
@@ -195,9 +224,6 @@ async fn fill_from_daemon(report: &mut StatusReport, client: &Client) {
     }
     if let Ok(config) = client.get_config().await {
         report.settings = Some(SettingsSummary::from_config(&config));
-    }
-    if report.engine == Some(EngineState::Running) {
-        report.usage = client.get_stats().await.ok();
     }
 }
 

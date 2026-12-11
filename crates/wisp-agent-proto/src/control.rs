@@ -415,6 +415,10 @@ pub struct CgroupMetrics {
     pub io: IoBytes,
     /// `pids.current`.
     pub pids: u64,
+    /// The inode of the cgroup's directory. The kernel gives every new cgroup a new one, so a
+    /// container that restarted between two readings shows a different id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -707,6 +711,7 @@ mod tests {
                         cpu_usage_usec: 5,
                         io: IoBytes { read: 1, write: 2 },
                         pids: 3,
+                        cgroup_id: Some(4242),
                     },
                     net: Some(NetBytes { rx: 10, tx: 20 }),
                 }],

@@ -11,7 +11,7 @@ use tokio::{
     sync::watch,
     time::{Instant, sleep},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, info, trace, warn};
 use wisp_agent_proto::{Limits, ReclaimMode, Reply as AgentReply, Request, Stats};
 use wisp_core::{
     Config, EngineState,
@@ -26,6 +26,8 @@ use wisp_platform::{
 
 use crate::reclaim::{ReclaimScheduler, Snapshot, Trigger};
 
+/// Runs while the engine runs, also without IPC subscribers: it drives the `oom` event, the
+/// tray's memory and the reclaim (see "The engine poll" in docs/ipc.md, GH-96).
 const STATS_POLL: Duration = Duration::from_secs(10);
 /// WSL hands freed pages back to Windows within 2–6 s (ADR-012).
 const WORKING_SET_DELAY: Duration = Duration::from_secs(10);
@@ -259,7 +261,13 @@ impl<H: EngineHost> ResourceMonitor<H> {
                     continue;
                 }
             }
-            match request_stats(control).await {
+            let started = Instant::now();
+            let polled = request_stats(control).await;
+            trace!(
+                elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "engine poll",
+            );
+            match polled {
                 Ok(stats) => {
                     self.state.set_engine_memory(Some(EngineMemory::of(&stats)));
                     if let Some(event) = oom.observe(&stats) {

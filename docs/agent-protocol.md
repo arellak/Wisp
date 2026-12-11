@@ -140,12 +140,12 @@ On `config`:
 
 `trim` issues `FITRIM` on `/`, the distro's `ext4.vhdx`, in a task of its own, so streams and other requests keep flowing; the answer can come after later requests' answers. `trimmed_bytes` is the kernel's count of discarded free space, which after a fresh mount is all of it, not what the host file shrank by ([disk.md](research/disk.md)). `fs_usage` is `statvfs("/")`, with `used_bytes` counting root-reserved blocks as free, like `df`.
 
-`metrics` reads, in one pass on the control loop, `memory.current`, `memory.max`, `memory.stat`, `cpu.stat`, `io.stat` and `pids.current` of `/wisp` and of each `/wisp/containers/<64 hex digits>` cgroup, the container's `Name` from `/var/lib/docker/containers/<id>/config.v2.json` (re-read only when the file's mtime changes), the interfaces except `lo` in `/proc/<pid>/net/dev` of the container's first process (none when it shares the agent's network namespace), and `MemTotal`, `MemAvailable`, `/proc/loadavg` and `/sys/devices/system/cpu/online`. `at_usec` is the agent's monotonic clock, so wispd computes CPU rates without the carrier's latency. A container that exits while it is read is left out.
+`metrics` reads, in one pass on the control loop, `memory.current`, `memory.max`, `memory.stat`, `cpu.stat`, `io.stat` and `pids.current` of `/wisp` and of each `/wisp/containers/<64 hex digits>` cgroup, the container's `Name` from `/var/lib/docker/containers/<id>/config.v2.json` (re-read only when the file's mtime changes), the interfaces except `lo` in `/proc/<pid>/net/dev` of the container's first process (none when it shares the agent's network namespace), and `MemTotal`, `MemAvailable`, `/proc/loadavg` and `/sys/devices/system/cpu/online`. `at_usec` is the agent's monotonic clock, so wispd computes CPU rates without the carrier's latency. `cgroup_id` is the inode of the cgroup's directory: a restarted container has a new cgroup and so a new id, which tells wispd not to compute a rate across the restart; wispd ignores it when it is missing. A container that exits while it is read is left out.
 
 ```json
 {"metrics":{"at_usec":12000000,"vm":{"mem_total":8589934592,"mem_available":6442450944,"cpus":8,"load":[0.5,0.25,0.0]},
  "engine":{"memory":{"current":314572800,"max":4294967296,"anon":150994944,"file":104857600,"inactive_file":95420416},
-           "cpu_usage_usec":81234000,"io":{"read":52428800,"write":10485760},"pids":41},
+           "cpu_usage_usec":81234000,"io":{"read":52428800,"write":10485760},"pids":41,"cgroup_id":1873},
  "containers":[{"id":"4f1c…","name":"web","usage":{…},"net":{"rx":1296,"tx":648}}]}}
 ```
 

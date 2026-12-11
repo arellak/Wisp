@@ -55,7 +55,7 @@ reclaim = "gentle"             # off | gentle | aggressive: give freed memory ba
 bind_mount_warn_mib = 512      # warn in doctor at this size in MiB per Windows bind source, 0 disables
 manage_context = true          # create the `wisp` docker context and keep it up to date
 serve_default_pipe = false     # also serve \\.\pipe\docker_engine when no other process owns it
-inject_host_docker_internal = true   # add host.docker.internal and gateway.docker.internal to every new container
+inject_host_docker_internal = true   # add host.docker.internal and gateway.docker.internal to every new container and swarm service
 [docker.daemon]                # dockerd settings merged into daemon.json, see below
 
 [ui]
@@ -159,6 +159,7 @@ Containers reach the Windows host as `host.docker.internal` and `gateway.docker.
   - **NAT** (WSL's default): the VM's default gateway, which is the IPv4 address of the `vEthernet (WSL…)` adapter (for example `192.168.208.1`).
   - **Mirrored** (`networkingMode = mirrored`): the VM shares the host's addresses, so wispd uses the guest address that is also a Windows address. WSL hands connections to it to Windows only with `hostAddressLoopback = true` in the `[experimental]` section of `.wslconfig`; wispd logs a warning without it. Not yet verified on a machine in mirrored mode.
 - **Names.** dockerd gets the address as `host-gateway-ip` in `daemon.json`, unless `[docker.daemon]` sets `host-gateway-ip` or `host-gateway-ips`. With `docker.inject_host_docker_internal = true`, the Docker API relay adds `host.docker.internal:host-gateway` and `gateway.docker.internal:host-gateway` to `HostConfig.ExtraHosts` of every `POST /containers/create`: `docker run`, compose and any other client. A name the request maps itself (`--add-host host.docker.internal:10.0.0.5`, in any letter case, `:` or `=`) is kept, and containers that share another container's network (`--network container:…`) get nothing, because dockerd refuses extra hosts there. The switch applies to the next container without a restart. With it off, `--add-host host.docker.internal:host-gateway` still resolves to the Windows host.
+- **Swarm services.** `POST /services/create` and `POST /services/{id}/update` get `host-gateway host.docker.internal` and `host-gateway gateway.docker.internal` in `TaskTemplate.ContainerSpec.Hosts` (`docker service create --host`, compose's `extra_hosts` in `docker stack deploy`). Swarm turns each line into an extra host of the task's container, where dockerd resolves `host-gateway` as for `docker run`. A name the spec maps itself is kept. A service created before Wisp or with the switch off gets the names at its next update, which is a spec change and so replaces its tasks.
 - **Builds.** `RUN` steps do not see the container entries or the distro's `/etc/hosts`; BuildKit writes its own `/etc/hosts`. Pass `--add-host host.docker.internal:host-gateway` to `docker build` (compose: `build.extra_hosts`). Without it, the name goes to WSL's DNS, which answers from the Windows hosts file; Docker Desktop leaves `host.docker.internal` there with the LAN address it saw last.
 
 Limits:

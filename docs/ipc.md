@@ -166,7 +166,7 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 |---|---|
 | `engine_state` | `EngineState` |
 | `log` | `{"level": "error"\|"warn"\|"info"\|"debug"\|"trace", "target": "...", "message": "..."}` |
-| `oom` | `{"kills": 1, "total": 3, "memory_max": 536870912}`: the kernel killed `kills` processes in the engine for going over `resources.memory_max` (`total` since the engine started). wispd checks every 10 s. Since 1.1. |
+| `oom` | `{"kills": 1, "total": 3, "memory_max": 536870912}`: the kernel killed `kills` processes in the engine for going over `resources.memory_max` (`total` since the engine started). wispd checks every 10 s while the engine runs ([engine poll](#the-engine-poll)). Since 1.1. |
 | `show_gui` | `{"page": GuiPage}`, `page` optional; only wisp-gui subscribes. Since 1.2. |
 | `metrics` | `MetricsSample`, every 2 s while at least one client subscribes; see [Resource metrics](#resource-metrics). Since 1.3. |
 
@@ -180,7 +180,7 @@ Events are fanned out through a bounded buffer per topic. A client that falls mo
 
 ### Resource metrics
 
-wispd collects metrics only while at least one connection subscribes to `metrics`; without a subscriber it makes no calls for them (the 10 s poll behind `oom`, the tray and the memory reclaim runs regardless). All subscribers share one sample per 2 s tick. A sample costs one `metrics` request to wisp-agent, which reads `/wisp` and every container cgroup in one pass ([agent-protocol.md](agent-protocol.md#control-messages)), and two process queries on Windows. Per-container numbers come from the container cgroups, not from the Docker stats API: that would be one request per container through the relay, which also counts as engine use and keeps an idle engine running. Collection stops at the first tick without a subscriber; rates start over when it resumes.
+wispd collects metrics only while at least one connection subscribes to `metrics`; without a subscriber it makes no calls for them. The 10 s [engine poll](#the-engine-poll) runs regardless. All subscribers share one sample per 2 s tick. A sample costs one `metrics` request to wisp-agent, which reads `/wisp` and every container cgroup in one pass ([agent-protocol.md](agent-protocol.md#control-messages)), and two process queries on Windows. Per-container numbers come from the container cgroups, not from the Docker stats API: that would be one request per container through the relay, which also counts as engine use and keeps an idle engine running. Collection stops at the first tick without a subscriber; rates start over when it resumes.
 
 ```json
 {"at":1765459200000,
@@ -195,13 +195,23 @@ wispd collects metrics only while at least one connection subscribes to `metrics
  "disk":DiskReport}
 ```
 
-- `cpu_percent` is percent of one core, like `docker stats` (two busy cores are 200). It is missing in the first sample after collection starts, and for a container or engine whose counters went back (a restart).
-- `host.wispd` is wispd itself; `host.vmmem` is `vmmemWSL`, the WSL VM, which also runs the user's other distros.
-- `vm`, `engine` and `containers` are missing while the engine is not running. `engine` is the cgroup `/wisp` (engine and containers). `memory.used` is `current` minus the inactive page cache, which `docker stats` reports as usage; `max` is missing without a limit.
-- `containers` lists every container cgroup under `/wisp/containers` with its full id and the name from dockerd. `block_io` and `net` are totals since the container started; `net` is missing for `--network host`.
+- `cpu_percent` is percent of one core, like `docker stats` (two busy cores are 200). It is missing in the first sample after collection starts, and in the first sample after a container or the engine restarted: the agent reports each cgroup's inode, which is new for a new cgroup, so a restart within one tick is caught even when the new counter has already passed the old one. With an agent that does not report it, only a counter that went back counts as a restart.
+- `host.wispd` is wispd itself; `host.vmmem` is `vmmemWSL`, the WSL VM, which also runs the user's other distros. Either is missing when Windows does not answer the process query.
+- `vm`, `engine` and `containers` are missing while the engine is not running, when its wisp-agent is older than agent protocol 1.2 or did not report its version (it would not answer `metrics`), and in a sample whose `metrics` request failed or took longer than 5 s. CPU rates start over after such a sample. `engine` is the cgroup `/wisp` (engine and containers). `memory.used` is `current` minus the inactive page cache, which `docker stats` reports as usage; `max` is missing without a limit.
+- `containers` lists every container cgroup under `/wisp/containers` with its full id and the name from dockerd; `name` is missing when dockerd's `config.v2.json` cannot be read. `block_io` and `net` are totals since the container started; `net` is missing for `--network host` (the VM's own namespace), for `--network none` (only `lo`) and for a container without a process.
 - `disk` is in every 15th sample (30 s): the `disk_usage` report without `docker system df`.
 
-`wisp stats` shows the samples like `docker stats` (`--no-stream`, `--json`); `wisp status --watch` adds the summary to the status.
+`wisp stats` shows the samples like `docker stats` (`--no-stream`, `--json`); `wisp status --watch` adds the summary to the status and reads the status again with every sample. Against a wispd older than 1.3 it shows the status once, then the error.
+
+### The engine poll
+
+While the engine runs, wispd sends wisp-agent one `stats` request every 10 s, whether or not anyone subscribes. It reads six small files of `/wisp` and has three users: the `oom` event (the `oom_kill` counter in `memory.events`), the engine's memory in the tray's tooltip, and the decision when to [reclaim memory](config.md#memory-reclaim) after a pull or build. While the engine is stopped it does not run.
+
+#41 asks for "no periodic calls without subscribers". wispd reads that as "no metrics sampling without subscribers", and keeps the poll (GH-96):
+
+- Watching `memory.events` in the agent and pushing OOM kills as an event would replace one of the three users only. The tooltip has no hover callback to read the memory on demand, and the reclaim decision needs the page cache at the time the API has gone quiet.
+- While the engine runs, the idle shutdown asks dockerd for its containers every 1–30 s anyway (`engine.idle_timeout` / 5), so the engine is never free of periodic calls while it runs.
+- It is cheap. Measured by `metrics_match_docker_stats_and_cost_little` (`crates/wispd/tests/metrics_wsl.rs`, 2026-12-11, two containers running): one poll takes 2.1 ms from request to answer (median, max 2.4 ms), and over 62 s without subscribers wispd used no CPU time that Windows could measure (its resolution is 15.6 ms), with 7 polls in that window.
 
 ### Showing the GUI
 

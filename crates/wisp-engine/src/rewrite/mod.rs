@@ -8,7 +8,9 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use error::{DockerErrorBody, MountType, REWRITE_ERROR_STATUS, RewriteError};
-pub use host_names::{HOST_GATEWAY, HOST_NAMES, HostNamesRewriter, add_host_names};
+pub use host_names::{
+    HOST_GATEWAY, HOST_NAMES, HostNamesRewriter, add_host_names, add_service_host_names,
+};
 pub use paths::{
     PathRewriter, rewrite_container_create, rewrite_mount, rewrite_service_spec,
     rewrite_volume_create, translate_bind,

@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use super::paths::{field, field_name_matches};
+use super::paths::{field, field_name_matches, fields_mut};
 use super::{ApiRoute, Outcome, RequestRewriter, RewriteError};
 
 /// dockerd replaces it with its `host-gateway-ip`, the Windows host's address (GH-28).
@@ -8,8 +8,9 @@ pub const HOST_GATEWAY: &str = "host-gateway";
 /// The names Docker Desktop resolves to the host in every container.
 pub const HOST_NAMES: [&str; 2] = ["host.docker.internal", "gateway.docker.internal"];
 
-/// Adds `<name>:host-gateway` to `HostConfig.ExtraHosts` on container create for each of
-/// [`HOST_NAMES`] the request does not map itself, while `enabled` returns `true`.
+/// Adds each of [`HOST_NAMES`] the request does not map itself, while `enabled` returns `true`:
+/// to `HostConfig.ExtraHosts` on container create, and to the swarm service's
+/// `TaskTemplate.ContainerSpec.Hosts` on service create and update.
 pub struct HostNamesRewriter<F> {
     enabled: F,
 }
@@ -22,14 +23,17 @@ impl<F: Fn() -> bool + Send + Sync> HostNamesRewriter<F> {
 
 impl<F: Fn() -> bool + Send + Sync> RequestRewriter for HostNamesRewriter<F> {
     fn handles(&self, route: ApiRoute) -> bool {
-        route == ApiRoute::ContainerCreate && (self.enabled)()
+        matches!(
+            route,
+            ApiRoute::ContainerCreate | ApiRoute::ServiceCreate | ApiRoute::ServiceUpdate,
+        ) && (self.enabled)()
     }
 
     fn rewrite(&self, route: ApiRoute, body: &mut Value) -> Result<Outcome, RewriteError> {
-        Ok(if route == ApiRoute::ContainerCreate {
-            add_host_names(body)
-        } else {
-            Outcome::Unchanged
+        Ok(match route {
+            ApiRoute::ContainerCreate => add_host_names(body),
+            ApiRoute::ServiceCreate | ApiRoute::ServiceUpdate => add_service_host_names(body),
+            ApiRoute::VolumeCreate => Outcome::Unchanged,
         })
     }
 }
@@ -76,6 +80,53 @@ pub fn add_host_names(body: &mut Value) -> Outcome {
             .map(|name| Value::String(format!("{name}:{HOST_GATEWAY}"))),
     );
     Outcome::Changed
+}
+
+/// Swarm's `Hosts` entries are `/etc/hosts` lines, `address name [alias…]`; the executor turns
+/// each into the extra host `name:address` of the task's container, so `host-gateway` works
+/// there as well. Specs without a `ContainerSpec` (plugins, network attachments) stay unchanged.
+pub fn add_service_host_names(body: &mut Value) -> Outcome {
+    let Some(spec) = body
+        .as_object_mut()
+        .and_then(|body| fields_mut(body, "TaskTemplate").last())
+        .and_then(Value::as_object_mut)
+        .and_then(|task| fields_mut(task, "ContainerSpec").last())
+        .and_then(Value::as_object_mut)
+    else {
+        return Outcome::Unchanged;
+    };
+    let hosts = last_field_or_insert(spec, "Hosts");
+    if hosts.is_null() {
+        *hosts = Value::Array(Vec::new());
+    }
+    let Some(hosts) = hosts.as_array_mut() else {
+        return Outcome::Unchanged;
+    };
+    let missing: Vec<&str> = HOST_NAMES
+        .into_iter()
+        .filter(|name| {
+            !hosts
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|entry| hosts_line_maps(entry, name))
+        })
+        .collect();
+    if missing.is_empty() {
+        return Outcome::Unchanged;
+    }
+    hosts.extend(
+        missing
+            .into_iter()
+            .map(|name| Value::String(format!("{HOST_GATEWAY} {name}"))),
+    );
+    Outcome::Changed
+}
+
+fn hosts_line_maps(entry: &str, name: &str) -> bool {
+    entry
+        .split_whitespace()
+        .skip(1)
+        .any(|host| host.eq_ignore_ascii_case(name))
 }
 
 /// An entry is `name:address`; the docker CLI also accepts `name=address`.
@@ -240,6 +291,72 @@ mod tests {
         }
         let route = ApiRoute::parse("POST", "/v1.52/volumes/create").unwrap();
         assert!(!rewriter.handles(route));
+    }
+
+    #[test]
+    fn service_specs_get_the_names_as_hosts_lines() {
+        let body = json!({
+            "Name": "web",
+            "TaskTemplate": {"ContainerSpec": {"Image": "nginx", "Hosts": ["10.0.0.5 db"]}},
+        });
+        let rewriter = HostNamesRewriter::new(|| true);
+        for target in [
+            "/v1.52/services/create",
+            "/v1.52/services/abc/update?version=3",
+        ] {
+            let route = ApiRoute::parse("POST", target).unwrap();
+            assert!(rewriter.handles(route), "{target}");
+            let mut body = body.clone();
+            assert_eq!(
+                rewriter.rewrite(route, &mut body).unwrap(),
+                Outcome::Changed
+            );
+            assert_eq!(
+                body["TaskTemplate"]["ContainerSpec"]["Hosts"],
+                json!([
+                    "10.0.0.5 db",
+                    "host-gateway host.docker.internal",
+                    "host-gateway gateway.docker.internal",
+                ]),
+                "{target}",
+            );
+        }
+    }
+
+    #[test]
+    fn service_specs_keep_their_own_mappings_and_odd_shapes() {
+        let mut mapped = json!({"TaskTemplate": {"ContainerSpec": {"Hosts": [
+            "192.168.1.20 HOST.docker.internal",
+            "10.0.0.1 gw gateway.docker.internal",
+        ]}}});
+        let before = mapped.clone();
+        assert_eq!(add_service_host_names(&mut mapped), Outcome::Unchanged);
+        assert_eq!(mapped, before);
+
+        let mut missing = json!({"taskTemplate": {"containerSpec": {"Image": "alpine"}}});
+        assert_eq!(add_service_host_names(&mut missing), Outcome::Changed);
+        assert_eq!(
+            missing["taskTemplate"]["containerSpec"]["Hosts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+        );
+
+        for body in [
+            json!({"TaskTemplate": {"PluginSpec": {"Name": "x"}}}),
+            json!({"TaskTemplate": {"ContainerSpec": {"Hosts": "1.2.3.4 a"}}}),
+            json!({"Name": "no-template"}),
+            json!([]),
+        ] {
+            let mut after = body.clone();
+            assert_eq!(
+                add_service_host_names(&mut after),
+                Outcome::Unchanged,
+                "{body}"
+            );
+            assert_eq!(after, body);
+        }
     }
 
     #[test]
