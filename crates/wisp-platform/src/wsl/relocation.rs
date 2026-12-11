@@ -23,6 +23,10 @@ pub enum MoveError {
     #[error("the engine distro is running. Stop it and exit wispd before moving the disk")]
     Running,
     #[error(
+        "WSL still holds the disk at {0}. The original disk is registered there. Retry with a new destination after WSL releases the disk, for example after a normal Windows restart"
+    )]
+    Attached(PathBuf),
+    #[error(
         "cannot verify the engine disk after a move from {0} to {1}. Check the WSL registration and VHDX before restarting"
     )]
     Unverified(PathBuf, PathBuf),
@@ -140,7 +144,12 @@ pub async fn move_disk(paths: &Paths, distro: &DistroName, target: &Path) -> Res
     let result = cli::move_distro(distro, target).await;
     let actual = install_dir(paths, distro)?;
     write_atomic(&path, encode(&actual)?.as_bytes())?;
-    result?;
+    if let Err(error) = result {
+        if error.has_code("ERROR_SHARING_VIOLATION") && lxss::same_dir(&actual, &source) {
+            return Err(MoveError::Attached(source));
+        }
+        return Err(error.into());
+    }
     if !lxss::same_dir(&actual, target) {
         return Err(MoveError::Unverified(source, target.to_owned()));
     }
