@@ -217,7 +217,13 @@ It applies at the next engine start. The backend is experimental in Docker Engin
 - **IPv6 networks** (`docker network create --ipv6`, `enable_ipv6` in compose) fail with `IPv6 global forwarding is disabled`, because neither dockerd nor Wisp enables IPv6 forwarding with this backend. The default bridge has no IPv6 and is not affected.
 - The `FORWARD` chain's policy is left alone.
 
-On WSL, every distro shares one network namespace, so either backend's rules, the `docker0` bridge and the forwarding switch are visible to the user's other distros as well, and they stay until the WSL VM restarts.
+### Sharing the WSL network with Docker Desktop
+
+In WSL 2 NAT mode, the Linux network namespace is shared. The `docker0` bridge, forwarding switches and firewall rules described above are visible to other distros. Stopping Wisp does not restore a saved copy of the network. Wisp cannot safely undo another engine's rules or disable forwarding that another distro needs. Some state can persist until the VM exits. The exact rules left after shutdown have not been measured across both backends.
+
+Wisp and Docker Desktop can both be installed. Wisp uses a separate Docker context and named pipe, but those do not isolate ports or Linux networking. Running both engines concurrently in the shared namespace can cause bridge, forwarding and firewall conflicts. For predictable networking, run one engine at a time. Use `wisp doctor` to check the active context and `docker --context wisp ps` to query Wisp explicitly.
+
+**Current decision** ([#98](https://github.com/arellak/Wisp/issues/98)). Keep the shared network for the WSL backend. The private network namespace used by `cargo xtask agent-acceptance --isolated-network` isolates the test engine and skips image pulls. It does not provide production outbound connectivity or Windows port forwarding. Revisit isolation when an independent network path supports DNS, image pulls, published TCP and UDP ports and access to the host. Verify those features and teardown in disposable environments before changing the default.
 
 ### Keys Wisp owns
 
