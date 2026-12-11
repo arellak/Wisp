@@ -57,7 +57,7 @@ Every control message is a JSON object with a `type`.
            "limits":{"memory_max":2147483648,"swap_max":0}}}
 ```
 
-- `engine.daemon` holds user overrides for `daemon.json` (`docker.daemon` in config.toml). They are merged over the agent's defaults. Keys the agent manages are ignored with a warning: `hosts`, `containerd`, `cgroup-parent`, and a `native.cgroupdriver` entry in `exec-opts`.
+- `engine.daemon` holds the user's `daemon.json` settings (`[docker.daemon]` in config.toml). Both sides merge them with `wisp_agent_proto::daemon::merge` ([config.md](config.md#engine-settings-dockerdaemon) has the keys and the precedence). Settings that set a key Wisp owns (`hosts`, `containerd`, `cgroup-parent`, `data-root`, `native.cgroupdriver` in `exec-opts`, `containerd-snapshotter` in `features`) or carry invalid values make the agent answer `start_failed` (`invalid_argument`) before it touches cgroups; wispd validates them before it sends `config`.
 - `engine.limits` (all optional, absent means `max`): `memory_max`, `swap_max` and `memory_high` in bytes, `cpus` as a float. `memory_high` is only accepted with `swap_max > 0` and applies to containers only ([ADR-012](adr/012-resource-limits-and-reclaim.md)).
 
 `request` is `{"name": …, "params": …}`:
@@ -68,6 +68,7 @@ Every control message is a JSON object with a `type`.
 | `stats` | – | `stats` |
 | `reclaim` | `"light"` or `"full"` | `reclaim` |
 | `apply_limits` | limits as in `config` | `ok` |
+| `apply_daemon` | `daemon.json` settings as `engine.daemon` | `daemon`: `{"mode": "unchanged" \| "reload" \| "restart", "changed": [keys]}` |
 | `shutdown` | `{"timeout_ms": u64}` | `ok`, then `exiting` |
 
 ### agent → wispd
@@ -115,9 +116,11 @@ On `config`:
    - It kills whatever a previous agent left in `/wisp`, creates `/wisp`, `/wisp/engine` and `/wisp/containers`, enables the four controllers in `/wisp` and `/wisp/containers`, moves itself into `/wisp/engine` (containerd and dockerd inherit it), sets `memory.low` of `/wisp/engine` to 64 MiB and writes the limits from `config`.
    - On shutdown it moves itself back to its original cgroup, writes `cgroup.kill` on `/wisp`, removes the subtree and disables exactly the controllers it enabled.
    - runc (cgroupfs driver) additionally enables `cpuset`, `hugetlb` and `rdma` along the path to each container, including the root's `cgroup.subtree_control`. The agent leaves those; on WSL they disappear with the distro's cgroup when the distro stops.
-3. **daemon.json.** It renders `/etc/docker/daemon.json` from its defaults (the same as the image's file), the `engine.daemon` overrides and the managed keys: `hosts: ["unix:///var/run/docker.sock"]`, `containerd: /run/containerd/containerd.sock`, `cgroup-parent: /wisp/containers`, `exec-opts: native.cgroupdriver=cgroupfs`.
+3. **daemon.json.** It renders `/etc/docker/daemon.json` with `daemon::render`: the defaults (the same as the image's file), the `engine.daemon` settings and the owned keys `hosts: ["unix:///var/run/docker.sock"]`, `containerd: /run/containerd/containerd.sock`, `cgroup-parent: /wisp/containers`, `data-root: /var/lib/docker`, `exec-opts: native.cgroupdriver=cgroupfs` and `features.containerd-snapshotter: false`, with sorted keys.
 4. **Engine.** It starts `containerd`, waits until its socket accepts connections, then `dockerd --config-file /etc/docker/daemon.json`, and waits until `/_ping` answers. Both run with a clean environment (`PATH`, `HOME=/root`, `TMPDIR=/tmp`) and their output becomes `log` events. `oom_score_adj` is -999 for the agent and containerd and -500 for dockerd; containers keep dockerd's default of 0.
 5. **Supervision.** A crashed component restarts after 100 ms, doubling per crash within 60 s up to 5 s. The 6th crash within 60 s, or the 6th start in a row that never got ready (60 s readiness timeout), leaves it `failed`. When containerd restarts, dockerd reconnects by itself.
 6. **Shutdown** (`shutdown`, EOF on the control channel, SIGTERM, SIGINT): SIGTERM to dockerd, which stops the containers; SIGKILL after the timeout. Then SIGTERM to containerd, SIGKILL after 10 s. Then the cgroup cleanup above, `exiting`, and exit code 0.
+
+`apply_daemon` compares the new settings with the applied ones (`daemon::classify`). When every changed key is reloadable, the agent rewrites `daemon.json` and sends dockerd SIGHUP. Otherwise it changes nothing and answers `restart`: wispd restarts the engine after the user confirmed, and the new `config` carries the settings. Invalid settings are answered with `invalid_argument`.
 
 `reclaim`, `stats` and `apply_limits` work as described in ADR-012; the policy of when to reclaim belongs to wispd (#39), and the defaults for the limits to #38. The agent does not reap orphans when it runs as PID 1 itself; under an own VM, start it as `tini -- wisp-agent serve` (`tini` is in the image).

@@ -2,6 +2,7 @@
 //! The format is described in `docs/agent-protocol.md`.
 
 pub mod control;
+pub mod daemon;
 mod duration;
 pub mod mux;
 pub mod preamble;
@@ -14,6 +15,7 @@ pub use control::{
     PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode, ReclaimReport, Reply, Request,
     RequestId, Stats, Versions,
 };
+pub use daemon::{ApplyMode, DaemonChange, DaemonConfigError, DaemonSettings, OwnedKey};
 pub use mux::{
     CARRIER_MAGIC, Frame, FrameDecoder, FrameHeader, FrameKind, HEADER_LEN, INITIAL_WINDOW,
     MAX_DATA_LEN, MAX_PAYLOAD_LEN, MuxError, ResetCode, StreamId, Target, check_magic,

@@ -15,8 +15,6 @@ pub const CONTROLLERS: [&str; 4] = ["cpu", "memory", "pids", "io"];
 pub const WISP: &str = "wisp";
 pub const ENGINE: &str = "wisp/engine";
 pub const CONTAINERS: &str = "wisp/containers";
-/// dockerd's `cgroup-parent`, as a path below the cgroup2 mount.
-pub const CGROUP_PARENT: &str = "/wisp/containers";
 pub const COMPACT_MEMORY: &str = "/proc/sys/vm/compact_memory";
 
 const MIB: u64 = 1024 * 1024;
@@ -356,6 +354,14 @@ mod tests {
         fs::write(dir.path().join("cgroup.subtree_control"), "memory\n").unwrap();
         fs::create_dir(dir.path().join("non-systemd")).unwrap();
         dir
+    }
+
+    #[test]
+    fn dockerd_cgroup_parent_is_the_containers_group() {
+        assert_eq!(
+            wisp_agent_proto::daemon::CGROUP_PARENT,
+            format!("/{CONTAINERS}"),
+        );
     }
 
     #[test]

@@ -4,7 +4,11 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{duration::millis, token::Token};
+use crate::{
+    daemon::{DaemonChange, DaemonSettings},
+    duration::millis,
+    token::Token,
+};
 
 pub type RequestId = u64;
 
@@ -86,10 +90,9 @@ pub struct AgentConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct EngineSettings {
-    /// User overrides merged over the agent's `daemon.json` defaults (`docker.daemon` in
-    /// config.toml). Keys the agent manages (`hosts`, `cgroup-parent`, `containerd`, the
-    /// cgroup driver in `exec-opts`) are ignored with a warning.
-    pub daemon: serde_json::Map<String, serde_json::Value>,
+    /// `[docker.daemon]` from config.toml, merged with `daemon::merge`. Settings that touch
+    /// a key Wisp owns make the start fail.
+    pub daemon: DaemonSettings,
     pub limits: Limits,
 }
 
@@ -146,6 +149,10 @@ pub enum Request {
     Stats,
     Reclaim(ReclaimMode),
     ApplyLimits(Limits),
+    /// New `[docker.daemon]` settings for the running engine. The agent rewrites
+    /// `daemon.json` and sends dockerd SIGHUP when every changed key is reloadable; otherwise
+    /// it changes nothing and answers `restart`.
+    ApplyDaemon(Box<DaemonSettings>),
     /// Stop dockerd (it stops containers), then containerd, then exit. The reply comes first;
     /// processes still running after `timeout` are killed.
     Shutdown {
@@ -177,6 +184,7 @@ pub enum Reply {
     Health(Health),
     Stats(Stats),
     Reclaim(ReclaimReport),
+    Daemon(DaemonChange),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -441,8 +449,10 @@ mod tests {
 
     #[test]
     fn host_messages_round_trip() {
-        let mut daemon = serde_json::Map::new();
-        daemon.insert("registry-mirrors".to_owned(), json!(["https://m.example"]));
+        let daemon = DaemonSettings {
+            registry_mirrors: Some(vec!["https://m.example".to_owned()]),
+            ..DaemonSettings::default()
+        };
         round_trip(&HostMessage::Config(Box::new(AgentConfig {
             protocol_version: PROTOCOL_VERSION,
             token: Token::from_bytes([1; TOKEN_LEN]),
@@ -462,6 +472,7 @@ mod tests {
             Request::Stats,
             Request::Reclaim(ReclaimMode::Full),
             Request::ApplyLimits(Limits::default()),
+            Request::ApplyDaemon(Box::default()),
             Request::Shutdown {
                 timeout: Duration::from_secs(20),
             },
@@ -528,6 +539,29 @@ mod tests {
             serde_json::to_value(&ok).unwrap(),
             json!({"type": "response", "id": 2, "result": "ok"}),
         );
+        let apply = HostMessage::Request {
+            id: 3,
+            request: Request::ApplyDaemon(Box::new(DaemonSettings {
+                debug: Some(true),
+                ..DaemonSettings::default()
+            })),
+        };
+        assert_eq!(
+            serde_json::to_value(&apply).unwrap(),
+            json!({"type": "request", "id": 3, "request": {"name": "apply_daemon", "params": {"debug": true}}}),
+        );
+        let applied = AgentMessage::Response {
+            id: 3,
+            outcome: Outcome::Result(Reply::Daemon(DaemonChange {
+                mode: crate::daemon::ApplyMode::Reload,
+                changed: vec!["debug".to_owned()],
+            })),
+        };
+        assert_eq!(
+            serde_json::to_value(&applied).unwrap(),
+            json!({"type": "response", "id": 3, "result": {"daemon": {"mode": "reload", "changed": ["debug"]}}}),
+        );
+        round_trip(&applied);
     }
 
     #[test]

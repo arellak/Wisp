@@ -9,9 +9,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockAddr, VsockListener, VsockStream};
-use wisp_agent_proto::{PREAMBLE_LEN, Preamble, PreambleKind, Token};
+use wisp_agent_proto::{PREAMBLE_LEN, Preamble, PreambleKind, Token, daemon::DOCKER_SOCKET};
 
-use crate::{daemon_json::DOCKER_SOCKET, log::Logger};
+use crate::log::Logger;
 
 const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(2);
 const COPY_BUFFER: usize = 256 * 1024;

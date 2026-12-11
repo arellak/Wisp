@@ -1,0 +1,876 @@
+//! dockerd's `daemon.json`: the user's settings (`[docker.daemon]` in config.toml), Wisp's
+//! defaults and the keys Wisp owns. wispd validates and classifies changes with it, the agent
+//! renders the file with it, so both sides agree on the result.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    net::IpAddr,
+};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+
+pub const DOCKER_SOCKET: &str = "/var/run/docker.sock";
+pub const CONTAINERD_SOCKET: &str = "/run/containerd/containerd.sock";
+/// dockerd's `cgroup-parent`, as a path below the cgroup2 mount (ADR-012).
+pub const CGROUP_PARENT: &str = "/wisp/containers";
+pub const DATA_ROOT: &str = "/var/lib/docker";
+
+const CGROUP_DRIVER_OPT: &str = "native.cgroupdriver";
+const CGROUP_DRIVER: &str = "cgroupfs";
+const CONTAINERD_SNAPSHOTTER: &str = "containerd-snapshotter";
+const LOG_OPTS: &str = "log-opts";
+
+/// Keys dockerd re-reads on SIGHUP, from the dockerd reference ("Configuration reload
+/// behavior"). `features` is listed there too, but the builder and the image store read it
+/// only at start, so a change to it restarts the engine.
+pub const RELOADABLE_KEYS: [&str; 12] = [
+    "authorization-plugins",
+    "debug",
+    "default-runtime",
+    "insecure-registries",
+    "labels",
+    "live-restore",
+    "max-concurrent-downloads",
+    "max-concurrent-uploads",
+    "max-download-attempts",
+    "registry-mirrors",
+    "runtimes",
+    "shutdown-timeout",
+];
+
+/// A `daemon.json` setting that Wisp sets itself and refuses to take from the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OwnedKey {
+    Hosts,
+    Containerd,
+    CgroupParent,
+    DataRoot,
+    CgroupDriver,
+    ContainerdSnapshotter,
+}
+
+impl OwnedKey {
+    pub const ALL: [Self; 6] = [
+        Self::Hosts,
+        Self::Containerd,
+        Self::CgroupParent,
+        Self::DataRoot,
+        Self::CgroupDriver,
+        Self::ContainerdSnapshotter,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Hosts => "hosts",
+            Self::Containerd => "containerd",
+            Self::CgroupParent => "cgroup-parent",
+            Self::DataRoot => "data-root",
+            Self::CgroupDriver => "exec-opts: native.cgroupdriver",
+            Self::ContainerdSnapshotter => "features.containerd-snapshotter",
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Hosts => {
+                "dockerd listens only on unix:///var/run/docker.sock and wispd relays it; another \
+                 listener would bypass the relay or expose the engine without authentication"
+            }
+            Self::Containerd => "wisp-agent starts containerd and points dockerd at its socket",
+            Self::CgroupParent => {
+                "containers must run below /wisp/containers so the memory and CPU limits apply \
+                 (ADR-012)"
+            }
+            Self::DataRoot => {
+                "images and volumes live in /var/lib/docker; engine upgrades and the Docker \
+                 Desktop migration rely on it (ADR-010)"
+            }
+            Self::CgroupDriver => "the distro has no systemd, runc uses the cgroupfs driver",
+            Self::ContainerdSnapshotter => {
+                "Wisp keeps the classic overlay2 image store so migrated images load unchanged \
+                 (ADR-010)"
+            }
+        }
+    }
+
+    fn top_level(self) -> Option<&'static str> {
+        match self {
+            Self::Hosts | Self::Containerd | Self::CgroupParent | Self::DataRoot => {
+                Some(self.key())
+            }
+            Self::CgroupDriver | Self::ContainerdSnapshotter => None,
+        }
+    }
+}
+
+impl fmt::Display for OwnedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DaemonConfigError {
+    #[error("`{0}` is set by Wisp and cannot be overridden: {reason}", reason = .0.reason())]
+    Owned(OwnedKey),
+    #[error("`{key}` is invalid: {reason}")]
+    Invalid { key: String, reason: String },
+}
+
+impl DaemonConfigError {
+    fn invalid(key: &str, reason: impl fmt::Display) -> Self {
+        Self::Invalid {
+            key: key.to_owned(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonLogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+}
+
+/// One entry of `default-address-pools`: networks are cut from `base` in blocks of `/size`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddressPool {
+    pub base: String,
+    pub size: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct BuilderSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc: Option<BuilderGc>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct BuilderGc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// A size such as `20GB`.
+    #[serde(
+        default,
+        rename = "defaultKeepStorage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_keep_storage: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+macro_rules! daemon_settings {
+    ($($(#[$doc:meta])* $field:ident: $ty:ty => $key:literal,)+) => {
+        /// The user's `daemon.json` overrides. Common keys are typed; every other key passes
+        /// through `extra` unchanged. On the wire and in config.toml it is one flat object.
+        #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+        #[serde(try_from = "Map<String, Value>", into = "Map<String, Value>")]
+        pub struct DaemonSettings {
+            $($(#[$doc])* pub $field: Option<$ty>,)+
+            pub extra: Map<String, Value>,
+        }
+
+        impl TryFrom<Map<String, Value>> for DaemonSettings {
+            type Error = DaemonConfigError;
+
+            fn try_from(mut map: Map<String, Value>) -> Result<Self, Self::Error> {
+                Ok(Self {
+                    $($field: take(&mut map, $key)?,)+
+                    extra: map,
+                })
+            }
+        }
+
+        impl From<DaemonSettings> for Map<String, Value> {
+            fn from(settings: DaemonSettings) -> Self {
+                let mut map = settings.extra;
+                $(
+                    if let Some(value) = settings.$field {
+                        map.insert($key.to_owned(), to_json(&value));
+                    }
+                )+
+                map
+            }
+        }
+    };
+}
+
+daemon_settings! {
+    registry_mirrors: Vec<String> => "registry-mirrors",
+    insecure_registries: Vec<String> => "insecure-registries",
+    log_driver: String => "log-driver",
+    /// Replaces Wisp's default log options as a whole. Values are strings, as dockerd wants.
+    log_opts: BTreeMap<String, String> => "log-opts",
+    log_level: DaemonLogLevel => "log-level",
+    debug: bool => "debug",
+    experimental: bool => "experimental",
+    live_restore: bool => "live-restore",
+    /// Merged key by key with Wisp's features.
+    features: BTreeMap<String, bool> => "features",
+    dns: Vec<IpAddr> => "dns",
+    dns_opts: Vec<String> => "dns-opts",
+    dns_search: Vec<String> => "dns-search",
+    default_address_pools: Vec<AddressPool> => "default-address-pools",
+    max_concurrent_downloads: u32 => "max-concurrent-downloads",
+    max_concurrent_uploads: u32 => "max-concurrent-uploads",
+    storage_driver: String => "storage-driver",
+    /// Kept apart from the cgroup driver, which Wisp appends.
+    exec_opts: Vec<String> => "exec-opts",
+    builder: BuilderSettings => "builder",
+}
+
+fn take<T: DeserializeOwned>(
+    map: &mut Map<String, Value>,
+    key: &str,
+) -> Result<Option<T>, DaemonConfigError> {
+    map.remove(key)
+        .map(|value| serde_json::from_value(value).map_err(|e| DaemonConfigError::invalid(key, e)))
+        .transpose()
+}
+
+fn to_json<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value)
+        .expect("daemon settings hold only strings, numbers, booleans, lists and string maps")
+}
+
+impl DaemonSettings {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Checks the settings and returns them normalized: keys with a typed field that were
+    /// put into `extra` move into their field.
+    pub fn validated(&self) -> Result<Self, DaemonConfigError> {
+        let settings = Self::try_from(Map::from(self.clone()))?;
+        settings.check()?;
+        Ok(settings)
+    }
+
+    pub fn validate(&self) -> Result<(), DaemonConfigError> {
+        self.validated().map(drop)
+    }
+
+    fn check(&self) -> Result<(), DaemonConfigError> {
+        for owned in OwnedKey::ALL {
+            if owned
+                .top_level()
+                .is_some_and(|key| self.extra.contains_key(key))
+            {
+                return Err(DaemonConfigError::Owned(owned));
+            }
+        }
+        if self
+            .features
+            .as_ref()
+            .is_some_and(|f| f.contains_key(CONTAINERD_SNAPSHOTTER))
+        {
+            return Err(DaemonConfigError::Owned(OwnedKey::ContainerdSnapshotter));
+        }
+        if self
+            .exec_opts
+            .iter()
+            .flatten()
+            .any(|opt| opt.trim_start().starts_with(CGROUP_DRIVER_OPT))
+        {
+            return Err(DaemonConfigError::Owned(OwnedKey::CgroupDriver));
+        }
+        for (key, value) in &self.extra {
+            if contains_null(value) {
+                return Err(DaemonConfigError::invalid(
+                    key,
+                    "null is not allowed; remove the key instead",
+                ));
+            }
+        }
+        for mirror in self.registry_mirrors.iter().flatten() {
+            check_mirror(mirror)?;
+        }
+        for registry in self.insecure_registries.iter().flatten() {
+            check_insecure_registry(registry)?;
+        }
+        if let Some(driver) = &self.log_driver {
+            check_word("log-driver", driver)?;
+        }
+        if let Some(driver) = &self.storage_driver {
+            check_word("storage-driver", driver)?;
+        }
+        if self
+            .features
+            .iter()
+            .flatten()
+            .any(|(name, _)| name.is_empty())
+        {
+            return Err(DaemonConfigError::invalid(
+                "features",
+                "feature names must not be empty",
+            ));
+        }
+        for pool in self.default_address_pools.iter().flatten() {
+            check_pool(pool)?;
+        }
+        for (key, value) in [
+            ("max-concurrent-downloads", self.max_concurrent_downloads),
+            ("max-concurrent-uploads", self.max_concurrent_uploads),
+        ] {
+            if value == Some(0) {
+                return Err(DaemonConfigError::invalid(key, "must be at least 1"));
+            }
+        }
+        if let Some(keep) = self
+            .builder
+            .as_ref()
+            .and_then(|b| b.gc.as_ref())
+            .and_then(|gc| gc.default_keep_storage.as_deref())
+            && !keep.trim_start().starts_with(|c: char| c.is_ascii_digit())
+        {
+            return Err(DaemonConfigError::invalid(
+                "builder.gc.defaultKeepStorage",
+                format!("{keep:?} is not a size such as \"20GB\""),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn contains_null(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.iter().any(contains_null),
+        Value::Object(map) => map.values().any(contains_null),
+        _ => false,
+    }
+}
+
+fn check_word(key: &str, value: &str) -> Result<(), DaemonConfigError> {
+    if value.is_empty() || value.contains(char::is_whitespace) {
+        return Err(DaemonConfigError::invalid(
+            key,
+            format!("{value:?} must be a non-empty name without spaces"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_mirror(mirror: &str) -> Result<(), DaemonConfigError> {
+    let valid = match mirror.split_once("://") {
+        Some((scheme, rest)) => {
+            matches!(scheme, "http" | "https")
+                && !rest.is_empty()
+                && !rest.starts_with('/')
+                && !mirror.contains(char::is_whitespace)
+        }
+        None => false,
+    };
+    if !valid {
+        return Err(DaemonConfigError::invalid(
+            "registry-mirrors",
+            format!("{mirror:?} must be an http:// or https:// URL"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_insecure_registry(registry: &str) -> Result<(), DaemonConfigError> {
+    let host = registry
+        .strip_prefix("http://")
+        .or_else(|| registry.strip_prefix("https://"))
+        .unwrap_or(registry);
+    if host.is_empty() || host.contains("://") || host.contains(char::is_whitespace) {
+        return Err(DaemonConfigError::invalid(
+            "insecure-registries",
+            format!("{registry:?} must be a host[:port] or a CIDR such as 10.0.0.0/8"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_pool(pool: &AddressPool) -> Result<(), DaemonConfigError> {
+    let invalid = |reason: String| DaemonConfigError::invalid("default-address-pools", reason);
+    let (address, prefix) = pool
+        .base
+        .split_once('/')
+        .ok_or_else(|| invalid(format!("base {:?} must be a CIDR", pool.base)))?;
+    let address: IpAddr = address
+        .parse()
+        .map_err(|_| invalid(format!("base {:?} must be a CIDR", pool.base)))?;
+    let prefix: u8 = prefix
+        .parse()
+        .map_err(|_| invalid(format!("base {:?} must be a CIDR", pool.base)))?;
+    let bits = if address.is_ipv4() { 32 } else { 128 };
+    if prefix > bits {
+        return Err(invalid(format!("base {:?} must be a CIDR", pool.base)));
+    }
+    if pool.size < prefix || pool.size > bits {
+        return Err(invalid(format!(
+            "size {} must be between the prefix of {} and {bits}",
+            pool.size, pool.base,
+        )));
+    }
+    Ok(())
+}
+
+/// Wisp's defaults, the same as the image's `/etc/docker/daemon.json` without the owned keys.
+fn defaults() -> Map<String, Value> {
+    Map::from_iter([
+        ("storage-driver".to_owned(), json!("overlay2")),
+        ("log-driver".to_owned(), json!("local")),
+        (
+            LOG_OPTS.to_owned(),
+            json!({"max-size": "10m", "max-file": "3"}),
+        ),
+    ])
+}
+
+/// The complete `daemon.json`, with keys sorted.
+///
+/// Precedence: Wisp's defaults, then the user's settings (top-level keys replace the default;
+/// `features` merges key by key; a `log-driver` without `log-opts` drops the default
+/// `log-opts`), then the owned keys. Settings that try to change an owned key are rejected.
+pub fn merge(user: &DaemonSettings) -> Result<Map<String, Value>, DaemonConfigError> {
+    let mut user = user.validated()?;
+    let mut features = user.features.take().unwrap_or_default();
+    let mut exec_opts = user.exec_opts.take().unwrap_or_default();
+
+    let mut config = defaults();
+    if user.log_driver.is_some() && user.log_opts.is_none() {
+        config.remove(LOG_OPTS);
+    }
+    config.extend(Map::from(user));
+
+    features.insert(CONTAINERD_SNAPSHOTTER.to_owned(), false);
+    exec_opts.push(format!("{CGROUP_DRIVER_OPT}={CGROUP_DRIVER}"));
+    config.insert("features".to_owned(), to_json(&features));
+    config.insert("exec-opts".to_owned(), to_json(&exec_opts));
+    config.insert(
+        OwnedKey::Hosts.key().to_owned(),
+        json!([format!("unix://{DOCKER_SOCKET}")]),
+    );
+    config.insert(
+        OwnedKey::Containerd.key().to_owned(),
+        json!(CONTAINERD_SOCKET),
+    );
+    config.insert(
+        OwnedKey::CgroupParent.key().to_owned(),
+        json!(CGROUP_PARENT),
+    );
+    config.insert(OwnedKey::DataRoot.key().to_owned(), json!(DATA_ROOT));
+
+    Ok(sorted_map(config))
+}
+
+/// The text of `/etc/docker/daemon.json`: pretty-printed, keys sorted, with a final newline.
+pub fn render(user: &DaemonSettings) -> Result<String, DaemonConfigError> {
+    let config = merge(user)?;
+    Ok(format!("{:#}\n", Value::Object(config)))
+}
+
+fn sorted_map(map: Map<String, Value>) -> Map<String, Value> {
+    let entries: BTreeMap<String, Value> = map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+    entries.into_iter().collect()
+}
+
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(sorted_map(map)),
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
+/// How a settings change reaches a running engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyMode {
+    Unchanged,
+    /// dockerd re-reads `daemon.json` on SIGHUP; containers keep running.
+    Reload,
+    /// dockerd reads the change only at start: the engine must restart (after the user
+    /// confirmed), or the change waits for the next start.
+    Restart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonChange {
+    pub mode: ApplyMode,
+    /// Top-level `daemon.json` keys whose rendered value differs, sorted.
+    pub changed: Vec<String>,
+}
+
+/// Compares what `daemon.json` would contain before and after a change. Fails when `new`
+/// is invalid; an invalid `old` counts as a change of every key.
+pub fn classify(
+    old: &DaemonSettings,
+    new: &DaemonSettings,
+) -> Result<DaemonChange, DaemonConfigError> {
+    let new = merge(new)?;
+    let old = merge(old).unwrap_or_default();
+    let changed: Vec<String> = old
+        .keys()
+        .chain(new.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|key| old.get(*key) != new.get(*key))
+        .cloned()
+        .collect();
+    let mode = if changed.is_empty() {
+        ApplyMode::Unchanged
+    } else if changed
+        .iter()
+        .all(|key| RELOADABLE_KEYS.contains(&key.as_str()))
+    {
+        ApplyMode::Reload
+    } else {
+        ApplyMode::Restart
+    };
+    Ok(DaemonChange { mode, changed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(value: Value) -> DaemonSettings {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn parse(value: Value) -> Result<DaemonSettings, String> {
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn typed_keys_parse_and_the_rest_passes_through() {
+        let s = settings(json!({
+            "registry-mirrors": ["https://mirror.example"],
+            "log-opts": {"max-size": "20m"},
+            "features": {"buildkit": true},
+            "dns": ["1.1.1.1", "2606:4700:4700::1111"],
+            "default-address-pools": [{"base": "172.80.0.0/16", "size": 24}],
+            "builder": {"gc": {"enabled": true, "defaultKeepStorage": "20GB", "policy": []}},
+            "labels": ["team=core"],
+        }));
+        assert_eq!(
+            s.registry_mirrors.as_deref(),
+            Some(&["https://mirror.example".to_owned()][..]),
+        );
+        assert!(s.features.as_ref().unwrap()["buildkit"]);
+        assert_eq!(s.dns.as_ref().unwrap().len(), 2);
+        let gc = s.builder.as_ref().unwrap().gc.as_ref().unwrap();
+        assert_eq!(gc.enabled, Some(true));
+        assert_eq!(gc.extra["policy"], json!([]));
+        assert_eq!(s.extra.keys().collect::<Vec<_>>(), ["labels"]);
+        let back = serde_json::to_value(&s).unwrap();
+        assert_eq!(settings(back), s);
+    }
+
+    #[test]
+    fn wrong_types_for_typed_keys_name_the_key() {
+        let cases = [
+            (
+                json!({"registry-mirrors": "https://m.example"}),
+                "registry-mirrors",
+            ),
+            (json!({"log-opts": {"max-file": 3}}), "log-opts"),
+            (json!({"features": {"buildkit": "yes"}}), "features"),
+            (json!({"dns": ["not-an-ip"]}), "dns"),
+            (json!({"debug": "true"}), "debug"),
+            (json!({"log-level": "verbose"}), "log-level"),
+            (
+                json!({"max-concurrent-downloads": -1}),
+                "max-concurrent-downloads",
+            ),
+            (
+                json!({"default-address-pools": [{"base": "10.0.0.0/8"}]}),
+                "default-address-pools",
+            ),
+            (json!({"exec-opts": "native.umask=normal"}), "exec-opts"),
+        ];
+        for (value, key) in cases {
+            let error = parse(value.clone()).unwrap_err();
+            assert!(
+                error.contains(&format!("`{key}` is invalid")),
+                "{value}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn owned_keys_are_rejected_with_the_key_and_the_reason() {
+        let cases = [
+            (json!({"hosts": ["tcp://0.0.0.0:2375"]}), OwnedKey::Hosts),
+            (
+                json!({"hosts": ["unix:///var/run/docker.sock"]}),
+                OwnedKey::Hosts,
+            ),
+            (json!({"containerd": "/run/x.sock"}), OwnedKey::Containerd),
+            (
+                json!({"cgroup-parent": "/elsewhere"}),
+                OwnedKey::CgroupParent,
+            ),
+            (json!({"data-root": "/mnt/c/docker"}), OwnedKey::DataRoot),
+            (
+                json!({"exec-opts": ["native.umask=normal", "native.cgroupdriver=systemd"]}),
+                OwnedKey::CgroupDriver,
+            ),
+            (
+                json!({"features": {"containerd-snapshotter": true}}),
+                OwnedKey::ContainerdSnapshotter,
+            ),
+        ];
+        for (value, owned) in cases {
+            let error = settings(value.clone()).validate().unwrap_err();
+            assert_eq!(error, DaemonConfigError::Owned(owned), "{value}");
+            let message = error.to_string();
+            assert!(message.contains(owned.key()), "{message}");
+            assert!(message.contains(owned.reason()), "{message}");
+            assert!(merge(&settings(value)).is_err());
+        }
+    }
+
+    #[test]
+    fn values_that_would_break_the_engine_are_rejected() {
+        let cases = [
+            (
+                json!({"registry-mirrors": ["mirror.example"]}),
+                "registry-mirrors",
+            ),
+            (
+                json!({"registry-mirrors": ["ftp://mirror.example"]}),
+                "registry-mirrors",
+            ),
+            (
+                json!({"registry-mirrors": ["https://"]}),
+                "registry-mirrors",
+            ),
+            (
+                json!({"insecure-registries": ["tcp://r.example:5000"]}),
+                "insecure-registries",
+            ),
+            (json!({"insecure-registries": [""]}), "insecure-registries"),
+            (json!({"log-driver": ""}), "log-driver"),
+            (json!({"log-driver": "json file"}), "log-driver"),
+            (json!({"storage-driver": ""}), "storage-driver"),
+            (json!({"features": {"": true}}), "features"),
+            (
+                json!({"default-address-pools": [{"base": "10.0.0.0", "size": 24}]}),
+                "default-address-pools",
+            ),
+            (
+                json!({"default-address-pools": [{"base": "10.0.0.0/33", "size": 24}]}),
+                "default-address-pools",
+            ),
+            (
+                json!({"default-address-pools": [{"base": "10.0.0.0/16", "size": 8}]}),
+                "default-address-pools",
+            ),
+            (
+                json!({"max-concurrent-uploads": 0}),
+                "max-concurrent-uploads",
+            ),
+            (
+                json!({"builder": {"gc": {"defaultKeepStorage": "lots"}}}),
+                "builder.gc.defaultKeepStorage",
+            ),
+            (json!({"labels": null}), "labels"),
+            (json!({"runtimes": {"crun": {"path": null}}}), "runtimes"),
+        ];
+        for (value, key) in cases {
+            let error = settings(value.clone()).validate().unwrap_err();
+            match &error {
+                DaemonConfigError::Invalid { key: got, .. } => assert_eq!(got, key, "{value}"),
+                other => panic!("{value}: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn valid_values_pass() {
+        for value in [
+            json!({}),
+            json!({"registry-mirrors": ["https://mirror.gcr.io", "http://10.0.0.5:5000"]}),
+            json!({"insecure-registries": ["r.local:5000", "10.0.0.0/8", "http://r.local"]}),
+            json!({"default-address-pools": [{"base": "fd00::/104", "size": 112}]}),
+            json!({"exec-opts": ["native.umask=normal"]}),
+            json!({"features": {"buildkit": false}}),
+            json!({"builder": {"gc": {"enabled": true, "defaultKeepStorage": "20GB"}}}),
+            json!({"storage-driver": "fuse-overlayfs", "labels": ["a=b"], "mtu": 1400}),
+        ] {
+            settings(value.clone())
+                .validate()
+                .unwrap_or_else(|e| panic!("{value}: {e}"));
+        }
+    }
+
+    #[test]
+    fn typed_keys_in_extra_are_validated_too() {
+        let mut s = DaemonSettings::default();
+        s.extra
+            .insert("log-opts".to_owned(), json!({"max-file": 3}));
+        assert!(matches!(
+            s.validate(),
+            Err(DaemonConfigError::Invalid { ref key, .. }) if key == "log-opts",
+        ));
+        s.extra
+            .insert("log-opts".to_owned(), json!({"max-file": "3"}));
+        let normalized = s.validated().unwrap();
+        assert!(normalized.extra.is_empty());
+        assert_eq!(normalized.log_opts.unwrap()["max-file"], "3");
+    }
+
+    #[test]
+    fn merge_precedence() {
+        let cases = [
+            (
+                json!({}),
+                json!({"log-driver": "local", "log-opts": {"max-size": "10m", "max-file": "3"}}),
+            ),
+            (
+                json!({"log-driver": "json-file"}),
+                json!({"log-driver": "json-file", "log-opts": null}),
+            ),
+            (
+                json!({"log-driver": "json-file", "log-opts": {"max-size": "1m"}}),
+                json!({"log-driver": "json-file", "log-opts": {"max-size": "1m"}}),
+            ),
+            (
+                json!({"log-opts": {"max-size": "50m"}}),
+                json!({"log-driver": "local", "log-opts": {"max-size": "50m"}}),
+            ),
+            (
+                json!({"features": {"buildkit": true}}),
+                json!({"features": {"buildkit": true, "containerd-snapshotter": false}}),
+            ),
+            (
+                json!({"storage-driver": "fuse-overlayfs"}),
+                json!({"storage-driver": "fuse-overlayfs"}),
+            ),
+            (
+                json!({"exec-opts": ["native.umask=normal"]}),
+                json!({"exec-opts": ["native.umask=normal", "native.cgroupdriver=cgroupfs"]}),
+            ),
+            (
+                json!({"registry-mirrors": ["https://m.example"], "mtu": 1400}),
+                json!({"registry-mirrors": ["https://m.example"], "mtu": 1400}),
+            ),
+        ];
+        for (user, expected) in cases {
+            let merged = merge(&settings(user.clone())).unwrap();
+            for (key, value) in expected.as_object().unwrap() {
+                assert_eq!(
+                    merged.get(key).unwrap_or(&Value::Null),
+                    value,
+                    "{user} -> {key}",
+                );
+            }
+            assert_eq!(merged["hosts"], json!(["unix:///var/run/docker.sock"]));
+            assert_eq!(merged["cgroup-parent"], CGROUP_PARENT);
+            assert_eq!(merged["data-root"], DATA_ROOT);
+            assert_eq!(merged["features"]["containerd-snapshotter"], false);
+        }
+    }
+
+    #[test]
+    fn golden_daemon_json() {
+        let user = settings(json!({
+            "registry-mirrors": ["https://mirror.example"],
+            "insecure-registries": ["registry.local:5000"],
+            "log-driver": "json-file",
+            "log-opts": {"max-size": "20m", "max-file": "5"},
+            "features": {"buildkit": true},
+            "dns": ["1.1.1.1"],
+            "default-address-pools": [{"base": "172.80.0.0/16", "size": 24}],
+            "builder": {"gc": {"enabled": true, "defaultKeepStorage": "20GB"}},
+            "exec-opts": ["native.umask=normal"],
+            "labels": ["wisp=golden"],
+        }));
+        assert_eq!(
+            render(&user).unwrap(),
+            include_str!("../tests/golden/daemon.json"),
+        );
+    }
+
+    #[test]
+    fn defaults_match_the_image_file() {
+        let image: Value = serde_json::from_str(include_str!(
+            "../../../distro/rootfs/etc/docker/daemon.json"
+        ))
+        .unwrap();
+        let mut merged = merge(&DaemonSettings::default()).unwrap();
+        for agent_only in ["hosts", "containerd", "cgroup-parent", "exec-opts"] {
+            merged.remove(agent_only);
+        }
+        assert_eq!(Value::Object(merged), image);
+    }
+
+    #[test]
+    fn rendering_sorts_keys_at_every_level() {
+        let text = render(&settings(json!({"zzz": {"b": 1, "a": 2}, "aaa": 1}))).unwrap();
+        let position = |needle: &str| text.find(needle).unwrap();
+        assert!(position("\"aaa\"") < position("\"cgroup-parent\""));
+        assert!(position("\"storage-driver\"") < position("\"zzz\""));
+        assert!(position("\"a\"") < position("\"b\""));
+        assert!(text.ends_with("}\n"));
+    }
+
+    #[test]
+    fn change_classification() {
+        let base = json!({"registry-mirrors": ["https://a.example"], "debug": false});
+        let cases = [
+            (base.clone(), ApplyMode::Unchanged, vec![]),
+            (
+                json!({"registry-mirrors": ["https://b.example"], "debug": true}),
+                ApplyMode::Reload,
+                vec!["debug", "registry-mirrors"],
+            ),
+            (
+                json!({"debug": false}),
+                ApplyMode::Reload,
+                vec!["registry-mirrors"],
+            ),
+            (
+                json!({"registry-mirrors": ["https://a.example"], "debug": false, "insecure-registries": ["r:5000"], "labels": ["x=y"]}),
+                ApplyMode::Reload,
+                vec!["insecure-registries", "labels"],
+            ),
+            (
+                json!({"registry-mirrors": ["https://b.example"], "debug": false, "log-driver": "json-file"}),
+                ApplyMode::Restart,
+                vec!["log-driver", "log-opts", "registry-mirrors"],
+            ),
+            (
+                json!({"registry-mirrors": ["https://a.example"], "debug": false, "features": {"buildkit": false}}),
+                ApplyMode::Restart,
+                vec!["features"],
+            ),
+            (
+                json!({"registry-mirrors": ["https://a.example"], "debug": false, "storage-driver": "overlay2"}),
+                ApplyMode::Unchanged,
+                vec![],
+            ),
+            (
+                json!({"registry-mirrors": ["https://a.example"], "debug": false, "mtu": 1400}),
+                ApplyMode::Restart,
+                vec!["mtu"],
+            ),
+        ];
+        let old = settings(base);
+        for (new, mode, changed) in cases {
+            let change = classify(&old, &settings(new.clone())).unwrap();
+            assert_eq!(change.mode, mode, "{new}");
+            assert_eq!(change.changed, changed, "{new}");
+        }
+        let invalid_old = settings(json!({"hosts": ["tcp://0.0.0.0:2375"]}));
+        let change = classify(&invalid_old, &DaemonSettings::default()).unwrap();
+        assert_eq!(change.mode, ApplyMode::Restart);
+        assert!(classify(&old, &invalid_old).is_err());
+    }
+}

@@ -17,6 +17,7 @@ toml.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+wisp-agent-proto.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

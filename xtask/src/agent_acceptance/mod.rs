@@ -1,5 +1,5 @@
 //! `cargo xtask agent-acceptance`: runs wisp-agent in a throwaway `wisp-test-agent` distro
-//! and checks the acceptance criteria of GH-23 against a real engine.
+//! and checks the acceptance criteria of GH-23 and GH-31 against a real engine.
 
 mod session;
 
@@ -11,11 +11,11 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use serde_json::Map;
+use serde_json::json;
 use wisp_agent_proto::{
-    AgentConfig, AgentErrorCode, AgentMessage, ComponentState, EngineSettings, Event, ExitReason,
-    Frame, FrameKind, Health, HostMessage, Limits, PROTOCOL_VERSION, ReclaimMode, Reply, Request,
-    StreamId, TOKEN_LEN, Target, Token,
+    AgentConfig, AgentErrorCode, AgentMessage, ApplyMode, ComponentState, DaemonSettings,
+    EngineSettings, Event, ExitReason, Frame, FrameKind, Health, HostMessage, Limits,
+    PROTOCOL_VERSION, ReclaimMode, Reply, Request, StreamId, TOKEN_LEN, Target, Token,
 };
 
 use crate::{
@@ -32,6 +32,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const RESTART_LIMIT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
+const MIRROR_AT_START: &str = "https://mirror-start.wisp.invalid";
+const MIRROR_RELOADED: &str = "https://mirror-reload.wisp.invalid";
 const ENGINE_PROCESSES: &str =
     "^(containerd|dockerd|containerd-shim.*|runc|docker-proxy|sleep|hello)$";
 
@@ -115,7 +117,7 @@ fn acceptance(distro: &str, offline: bool, report: &mut Report) -> anyhow::Resul
         token: random_token(),
         vsock_port: Some(vsock_port),
         engine: EngineSettings {
-            daemon: Map::new(),
+            daemon: mirror_settings(MIRROR_AT_START),
             limits: Limits {
                 memory_max: Some(MEMORY_MAX),
                 swap_max: Some(0),
@@ -180,6 +182,7 @@ fn acceptance(distro: &str, offline: bool, report: &mut Report) -> anyhow::Resul
     }
 
     check_requests(&mut agent, distro, report)?;
+    check_daemon_settings(&mut agent, distro, report)?;
     check_mux_stream(&mut agent, report)?;
     check_dockerd_restart(&mut agent, distro, report)?;
     if !offline {
@@ -332,6 +335,76 @@ fn check_requests(
     )?;
     report.check(
         "apply_limits rejects memory_high without swap",
+        matches!(&rejected, Err(e) if e.code == AgentErrorCode::InvalidArgument),
+        format!("{rejected:?}"),
+    );
+    Ok(())
+}
+
+fn mirror_settings(mirror: &str) -> DaemonSettings {
+    DaemonSettings {
+        registry_mirrors: Some(vec![mirror.to_owned()]),
+        ..DaemonSettings::default()
+    }
+}
+
+fn registry_mirrors(distro: &str) -> anyhow::Result<String> {
+    let out = sh(
+        distro,
+        "docker info --format '{{json .RegistryConfig.Mirrors}}'",
+    )?;
+    Ok(stdout(&out).trim().to_owned())
+}
+
+fn check_daemon_settings(
+    agent: &mut AgentSession,
+    distro: &str,
+    report: &mut Report,
+) -> anyhow::Result<()> {
+    let mirrors = registry_mirrors(distro)?;
+    report.check(
+        "registry-mirrors from config",
+        mirrors.contains("mirror-start.wisp.invalid"),
+        format!("docker info mirrors {mirrors}"),
+    );
+
+    let reload = agent.request(
+        Request::ApplyDaemon(Box::new(mirror_settings(MIRROR_RELOADED))),
+        REQUEST_TIMEOUT,
+    )?;
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut mirrors = registry_mirrors(distro)?;
+    while !mirrors.contains("mirror-reload.wisp.invalid") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        mirrors = registry_mirrors(distro)?;
+    }
+    report.check(
+        "apply_daemon reloads registry-mirrors",
+        matches!(&reload, Ok(Reply::Daemon(c)) if c.mode == ApplyMode::Reload)
+            && mirrors.contains("mirror-reload.wisp.invalid"),
+        format!("{reload:?}, docker info mirrors {mirrors}"),
+    );
+
+    let restart = agent.request(
+        Request::ApplyDaemon(Box::new(DaemonSettings {
+            log_driver: Some("json-file".to_owned()),
+            ..mirror_settings(MIRROR_RELOADED)
+        })),
+        REQUEST_TIMEOUT,
+    )?;
+    report.check(
+        "apply_daemon asks for a restart for log-driver",
+        matches!(&restart, Ok(Reply::Daemon(c)) if c.mode == ApplyMode::Restart),
+        format!("{restart:?}"),
+    );
+
+    let mut hosts = mirror_settings(MIRROR_RELOADED);
+    hosts
+        .extra
+        .insert("hosts".to_owned(), json!(["tcp://0.0.0.0:2375"]));
+    let rejected = agent.request(Request::ApplyDaemon(Box::new(hosts)), REQUEST_TIMEOUT)?;
+    report.check(
+        "apply_daemon rejects hosts",
         matches!(&rejected, Err(e) if e.code == AgentErrorCode::InvalidArgument),
         format!("{rejected:?}"),
     );

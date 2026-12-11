@@ -4,7 +4,6 @@
 
 pub mod carrier;
 pub mod cgroup;
-pub mod daemon_json;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod log;

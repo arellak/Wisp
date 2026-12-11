@@ -105,7 +105,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | | `"ok"` (sent by a second `wispd --show`) |
 
-`Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). `set_config` rejects unknown fields with `invalid_argument`, so a setting the daemon does not know is never silently dropped. A `Config` read with `get_config` ignores unknown fields (see below).
+`Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). `set_config` rejects unknown fields with `invalid_argument`, so a setting the daemon does not know is never silently dropped. `docker.daemon` is the exception: it is a `daemon.json` object, and keys without a typed field pass through. A `docker.daemon` value with the wrong JSON type is rejected with `invalid_argument`; one that sets a key Wisp owns or would break the engine with `config_invalid`, and the message names the key ([config.md](config.md#engine-settings-dockerdaemon)). A `Config` read with `get_config` ignores unknown fields (see below).
 
 Until the engine supervisor lands (#24), wispd answers `start_engine`, `stop_engine`, `restart_engine` and `show_gui` with `not_implemented`.
 

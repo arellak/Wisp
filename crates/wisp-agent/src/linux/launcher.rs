@@ -6,11 +6,10 @@ use tokio::{
     process::{Child, Command},
     time::sleep,
 };
-use wisp_agent_proto::{LogSource, Versions};
+use wisp_agent_proto::{LogSource, Versions, daemon::CONTAINERD_SOCKET};
 
 use super::{docker, oom, sys};
 use crate::{
-    daemon_json::CONTAINERD_SOCKET,
     log::Logger,
     logfmt,
     supervisor::{BoxFuture, ChildProcess, Component, ExitInfo, Launcher},

@@ -31,7 +31,7 @@ reclaim = "gentle"             # off | gentle | aggressive: give freed memory ba
 manage_context = true          # create the `wisp` docker context and keep it up to date
 serve_default_pipe = false     # also serve \\.\pipe\docker_engine when no other process owns it
 inject_host_docker_internal = true
-[docker.daemon]                # merged over Wisp's dockerd defaults (see ADR-010); protected keys are refused
+[docker.daemon]                # dockerd settings merged into daemon.json, see below
 
 [ui]
 theme = "system"               # system | light | dark
@@ -43,6 +43,83 @@ channel = "stable"             # stable | beta
 ```
 
 Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
+
+## Engine settings (`[docker.daemon]`)
+
+`[docker.daemon]` holds dockerd settings in [`daemon.json`](https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file) syntax, written as TOML:
+
+```toml
+[docker.daemon]
+registry-mirrors = ["https://mirror.gcr.io"]
+insecure-registries = ["registry.local:5000", "10.0.0.0/8"]
+log-driver = "json-file"
+dns = ["1.1.1.1"]
+default-address-pools = [{ base = "172.80.0.0/16", size = 24 }]
+
+[docker.daemon.log-opts]
+max-size = "20m"
+max-file = "5"                 # log-opts values are strings, as dockerd requires
+
+[docker.daemon.features]
+buildkit = true
+
+[docker.daemon.builder.gc]
+enabled = true
+defaultKeepStorage = "20GB"
+```
+
+These keys are typed and checked when the config is loaded or saved:
+
+| Key | Type | Checked |
+|---|---|---|
+| `registry-mirrors` | list of strings | `http://` or `https://` URLs |
+| `insecure-registries` | list of strings | `host[:port]` or a CIDR, no scheme other than `http://`/`https://` |
+| `log-driver` | string | a name without spaces |
+| `log-opts` | table of strings | |
+| `log-level` | `debug`, `info`, `warn`, `error`, `fatal` | |
+| `debug`, `experimental`, `live-restore` | boolean | |
+| `features` | table of booleans | `containerd-snapshotter` is owned (below) |
+| `dns` | list of IP addresses | |
+| `dns-opts`, `dns-search` | list of strings | |
+| `default-address-pools` | list of `{base, size}` | `base` is a CIDR, `size` between its prefix and 32 (IPv4) or 128 |
+| `max-concurrent-downloads`, `max-concurrent-uploads` | integer | at least 1 |
+| `storage-driver` | string | a name without spaces |
+| `exec-opts` | list of strings | no `native.cgroupdriver` entry |
+| `builder` | table | `gc.enabled` boolean, `gc.defaultKeepStorage` a size such as `20GB`; other builder keys pass through |
+
+Every other key passes through to `daemon.json` unchanged (no `null` values). dockerd refuses to start on keys it does not know, so check the spelling against the dockerd reference.
+
+### Precedence
+
+`daemon.json` is rendered from three layers, later layers win:
+
+1. **Wisp's defaults:** `storage-driver = "overlay2"`, `log-driver = "local"` with `log-opts = {max-size = "10m", max-file = "3"}`.
+2. **`[docker.daemon]`:** a key replaces the default as a whole, except `features`, which merges key by key. Setting `log-driver` without `log-opts` drops the default `log-opts`, which belong to the `local` driver.
+3. **Keys Wisp owns**, below. `exec-opts` keeps the user's entries and gets `native.cgroupdriver=cgroupfs` appended.
+
+The file is written with sorted keys, so the same settings always give the same file.
+
+### Keys Wisp owns
+
+Setting one of these is an error (`config_invalid`) that names the key and the reason. The config is not saved; a running wispd keeps its last valid config.
+
+| Key | Value | Why |
+|---|---|---|
+| `hosts` | `["unix:///var/run/docker.sock"]` | wispd relays this socket; another listener would bypass the relay or expose the engine without authentication |
+| `containerd` | `/run/containerd/containerd.sock` | wisp-agent starts containerd and points dockerd at it |
+| `cgroup-parent` | `/wisp/containers` | the memory and CPU limits apply to this cgroup ([ADR-012](adr/012-resource-limits-and-reclaim.md)) |
+| `data-root` | `/var/lib/docker` | engine upgrades and the Docker Desktop migration rely on it ([ADR-010](adr/010-distro-image.md)) |
+| `native.cgroupdriver` in `exec-opts` | `cgroupfs` | the distro has no systemd |
+| `containerd-snapshotter` in `features` | `false` | the classic overlay2 image store keeps migrated images loadable (ADR-010) |
+
+### Applying changes
+
+dockerd reads `daemon.json` at start. A change to `[docker.daemon]` is classified by the top-level keys whose rendered value changes:
+
+- **Reload:** every changed key is one dockerd re-reads on SIGHUP: `registry-mirrors`, `insecure-registries`, `debug`, `labels`, `live-restore`, `max-concurrent-downloads`, `max-concurrent-uploads`, `max-download-attempts`, `default-runtime`, `runtimes`, `authorization-plugins`, `shutdown-timeout`. wisp-agent rewrites `daemon.json` and signals dockerd; containers keep running. (`features` is reloadable per the dockerd docs, but the builder and image store read it only at start, so Wisp restarts for it.)
+- **Restart:** any other key. The engine restarts after the user confirms; without a restart the change applies at the next engine start.
+
+Validation through `dockerd --validate` inside the distro is not done yet; dockerd still refuses a file whose unknown keys or values it rejects, and the engine start then fails with dockerd's message in the log.
 
 ## Environment variables
 

@@ -6,6 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use wisp_agent_proto::daemon::{DaemonConfigError, DaemonSettings};
 
 use crate::{
     error::{ErrorCode, HasErrorCode},
@@ -98,7 +99,7 @@ pub struct DockerConfig {
     pub manage_context: bool,
     pub serve_default_pipe: bool,
     pub inject_host_docker_internal: bool,
-    pub daemon: serde_json::Map<String, serde_json::Value>,
+    pub daemon: DaemonSettings,
 }
 
 impl Default for DockerConfig {
@@ -107,7 +108,7 @@ impl Default for DockerConfig {
             manage_context: true,
             serve_default_pipe: false,
             inject_host_docker_internal: true,
-            daemon: serde_json::Map::new(),
+            daemon: DaemonSettings::default(),
         }
     }
 }
@@ -173,6 +174,8 @@ pub enum ConfigError {
     Parse { path: PathBuf, message: String },
     #[error("invalid config value: {0}")]
     Invalid(String),
+    #[error("invalid docker.daemon setting: {0}")]
+    Daemon(#[from] DaemonConfigError),
 }
 
 impl HasErrorCode for ConfigError {
@@ -180,7 +183,7 @@ impl HasErrorCode for ConfigError {
         match self {
             Self::Io { .. } => ErrorCode::Io,
             Self::Parse { .. } => ErrorCode::ConfigParse,
-            Self::Invalid(_) => ErrorCode::ConfigInvalid,
+            Self::Invalid(_) | Self::Daemon(_) => ErrorCode::ConfigInvalid,
         }
     }
 }
@@ -256,6 +259,7 @@ impl Config {
                 "engine.start_timeout must be at least 5s".to_owned(),
             ));
         }
+        self.docker.daemon.validate()?;
         Ok(())
     }
 
@@ -419,16 +423,52 @@ mod tests {
     #[test]
     fn daemon_table_is_free_form() {
         let loaded = Config::parse(
-            "[docker.daemon]\nregistry-mirrors = [\"https://mirror.example\"]\n[docker.daemon.features]\nbuildkit = true\n",
+            "[docker.daemon]\nregistry-mirrors = [\"https://mirror.example\"]\nmtu = 1400\n[docker.daemon.features]\nbuildkit = true\n",
             &p(),
         )
         .unwrap();
         assert!(loaded.unknown_keys.is_empty());
+        let daemon = &loaded.config.docker.daemon;
         assert_eq!(
-            loaded.config.docker.daemon["registry-mirrors"][0],
-            "https://mirror.example",
+            daemon.registry_mirrors.as_deref(),
+            Some(&["https://mirror.example".to_owned()][..]),
         );
-        assert_eq!(loaded.config.docker.daemon["features"]["buildkit"], true);
+        assert!(daemon.features.as_ref().unwrap()["buildkit"]);
+        assert_eq!(daemon.extra["mtu"], 1400);
+        let text = loaded.config.to_toml().unwrap();
+        assert_eq!(Config::parse(&text, &p()).unwrap().config, loaded.config);
+    }
+
+    #[test]
+    fn daemon_settings_are_validated() {
+        let owned = Config::parse("[docker.daemon]\nhosts = [\"tcp://0.0.0.0:2375\"]\n", &p());
+        let Err(error) = owned else {
+            panic!("hosts was accepted");
+        };
+        assert!(matches!(
+            error,
+            ConfigError::Daemon(DaemonConfigError::Owned(_))
+        ));
+        assert_eq!(error.code(), ErrorCode::ConfigInvalid);
+        assert!(error.to_string().contains("`hosts`"), "{error}");
+
+        let wrong_type = Config::parse("[docker.daemon.log-opts]\nmax-file = 3\n", &p());
+        let Err(error) = wrong_type else {
+            panic!("a number in log-opts was accepted");
+        };
+        assert_eq!(error.code(), ErrorCode::ConfigInvalid);
+        assert!(error.to_string().contains("`log-opts`"), "{error}");
+
+        let mut config = Config::default();
+        config
+            .docker
+            .daemon
+            .extra
+            .insert("data-root".to_owned(), serde_json::json!("/mnt/c/docker"));
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::Daemon(DaemonConfigError::Owned(_))),
+        ));
     }
 
     #[test]

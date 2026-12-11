@@ -5909,6 +5909,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "wisp-agent-proto",
 ]
 
 [[package]]

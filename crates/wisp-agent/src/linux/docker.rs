@@ -7,9 +7,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
 };
-use wisp_agent_proto::Versions;
-
-use crate::daemon_json::DOCKER_SOCKET;
+use wisp_agent_proto::{Versions, daemon::DOCKER_SOCKET};
 
 const MAX_RESPONSE: u64 = 1024 * 1024;
 
