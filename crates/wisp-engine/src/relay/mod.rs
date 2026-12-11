@@ -214,7 +214,7 @@ async fn forward_requests<C: AsyncRead + Send>(
     let mut head = first;
     loop {
         let request = activity.track(&activity.requests);
-        let (verdict, answer) = oneshot::channel();
+        let (verdict, mut answer) = oneshot::channel();
         match prepare(&head, &mut client, rewriter.as_ref()).await {
             Prepared::Local { response, close } => {
                 let _ = exchanges
@@ -237,7 +237,13 @@ async fn forward_requests<C: AsyncRead + Send>(
             }
         }
         upstream.flush().await?;
-        let verdict = answer.await.unwrap_or(Verdict::Close);
+        let verdict = tokio::select! {
+            verdict = &mut answer => verdict.unwrap_or(Verdict::Close),
+            gone = connection_closed(&mut client) => {
+                gone?;
+                return Err(HttpError::UnexpectedEof);
+            }
+        };
         drop(request);
         match verdict {
             Verdict::Next => {}
@@ -359,7 +365,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
                 Some(exchange) => exchange,
                 None => return Ok(()),
             },
-            closed = upstream_closed(&mut upstream) => return closed,
+            closed = connection_closed(&mut upstream) => return closed,
         };
         let (head_request, verdict) = match exchange {
             Exchange::Local {
@@ -411,10 +417,12 @@ async fn forward_responses<C: AsyncWrite + Send>(
     }
 }
 
-/// Resolves when dockerd closes a connection between requests, so the client connection is
-/// closed too instead of being reused with a dead upstream.
-async fn upstream_closed(upstream: &mut UpstreamReader) -> Result<(), HttpError> {
-    if upstream.fill_buf().await?.is_empty() {
+/// Resolves when the peer closes the connection; data it sends early stays buffered. On the
+/// upstream side between requests, it closes the client too instead of leaving it a dead
+/// upstream. On the client side during a response, it ends a stream such as `events` that
+/// would otherwise notice the client only at its next write.
+async fn connection_closed<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> Result<(), HttpError> {
+    if reader.fill_buf().await?.is_empty() {
         return Ok(());
     }
     std::future::pending().await

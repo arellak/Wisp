@@ -361,3 +361,27 @@ async fn an_upstream_close_between_requests_closes_the_client() {
         "the client connection closes without a response (TC-26-2)",
     );
 }
+
+#[tokio::test]
+async fn a_client_that_leaves_a_silent_stream_ends_it() {
+    let (mut client, mut dockerd, activity) = relayed_with_activity();
+    client
+        .write_all(b"GET /events HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reader = BufReader::new(&mut client);
+    http::read_head(&mut reader).await.unwrap().unwrap();
+    drop(reader);
+    drop(client);
+    read_to_end(&mut dockerd).await;
+    eventually(
+        "the abandoned events request is no longer in flight",
+        || activity.requests_in_flight() == 0,
+    )
+    .await;
+}
