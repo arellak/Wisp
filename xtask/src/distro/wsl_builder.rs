@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     util::run_status,
-    wsl::{self, TempDistro},
+    wsl::{self, ExportFormat, TempDistro, User},
 };
 
 /// Runs the backend-neutral recipe (stage::write_inputs + distro/setup.sh) in a throwaway
@@ -33,7 +33,7 @@ pub fn build(
     step(&format!("run distro/setup.sh in {name}"));
     let setup = wsl::exec(
         distro.name(),
-        "root",
+        User::Root,
         "/bin/sh",
         &[format!("{STAGE_DIR}/setup.sh")],
     )?;
@@ -44,7 +44,7 @@ pub fn build(
 
     step(&format!("export {name}"));
     wsl::terminate(distro.name())?;
-    wsl::export(distro.name(), export_to, "tar.gz")?;
+    wsl::export(distro.name(), export_to, ExportFormat::TarGz)?;
     check_interrupted()
 }
 
@@ -52,7 +52,7 @@ pub fn build(
 /// depends on WSL drive automounting and drive-letter paths.
 fn upload(distro: &str, versions: &Versions, inputs: &Inputs) -> anyhow::Result<()> {
     let unpack = format!("rm -rf {STAGE_DIR} && mkdir -p {STAGE_DIR} && tar -xf - -C {STAGE_DIR}");
-    let mut cmd = wsl::exec(distro, "root", "/bin/sh", &["-c", unpack.as_str()])?;
+    let mut cmd = wsl::exec(distro, User::Root, "/bin/sh", &["-c", unpack.as_str()])?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .spawn()

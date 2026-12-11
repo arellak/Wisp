@@ -101,7 +101,7 @@ mod tests {
         let name = files[0].file_name().to_string_lossy().into_owned();
         assert!(
             name.starts_with("wisp-gui.") && name.ends_with(".log"),
-            "{name}"
+            "{name}",
         );
         let text = std::fs::read_to_string(files[0].path()).unwrap();
         assert!(text.contains("hello from test"));

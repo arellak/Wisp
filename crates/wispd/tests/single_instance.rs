@@ -66,7 +66,7 @@ async fn second_wispd_exits_and_the_first_serves_until_shutdown() {
         .unwrap()
         .as_nanos();
     let name = format!("wisp-test-wispd-{}-{nanos}", std::process::id());
-    let endpoint = Endpoint::named(&name);
+    let endpoint = Endpoint::named(&name).unwrap();
 
     let mut first = Wispd::spawn(home.path(), &name, &[]);
     let client = connect(&endpoint).await;
@@ -76,7 +76,7 @@ async fn second_wispd_exits_and_the_first_serves_until_shutdown() {
     assert!(second.wait().await.success());
     assert!(
         first.0.try_wait().unwrap().is_none(),
-        "the first wispd must keep running"
+        "the first wispd must keep running",
     );
 
     let mut config = client.get_config().await.unwrap();

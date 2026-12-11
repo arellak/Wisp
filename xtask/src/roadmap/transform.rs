@@ -271,7 +271,7 @@ mod tests {
         issues[2].labels = vec!["type:problem".into()];
         let out = sync_body(&with_note, 1, &issues, &ms()).unwrap();
         assert!(
-            out.contains("**Problems**\n- [ ] #3 — Workspace scaffold<!--/title--> (see #9)\n")
+            out.contains("**Problems**\n- [ ] #3 — Workspace scaffold<!--/title--> (see #9)\n"),
         );
         let m1 = out.find("### M1 Engine").unwrap();
         assert!(out.find("#3 —").unwrap() > m1);
@@ -305,7 +305,7 @@ mod tests {
         let out = sync_body(body, 1, &base(), &ms()).unwrap();
         assert!(
             out.starts_with("## Issues per milestone (synced)\n"),
-            "{out}"
+            "{out}",
         );
     }
 
@@ -323,7 +323,7 @@ mod tests {
     fn missing_section_is_an_error() {
         assert_eq!(
             sync_body("nothing", 1, &base(), &ms()),
-            Err(TransformError::MissingSection)
+            Err(TransformError::MissingSection),
         );
     }
 

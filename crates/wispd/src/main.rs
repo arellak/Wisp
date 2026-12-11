@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
         default_level: LevelFilter::INFO,
     })?;
     let endpoint = match &args.endpoint {
-        Some(name) => Endpoint::named(name),
+        Some(name) => Endpoint::named(name)?,
         None => Endpoint::for_current_user()?,
     };
     match wisp_ipc::acquire(&endpoint, PeerInfo::new("wispd")).await? {

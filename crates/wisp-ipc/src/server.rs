@@ -3,6 +3,7 @@ use std::{collections::HashMap, future::Future, io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::{
+        Semaphore,
         broadcast::{self, error::RecvError},
         mpsc, watch,
     },
@@ -29,6 +30,7 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const OUTBOX_CAPACITY: usize = 256;
 const EVENT_CAPACITY: usize = 256;
 const ACQUIRE_ATTEMPTS: usize = 3;
+pub const MAX_IN_FLIGHT_REQUESTS: usize = 32;
 
 pub trait Handler: Send + Sync + 'static {
     fn handle(&self, method: Method) -> impl Future<Output = Result<Reply, ErrorPayload>> + Send;
@@ -286,6 +288,7 @@ async fn read_loop<R, H>(
     R: AsyncRead + Unpin,
     H: Handler,
 {
+    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS));
     let mut requests = JoinSet::new();
     let mut forwarders = JoinSet::new();
     let mut subscriptions: HashMap<Topic, AbortHandle> = HashMap::new();
@@ -310,11 +313,19 @@ async fn read_loop<R, H>(
         };
         match decode_client_message(&frame) {
             Ok(ClientMessage::Request { id, method }) => {
+                let permit = tokio::select! {
+                    _ = stopped.wait_for(|stopped| *stopped) => break,
+                    permit = in_flight.clone().acquire_owned() => permit,
+                };
+                let Ok(permit) = permit else {
+                    break;
+                };
                 let handler = handler.clone();
                 let outbox = outbox.clone();
                 requests.spawn(async move {
                     let outcome = handler.handle(method).await;
                     let _ = outbox.send(response(id, outcome)).await;
+                    drop(permit);
                 });
             }
             Ok(ClientMessage::Subscribe { id, topic }) => {
@@ -405,7 +416,10 @@ fn encode_or_replace(message: &ServerMessage) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use tokio::io::{DuplexStream, duplex};
     use wisp_core::EngineState;
@@ -482,7 +496,7 @@ mod tests {
             read_message::<_, ServerMessage>(&mut stream)
                 .await
                 .unwrap()
-                .is_none()
+                .is_none(),
         );
     }
 
@@ -559,7 +573,7 @@ mod tests {
             read_message::<_, ServerMessage>(&mut stream)
                 .await
                 .unwrap()
-                .is_none()
+                .is_none(),
         );
     }
 
@@ -590,5 +604,76 @@ mod tests {
             client.get_state().await,
             Err(ClientError::Disconnected),
         ));
+    }
+
+    struct GatedHandler {
+        running: AtomicUsize,
+        peak: AtomicUsize,
+        gate: Semaphore,
+    }
+
+    impl Handler for GatedHandler {
+        async fn handle(&self, _method: Method) -> Result<Reply, ErrorPayload> {
+            let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            drop(self.gate.acquire().await.unwrap());
+            self.running.fetch_sub(1, Ordering::SeqCst);
+            Ok(Reply::Ok)
+        }
+    }
+
+    #[tokio::test]
+    async fn excess_requests_wait_for_a_free_slot() {
+        let (mut stream, server) = duplex(64 * 1024);
+        let handler = Arc::new(GatedHandler {
+            running: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            gate: Semaphore::new(0),
+        });
+        let (_stop, stopped) = watch::channel(false);
+        tokio::spawn(serve_connection(
+            server,
+            handler.clone(),
+            EventBus::new(),
+            PeerInfo::new("test-server"),
+            stopped,
+        ));
+        send_hello(&mut stream, PROTOCOL_VERSION).await;
+        let total = MAX_IN_FLIGHT_REQUESTS + 8;
+        for id in 0..total {
+            let request = ClientMessage::Request {
+                id: id as RequestId,
+                method: Method::GetState,
+            };
+            write_message(&mut stream, &request).await.unwrap();
+        }
+        timeout(Duration::from_secs(10), async {
+            while handler.running.load(Ordering::SeqCst) < MAX_IN_FLIGHT_REQUESTS {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            handler.running.load(Ordering::SeqCst),
+            MAX_IN_FLIGHT_REQUESTS,
+        );
+
+        handler.gate.add_permits(total);
+        for _ in 0..total {
+            let answer: ServerMessage = read_message(&mut stream).await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    answer,
+                    ServerMessage::Response(Response {
+                        outcome: Outcome::Result(Reply::Ok),
+                        ..
+                    }),
+                ),
+                "{answer:?}",
+            );
+        }
+        assert_eq!(handler.peak.load(Ordering::SeqCst), MAX_IN_FLIGHT_REQUESTS);
     }
 }

@@ -1253,8 +1253,11 @@ version = "0.1.0"
 name = "wisp-ipc"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
+ "serde_ignored",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

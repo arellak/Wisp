@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 use super::versions::Artifact;
 use crate::util::run_status;
 
-/// Downloads `artifact` into `dir` unless a copy with the pinned hash is already there.
 pub fn fetch(artifact: &Artifact, dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let dest = dir.join(artifact.file_name());
@@ -22,7 +21,7 @@ pub fn fetch(artifact: &Artifact, dir: &Path) -> anyhow::Result<PathBuf> {
         }
         println!(
             "    {} has the wrong hash, downloading again",
-            dest.display()
+            dest.display(),
         );
     }
 
@@ -66,7 +65,6 @@ pub fn sha256_file(path: &Path) -> anyhow::Result<String> {
     Ok(digest)
 }
 
-/// Returns the number of bytes read and their SHA256 as lowercase hex.
 pub fn sha256_reader(mut reader: impl Read) -> io::Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0; 1 << 16];

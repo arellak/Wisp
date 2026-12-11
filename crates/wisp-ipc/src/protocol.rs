@@ -94,46 +94,39 @@ impl From<Result<Reply, ErrorPayload>> for Outcome {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "name", content = "params", rename_all = "snake_case")]
-pub enum Method {
-    GetState,
-    StartEngine,
-    StopEngine,
-    RestartEngine,
-    GetConfig,
-    SetConfig(Box<Config>),
-    GetVersion,
-    Shutdown,
-    ShowGui,
+macro_rules! methods {
+    ($($variant:ident $(($params:ty))? => $name:literal,)+) => {
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "name", content = "params")]
+        pub enum Method {
+            $(
+                #[serde(rename = $name)]
+                $variant $(($params))?,
+            )+
+        }
+
+        impl Method {
+            pub const NAMES: &[&str] = &[$($name,)+];
+
+            pub fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $name,)+
+                }
+            }
+        }
+    };
 }
 
-impl Method {
-    pub const NAMES: &[&str] = &[
-        "get_state",
-        "start_engine",
-        "stop_engine",
-        "restart_engine",
-        "get_config",
-        "set_config",
-        "get_version",
-        "shutdown",
-        "show_gui",
-    ];
-
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::GetState => "get_state",
-            Self::StartEngine => "start_engine",
-            Self::StopEngine => "stop_engine",
-            Self::RestartEngine => "restart_engine",
-            Self::GetConfig => "get_config",
-            Self::SetConfig(_) => "set_config",
-            Self::GetVersion => "get_version",
-            Self::Shutdown => "shutdown",
-            Self::ShowGui => "show_gui",
-        }
-    }
+methods! {
+    GetState => "get_state",
+    StartEngine => "start_engine",
+    StopEngine => "stop_engine",
+    RestartEngine => "restart_engine",
+    GetConfig => "get_config",
+    SetConfig(Box<Config>) => "set_config",
+    GetVersion => "get_version",
+    Shutdown => "shutdown",
+    ShowGui => "show_gui",
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,14 +226,68 @@ pub struct Rejection {
 }
 
 pub fn decode_client_message(frame: &[u8]) -> Result<ClientMessage, Rejection> {
-    let value: Value = serde_json::from_slice(frame).map_err(|e| Rejection {
+    let value = parse_frame(frame)?;
+    let message = ClientMessage::deserialize(&value).map_err(|e| classify_rejection(&value, &e))?;
+    if let ClientMessage::Request {
+        id,
+        method: Method::SetConfig(_),
+    } = &message
+    {
+        reject_unknown_config_fields(*id, &value)?;
+    }
+    Ok(message)
+}
+
+pub fn decode_server_message(frame: &[u8]) -> Result<ServerMessage, Rejection> {
+    let value = parse_frame(frame)?;
+    ServerMessage::deserialize(&value).map_err(|e| {
+        let kind = value.get("type").and_then(Value::as_str);
+        Rejection {
+            id: match kind {
+                Some("response") => value.get("id").and_then(Value::as_u64),
+                _ => None,
+            },
+            error: ErrorPayload::new(
+                ErrorCode::IpcProtocol,
+                format!(
+                    "cannot decode a `{}` message: {e}",
+                    kind.unwrap_or("untyped"),
+                ),
+            ),
+        }
+    })
+}
+
+fn parse_frame(frame: &[u8]) -> Result<Value, Rejection> {
+    serde_json::from_slice(frame).map_err(|e| Rejection {
         id: None,
         error: ErrorPayload::new(
             ErrorCode::IpcProtocol,
             format!("frame is not valid JSON: {e}"),
         ),
-    })?;
-    ClientMessage::deserialize(&value).map_err(|e| classify_rejection(&value, &e))
+    })
+}
+
+fn reject_unknown_config_fields(id: RequestId, value: &Value) -> Result<(), Rejection> {
+    let Some(params) = value.pointer("/method/params") else {
+        return Ok(());
+    };
+    let mut unknown = Vec::new();
+    let _: Result<Config, _> =
+        serde_ignored::deserialize(params, |path| unknown.push(path.to_string()));
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(Rejection {
+        id: Some(id),
+        error: ErrorPayload::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "invalid parameters for method `set_config`: unknown fields {}",
+                unknown.join(", "),
+            ),
+        ),
+    })
 }
 
 fn classify_rejection(value: &Value, error: &serde_json::Error) -> Rejection {
@@ -302,6 +349,7 @@ mod tests {
             let json = serde_json::to_value(&method).unwrap();
             assert_eq!(json["name"], method.name());
             assert!(Method::NAMES.contains(&method.name()));
+            assert_eq!(serde_json::from_value::<Method>(json).unwrap(), method);
         }
     }
 
@@ -356,7 +404,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_value::<ServerMessage>(json).unwrap(),
-            event
+            event,
         );
     }
 
@@ -432,6 +480,38 @@ mod tests {
         let rejection = decode_client_message(frame).unwrap_err();
         assert_eq!(rejection.id, Some(8));
         assert_eq!(rejection.error.code, ErrorCode::InvalidArgument);
+        assert!(rejection.error.message.contains("bogus"));
+
+        let frame = br#"{"type":"request","id":9,"method":{"name":"set_config","params":{"engine":{"turbo":true}}}}"#;
+        let rejection = decode_client_message(frame).unwrap_err();
+        assert_eq!(rejection.id, Some(9));
+        assert!(rejection.error.message.contains("engine.turbo"));
+    }
+
+    #[test]
+    fn config_reply_with_unknown_fields_decodes() {
+        let frame =
+            br#"{"type":"response","id":3,"result":{"config":{"engine":{"turbo":true},"gpu":{}}}}"#;
+        let message = decode_server_message(frame).unwrap();
+        assert_eq!(
+            message,
+            ServerMessage::Response(Response {
+                id: 3,
+                outcome: Outcome::Result(Reply::Config(Box::default())),
+            }),
+        );
+    }
+
+    #[test]
+    fn undecodable_response_keeps_its_id() {
+        let frame = br#"{"type":"response","id":1,"result":{"state":{"status":"paused"}}}"#;
+        let rejection = decode_server_message(frame).unwrap_err();
+        assert_eq!(rejection.id, Some(1));
+        assert_eq!(rejection.error.code, ErrorCode::IpcProtocol);
+
+        let frame = br#"{"type":"event","id":1,"topic":"weather","payload":{}}"#;
+        assert_eq!(decode_server_message(frame).unwrap_err().id, None);
+        assert_eq!(decode_server_message(b"{").unwrap_err().id, None);
     }
 
     #[test]

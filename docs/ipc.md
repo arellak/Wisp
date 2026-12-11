@@ -7,9 +7,15 @@
 | Platform | Address |
 |---|---|
 | Windows | named pipe `\\.\pipe\wisp-<user-sid>`, e.g. `\\.\pipe\wisp-S-1-5-21-…-1001` |
-| macOS / Linux | Unix socket `wisp.sock` in `$XDG_RUNTIME_DIR` (or the temp dir) |
+| macOS / Linux | Unix socket `wisp.sock` in `$XDG_RUNTIME_DIR`, or in `~/.wisp/run` when that is not set |
 
 `wisp_ipc::Endpoint::for_current_user()` is the only place that derives the address. Tests use `Endpoint::named("wisp-test-…")` with a unique name; `wispd --endpoint <name>` (hidden flag, also `WISP_IPC_ENDPOINT`) serves under such a name.
+
+### Access control (macOS / Linux)
+
+- The socket directory is per user. wispd creates `~/.wisp/run` with mode `0700` and refuses to bind when the directory is not owned by the current user or is accessible by group or others. There is no fallback to a shared temp directory.
+- An advisory `flock` on `<name>.lock` next to the socket is the single-instance lock. Only the lock holder removes a stale socket and binds, so two starting instances cannot both delete and recreate it.
+- On exit wispd removes the socket only while the lock file it holds is still the one at that path; it never deletes a socket that a newer instance owns.
 
 ### Access control (Windows)
 
@@ -43,7 +49,7 @@ The client's first message is `hello`. The server answers `hello_ack`, or an `er
 {"type":"hello_ack","protocol_version":{"major":1,"minor":0},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields; clients ignore server messages they cannot decode. wispd closes connections that send no `hello` within 5 s.
+Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -65,7 +71,13 @@ Server to client:
 | `event` | `topic`, `payload` |
 | `error` | `error`: a problem not tied to a request id (bad frame, invalid JSON, missing hello) |
 
-Requests on one connection run concurrently, so responses can arrive out of order; match them by `id`. Subscribing is acknowledged only after the server-side subscription exists, so every event published after the acknowledgement is delivered. Subscribing twice to a topic is harmless.
+Requests on one connection run concurrently, so responses can arrive out of order; match them by `id`. wispd runs at most 32 requests per connection at a time. Further requests are not rejected: wispd stops reading from that connection until a slot frees up, so the client sees backpressure. Messages are handled in the order they arrive.
+
+Subscribing is acknowledged only after the server-side subscription exists, so every event published after the acknowledgement is delivered. Subscriptions are per connection and per topic: subscribing twice to a topic is harmless, and one `unsubscribe` ends it.
+
+### Subscriptions in the Rust client
+
+`wisp_ipc::Client` fans events out locally. Every `Client::subscribe` returns its own `Subscription` and sends `subscribe` (idempotent on the server). Dropping a `Subscription` removes only that subscriber; when the last local subscriber of a topic goes away, the client sends `unsubscribe`. The subscriber table and the outgoing queue are updated under one lock, so the order of `subscribe` and `unsubscribe` frames on the wire matches the order of the local changes, and concurrent subscribe and drop calls cannot leave the server subscribed without a local subscriber or the other way round.
 
 ```json
 {"type":"request","id":3,"method":{"name":"get_state"}}
@@ -93,7 +105,7 @@ Requests on one connection run concurrently, so responses can arrive out of orde
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | | `"ok"` (sent by a second `wispd --show`) |
 
-`Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). Unknown config fields are rejected.
+`Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). `set_config` rejects unknown fields with `invalid_argument`, so a setting the daemon does not know is never silently dropped. A `Config` read with `get_config` ignores unknown fields (see below).
 
 Until the engine supervisor lands (#24), wispd answers `start_engine`, `stop_engine`, `restart_engine` and `show_gui` with `not_implemented`.
 
@@ -108,6 +120,23 @@ The server decodes each frame in two steps, so malformed input yields a typed an
 | `subscribe`/`unsubscribe` with an unknown topic | `response` with `invalid_argument` |
 | any other message without a usable `id`, or a frame that is not JSON | `error` with `ipc_protocol`; the connection stays open |
 | oversized or truncated frame | `error` with `ipc_protocol`; the connection is closed |
+
+### Forward compatibility
+
+A newer wispd may send fields, variants or topics an older client does not know. Clients decode each frame to JSON first and then to the typed message:
+
+| Server message | Client behaviour |
+|---|---|
+| unknown fields in a known structure (also inside `Config`) | ignored |
+| `response` that does not decode (e.g. an unknown `EngineState` status) | the request with that `id` fails with `ipc_protocol`; the connection stays open |
+| `event` that does not decode | dropped with a warning |
+| anything else that does not decode, or a frame that is not JSON | ignored with a warning |
+
+A client that reads, changes and writes back the config therefore resets fields it does not know to their defaults; such clients should match the daemon version.
+
+### Timeouts
+
+Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEOUT`), 5 min for `start_engine`, `stop_engine` and `restart_engine` (`ENGINE_REQUEST_TIMEOUT`). `Client::request_with_timeout` sets it per call. A request that runs out of time fails with `ipc_timeout`; a late response for it is ignored.
 
 ## Topics and events
 
@@ -133,6 +162,7 @@ Every error is `{"code": ErrorCode, "message": "..."}`. `code` is a stable snake
 | `ipc_unavailable` | wispd is not running (no pipe), or the connection closed |
 | `ipc_protocol` | malformed frame or message, missing hello |
 | `ipc_version_mismatch` | incompatible major protocol version |
+| `ipc_timeout` | wispd did not answer a request in time (client side) |
 | `unknown_method` | the server does not know the method |
 | `invalid_argument` | wrong params or topic |
 | `not_implemented` | the method exists but wispd cannot do it yet |
@@ -140,7 +170,7 @@ Every error is `{"code": ErrorCode, "message": "..."}`. `code` is a stable snake
 
 ## Single instance
 
-The control endpoint doubles as the single-instance lock (ADR-003). `wisp_ipc::acquire` tries to create the first pipe instance:
+The control endpoint doubles as the single-instance lock (ADR-003). `wisp_ipc::acquire` tries to create the first pipe instance (on macOS / Linux: to take the `flock` on `<name>.lock` and bind the socket):
 
 1. Success: this process is the primary wispd and serves the endpoint.
 2. The pipe exists: connect and send `hello`. If it answers, this process is secondary: `wispd` logs that wispd is already running, sends `show_gui` when started with `--show`, and exits with code 0.
@@ -151,8 +181,10 @@ The control endpoint doubles as the single-instance lock (ADR-003). `wisp_ipc::a
 ```rust
 let client = wisp_ipc::Client::connect(&Endpoint::for_current_user()?, PeerInfo::new("wisp-cli")).await?;
 let state = client.get_state().await?;
+let reply = client.request_with_timeout(Method::GetVersion, Duration::from_secs(2)).await?;
 let mut states = client.subscribe(Topic::EngineState).await?;
 while let Some(Event::EngineState(state)) = states.recv().await { /* ... */ }
+drop(states); // unsubscribes once no other local subscriber of the topic is left
 ```
 
 On the server side, wispd implements `wisp_ipc::Handler` and publishes events through an `EventBus` shared with `wisp_ipc::Server`.

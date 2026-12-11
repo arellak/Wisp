@@ -13,7 +13,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     pub general: GeneralConfig,
     pub engine: EngineConfig,
@@ -214,14 +214,13 @@ impl Config {
                 path: path.to_path_buf(),
                 message: e.to_string(),
             })?;
-        let lenient: Lenient = serde_ignored::deserialize(toml::Value::Table(table), |p| {
+        let config: Self = serde_ignored::deserialize(toml::Value::Table(table), |p| {
             unknown_keys.push(p.to_string())
         })
         .map_err(|e| ConfigError::Invalid(e.to_string()))?;
         for key in &unknown_keys {
             tracing::warn!(key, file = %path.display(), "ignoring unknown config key");
         }
-        let config = lenient.into_config();
         config.validate()?;
         Ok(Loaded {
             config,
@@ -235,21 +234,21 @@ impl Config {
             && high > max
         {
             return Err(ConfigError::Invalid(format!(
-                "resources.memory_high ({high}) must not exceed resources.memory_max ({max})"
+                "resources.memory_high ({high}) must not exceed resources.memory_max ({max})",
             )));
         }
         if let Some(max) = r.memory_max
             && max < ByteSize::mib(256)
         {
             return Err(ConfigError::Invalid(format!(
-                "resources.memory_max ({max}) must be at least 256MiB"
+                "resources.memory_max ({max}) must be at least 256MiB",
             )));
         }
         if let Some(cpus) = r.cpus
             && !(cpus > 0.0 && cpus.is_finite())
         {
             return Err(ConfigError::Invalid(format!(
-                "resources.cpus ({cpus}) must be a positive number"
+                "resources.cpus ({cpus}) must be a positive number",
             )));
         }
         if self.engine.start_timeout < Duration::from_secs(5) {
@@ -271,30 +270,6 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Lenient {
-    general: GeneralConfig,
-    engine: EngineConfig,
-    resources: ResourcesConfig,
-    docker: DockerConfig,
-    ui: UiConfig,
-    updates: UpdatesConfig,
-}
-
-impl Lenient {
-    fn into_config(self) -> Config {
-        Config {
-            general: self.general,
-            engine: self.engine,
-            resources: self.resources,
-            docker: self.docker,
-            ui: self.ui,
-            updates: self.updates,
-        }
     }
 }
 
@@ -432,6 +407,16 @@ mod tests {
     }
 
     #[test]
+    fn config_from_a_newer_version_deserializes() {
+        let config: Config = serde_json::from_str(
+            r#"{"gpu":{"enabled":true},"engine":{"lazy_start":false,"turbo":true}}"#,
+        )
+        .unwrap();
+        assert!(!config.engine.lazy_start);
+        assert_eq!(config.general, GeneralConfig::default());
+    }
+
+    #[test]
     fn daemon_table_is_free_form() {
         let loaded = Config::parse(
             "[docker.daemon]\nregistry-mirrors = [\"https://mirror.example\"]\n[docker.daemon.features]\nbuildkit = true\n",
@@ -441,7 +426,7 @@ mod tests {
         assert!(loaded.unknown_keys.is_empty());
         assert_eq!(
             loaded.config.docker.daemon["registry-mirrors"][0],
-            "https://mirror.example"
+            "https://mirror.example",
         );
         assert_eq!(loaded.config.docker.daemon["features"]["buildkit"], true);
     }

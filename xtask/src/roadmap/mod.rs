@@ -116,7 +116,7 @@ pub fn run(args: SyncArgs) -> anyhow::Result<()> {
         "{}",
         diff.unified_diff()
             .context_radius(1)
-            .header("roadmap (GitHub)", "roadmap (synced)")
+            .header("roadmap (GitHub)", "roadmap (synced)"),
     );
     if args.dry_run {
         println!("dry run: issue not updated");

@@ -28,6 +28,7 @@ fn unique_endpoint(purpose: &str) -> Endpoint {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed),
     ))
+    .unwrap()
 }
 
 struct FakeEngine {

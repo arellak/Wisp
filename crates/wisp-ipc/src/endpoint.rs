@@ -21,29 +21,26 @@ impl Endpoint {
     #[cfg(windows)]
     pub fn for_current_user() -> Result<Self, EndpointError> {
         let sid = crate::win32::current_user_sid().map_err(EndpointError)?;
-        Ok(Self::named(&format!("wisp-{sid}")))
+        Self::named(&format!("wisp-{sid}"))
     }
 
     #[cfg(not(windows))]
     pub fn for_current_user() -> Result<Self, EndpointError> {
-        Ok(Self::named("wisp"))
+        Self::named("wisp")
     }
 
     #[cfg(windows)]
-    pub fn named(name: &str) -> Self {
-        Self {
+    pub fn named(name: &str) -> Result<Self, EndpointError> {
+        Ok(Self {
             address: PathBuf::from(format!(r"\\.\pipe\{name}")),
-        }
+        })
     }
 
     #[cfg(not(windows))]
-    pub fn named(name: &str) -> Self {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        Self {
-            address: dir.join(format!("{name}.sock")),
-        }
+    pub fn named(name: &str) -> Result<Self, EndpointError> {
+        Ok(Self {
+            address: runtime_dir()?.join(format!("{name}.sock")),
+        })
     }
 
     pub fn address(&self) -> &std::path::Path {
@@ -57,13 +54,50 @@ impl fmt::Display for Endpoint {
     }
 }
 
+#[cfg(not(windows))]
+fn runtime_dir() -> Result<PathBuf, EndpointError> {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+    {
+        return Ok(dir);
+    }
+    std::env::home_dir()
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".wisp").join("run"))
+        .ok_or_else(|| {
+            EndpointError(io::Error::new(
+                io::ErrorKind::NotFound,
+                "neither XDG_RUNTIME_DIR nor a home directory is available",
+            ))
+        })
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_lives_in_the_user_runtime_dir() {
+        let endpoint = Endpoint::named("wisp-test").unwrap();
+        assert_eq!(
+            endpoint.address(),
+            runtime_dir().unwrap().join("wisp-test.sock"),
+        );
+        assert_ne!(
+            endpoint.address().parent(),
+            Some(std::env::temp_dir().as_path()),
+        );
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     #[test]
     fn named_pipe_address() {
-        let endpoint = Endpoint::named("wisp-test");
+        let endpoint = Endpoint::named("wisp-test").unwrap();
         assert_eq!(endpoint.to_string(), r"\\.\pipe\wisp-test");
     }
 

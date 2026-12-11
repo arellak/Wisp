@@ -17,7 +17,7 @@ pub fn is_disposable(name: &str) -> bool {
 fn ensure_disposable(name: &str) -> anyhow::Result<()> {
     if !is_disposable(name) {
         bail!(
-            "refusing to touch WSL distro {name:?}: xtask only manages wisp-build-* and wisp-test-*"
+            "refusing to touch WSL distro {name:?}: xtask only manages wisp-build-* and wisp-test-*",
         );
     }
     Ok(())
@@ -109,12 +109,38 @@ pub fn import(name: &str, install_dir: &Path, tarball: &Path) -> anyhow::Result<
     run_captured(cmd, "--import").map(drop)
 }
 
-pub fn export(name: &str, file: &Path, format: &str) -> anyhow::Result<()> {
+#[derive(Debug, Clone, Copy)]
+pub enum ExportFormat {
+    TarGz,
+}
+
+impl ExportFormat {
+    fn as_arg(self) -> &'static str {
+        match self {
+            Self::TarGz => "tar.gz",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum User {
+    Root,
+}
+
+impl User {
+    fn as_arg(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+        }
+    }
+}
+
+pub fn export(name: &str, file: &Path, format: ExportFormat) -> anyhow::Result<()> {
     ensure_disposable(name)?;
     let mut cmd = command();
     cmd.args(["--export", name])
         .arg(file)
-        .args(["--format", format]);
+        .args(["--format", format.as_arg()]);
     run_captured(cmd, "--export").map(drop)
 }
 
@@ -135,18 +161,24 @@ pub fn unregister(name: &str) -> anyhow::Result<()> {
 /// Runs `program` directly (no login shell) so arguments keep their spaces.
 pub fn exec<S: AsRef<str>>(
     name: &str,
-    user: &str,
+    user: User,
     program: &str,
     args: &[S],
 ) -> anyhow::Result<Command> {
     ensure_disposable(name)?;
     let mut cmd = command();
-    cmd.args(["--distribution", name, "--user", user, "--exec", program]);
+    cmd.args([
+        "--distribution",
+        name,
+        "--user",
+        user.as_arg(),
+        "--exec",
+        program,
+    ]);
     cmd.args(args.iter().map(AsRef::as_ref));
     Ok(cmd)
 }
 
-/// A disposable distro that is unregistered and deleted when dropped, also on errors.
 pub struct TempDistro {
     name: String,
     install_dir: PathBuf,
@@ -256,7 +288,7 @@ mod tests {
     #[test]
     fn refuses_foreign_distros() {
         assert!(unregister("docker-desktop").is_err());
-        assert!(exec("wisp", "root", "/bin/true", &[] as &[&str]).is_err());
+        assert!(exec("wisp", User::Root, "/bin/true", &[] as &[&str]).is_err());
     }
 
     #[test]

@@ -6,12 +6,12 @@ mod versions;
 mod wsl_builder;
 
 use std::{
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 
 use crate::{util::workspace_root, wsl};
 use fetch::{fetch, sha256_file};
@@ -68,15 +68,10 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
     let agent = match args.agent {
         Some(path) => {
             let path = std::path::absolute(path)?;
-            let mut magic = [0u8; 4];
-            fs::File::open(&path)
-                .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+            let binary = fs::read(&path)
                 .with_context(|| format!("cannot read --agent {}", path.display()))?;
-            ensure!(
-                magic == *b"\x7fELF",
-                "--agent {} is not a Linux ELF binary",
-                path.display(),
-            );
+            agent::check_static_x86_64(&binary)
+                .with_context(|| format!("--agent {} cannot be used", path.display()))?;
             step(&format!("use prebuilt wisp-agent {}", path.display()));
             path
         }
@@ -94,80 +89,170 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
 
     fs::create_dir_all(&out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
     let stem = format!("wisp-distro-{version}");
-    let tarball = out_dir.join(format!("{stem}.tar.gz"));
-    let partial = out_dir.join(format!("{stem}.tar.gz.part"));
-    let manifest = out_dir.join(format!("{stem}.manifest.txt"));
-    fs::remove_file(&partial).ok();
+    let tarball = Output::new(&out_dir, &stem, "tar.gz");
+    let manifest = Output::new(&out_dir, &stem, "manifest.txt");
+    tarball.discard_new();
+    manifest.discard_new();
 
     let name = format!("wisp-build-{}", wsl::random_suffix());
     let work = cache.join("build").join(&name);
-    let built = wsl_builder::build(&name, &work, &versions, &inputs, &partial);
+    let built = wsl_builder::build(&name, &work, &versions, &inputs, &tarball.new);
     if work.exists() {
         fs::remove_dir_all(&work).ok();
     }
     if let Err(err) = built {
-        fs::remove_file(&partial).ok();
+        tarball.discard_new();
         return Err(err);
     }
-    fs::rename(&partial, &tarball)
-        .with_context(|| format!("cannot move the export to {}", tarball.display()))?;
 
-    report(&tarball, &manifest, args.verify_reproducible)
+    finish(&tarball, &manifest, args.verify_reproducible)
 }
 
-fn report(tarball: &Path, manifest_path: &Path, verify_reproducible: bool) -> anyhow::Result<()> {
+struct Output {
+    path: PathBuf,
+    new: PathBuf,
+    rejected: PathBuf,
+}
+
+impl Output {
+    fn new(dir: &Path, stem: &str, extension: &str) -> Self {
+        Self {
+            path: dir.join(format!("{stem}.{extension}")),
+            new: dir.join(format!("{stem}.{extension}.new")),
+            rejected: dir.join(format!("{stem}.rejected.{extension}")),
+        }
+    }
+
+    fn discard_new(&self) {
+        fs::remove_file(&self.new).ok();
+    }
+
+    fn publish(&self) -> anyhow::Result<()> {
+        fs::rename(&self.new, &self.path)
+            .with_context(|| format!("cannot move the build to {}", self.path.display()))?;
+        fs::remove_file(&self.rejected).ok();
+        Ok(())
+    }
+
+    fn reject(&self) -> anyhow::Result<()> {
+        fs::rename(&self.new, &self.rejected)
+            .with_context(|| format!("cannot move the build to {}", self.rejected.display()))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    OverBudget { size: u64 },
+    NotReproducible { differences: usize },
+    NoBaseline,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OverBudget { size } => write!(
+                f,
+                "the tarball is {size} bytes, over the {MAX_TARBALL_BYTES}-byte budget of GH-22",
+            ),
+            Self::NotReproducible { differences } => write!(
+                f,
+                "the build is not reproducible: {differences} entries differ from the previous manifest",
+            ),
+            Self::NoBaseline => write!(
+                f,
+                "--verify-reproducible needs a previous manifest; this build is now the baseline, run the build again to compare against it",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Publish,
+    PublishThenFail(Failure),
+    Reject(Failure),
+}
+
+fn judge(size: u64, differences: Option<usize>, verify_reproducible: bool) -> Verdict {
+    if size > MAX_TARBALL_BYTES {
+        return Verdict::Reject(Failure::OverBudget { size });
+    }
+    match differences {
+        Some(differences) if differences > 0 && verify_reproducible => {
+            Verdict::Reject(Failure::NotReproducible { differences })
+        }
+        None if verify_reproducible => Verdict::PublishThenFail(Failure::NoBaseline),
+        _ => Verdict::Publish,
+    }
+}
+
+fn finish(
+    tarball: &Output,
+    manifest_out: &Output,
+    verify_reproducible: bool,
+) -> anyhow::Result<()> {
     step("write manifest");
-    let manifest = Manifest::from_tarball(tarball)?;
-    let previous = fs::read_to_string(manifest_path)
+    let manifest = Manifest::from_tarball(&tarball.new)?;
+    fs::write(&manifest_out.new, manifest.to_text())
+        .with_context(|| format!("cannot write {}", manifest_out.new.display()))?;
+    let previous = fs::read_to_string(&manifest_out.path)
         .ok()
         .map(|text| Manifest::parse(&text));
-    fs::write(manifest_path, manifest.to_text())
-        .with_context(|| format!("cannot write {}", manifest_path.display()))?;
-    let size = fs::metadata(tarball)?.len();
+    let size = fs::metadata(&tarball.new)?.len();
 
     println!();
-    println!("tarball   {}", tarball.display());
     println!("size      {:.1} MB ({size} bytes)", size as f64 / 1e6);
-    println!("sha256    {}", sha256_file(tarball)?);
-    println!(
-        "manifest  {} ({} entries)",
-        manifest_path.display(),
-        manifest.len(),
-    );
+    println!("sha256    {}", sha256_file(&tarball.new)?);
+    println!("entries   {}", manifest.len());
 
-    match previous {
-        Some(previous) => {
-            let differences = previous.diff(&manifest);
-            if differences.is_empty() {
-                println!("reproducible: file list and hashes match the previous manifest");
-            } else {
+    let differences = previous.map(|previous| previous.diff(&manifest));
+    match &differences {
+        Some(differences) if differences.is_empty() => {
+            println!("reproducible: file list and hashes match the previous manifest");
+        }
+        Some(differences) => {
+            println!(
+                "{} entries differ from the previous manifest:",
+                differences.len(),
+            );
+            for difference in differences.iter().take(40) {
                 println!(
-                    "{} entries differ from the previous manifest:",
-                    differences.len(),
+                    "  {}\n    before: {}\n    after:  {}",
+                    difference.path,
+                    difference.before.as_deref().unwrap_or("(missing)"),
+                    difference.after.as_deref().unwrap_or("(missing)"),
                 );
-                for difference in differences.iter().take(40) {
-                    println!(
-                        "  {}\n    before: {}\n    after:  {}",
-                        difference.path,
-                        difference.before.as_deref().unwrap_or("(missing)"),
-                        difference.after.as_deref().unwrap_or("(missing)"),
-                    );
-                }
-                if verify_reproducible {
-                    bail!("the build is not reproducible");
-                }
             }
         }
-        None if verify_reproducible => bail!(
-            "--verify-reproducible needs a previous manifest; run the build again to compare against this one"
-        ),
         None => {}
     }
 
-    if size > MAX_TARBALL_BYTES {
-        bail!("the tarball is {size} bytes, over the {MAX_TARBALL_BYTES}-byte budget of GH-22");
+    let verdict = judge(
+        size,
+        differences.as_ref().map(Vec::len),
+        verify_reproducible,
+    );
+    match verdict {
+        Verdict::Publish | Verdict::PublishThenFail(_) => {
+            tarball.publish()?;
+            manifest_out.publish()?;
+            println!("tarball   {}", tarball.path.display());
+            println!("manifest  {}", manifest_out.path.display());
+        }
+        Verdict::Reject(_) => {
+            tarball.reject()?;
+            manifest_out.reject()?;
+            println!(
+                "rejected  kept as {} for inspection; {} is unchanged",
+                tarball.rejected.display(),
+                tarball.path.display(),
+            );
+        }
     }
-    Ok(())
+    match verdict {
+        Verdict::Publish => Ok(()),
+        Verdict::PublishThenFail(failure) | Verdict::Reject(failure) => bail!("{failure}"),
+    }
 }
 
 fn warn_about_stale_build_distros() {
@@ -196,4 +281,70 @@ fn check_interrupted() -> anyhow::Result<()> {
         bail!("interrupted");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SMALL: u64 = 60 * 1000 * 1000;
+
+    #[test]
+    fn matching_build_is_published() {
+        assert_eq!(judge(SMALL, Some(0), true), Verdict::Publish);
+        assert_eq!(judge(SMALL, Some(0), false), Verdict::Publish);
+        assert_eq!(judge(MAX_TARBALL_BYTES, None, false), Verdict::Publish);
+    }
+
+    #[test]
+    fn differing_build_keeps_the_baseline_only_when_verifying() {
+        assert_eq!(
+            judge(SMALL, Some(3), true),
+            Verdict::Reject(Failure::NotReproducible { differences: 3 }),
+        );
+        assert_eq!(judge(SMALL, Some(3), false), Verdict::Publish);
+    }
+
+    #[test]
+    fn over_budget_build_is_never_published() {
+        let size = MAX_TARBALL_BYTES + 1;
+        for (differences, verify) in [
+            (None, false),
+            (None, true),
+            (Some(0), true),
+            (Some(2), false),
+        ] {
+            assert_eq!(
+                judge(size, differences, verify),
+                Verdict::Reject(Failure::OverBudget { size }),
+            );
+        }
+    }
+
+    #[test]
+    fn first_verified_build_becomes_the_baseline_but_fails() {
+        assert_eq!(
+            judge(SMALL, None, true),
+            Verdict::PublishThenFail(Failure::NoBaseline),
+        );
+    }
+
+    #[test]
+    fn rejected_outputs_do_not_replace_the_baseline() {
+        let dir = std::env::temp_dir().join(format!("wisp-xtask-output-{}", wsl::random_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let output = Output::new(&dir, "wisp-distro-1", "manifest.txt");
+        fs::write(&output.path, "baseline").unwrap();
+        fs::write(&output.new, "candidate").unwrap();
+        output.reject().unwrap();
+        assert_eq!(fs::read_to_string(&output.path).unwrap(), "baseline");
+        assert_eq!(fs::read_to_string(&output.rejected).unwrap(), "candidate");
+        assert!(!output.new.exists());
+
+        fs::write(&output.new, "next").unwrap();
+        output.publish().unwrap();
+        assert_eq!(fs::read_to_string(&output.path).unwrap(), "next");
+        assert!(!output.rejected.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

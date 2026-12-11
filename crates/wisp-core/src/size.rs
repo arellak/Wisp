@@ -163,7 +163,7 @@ mod tests {
         }
         assert_eq!(
             serde_json::to_string(&ByteSize::gib(4)).unwrap(),
-            "\"4GiB\""
+            "\"4GiB\"",
         );
     }
 

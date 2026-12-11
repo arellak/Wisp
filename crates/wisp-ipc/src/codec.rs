@@ -145,7 +145,7 @@ mod tests {
             read_message::<_, ClientMessage>(&mut b)
                 .await
                 .unwrap()
-                .is_none()
+                .is_none(),
         );
     }
 
