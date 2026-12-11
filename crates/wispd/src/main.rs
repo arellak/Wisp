@@ -1,23 +1,51 @@
 mod daemon;
+mod docker;
 
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Context;
 use clap::Parser;
-use tokio::sync::{Notify, watch};
-use tracing::{info, warn};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+};
+use tracing::{error, info, warn};
 use wisp_core::{
     Config, Paths,
     logging::{self, LevelFilter, LogApp, LogOptions},
+};
+use wisp_engine::{
+    PathRewriter,
+    relay::{EngineUpstream, Relay, Upstream},
 };
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server};
 use wisp_platform::{
     EngineHost,
     engine::{AgentSettings, CarrierConnector, Supervisor, Timeouts},
-    wsl::{DistroName, WslBackend, WslBackendConfig},
+    wsl::{DistroName, MountRoot, SharedHostPaths, WslBackend, WslBackendConfig, WslHostPaths},
 };
 
 use crate::daemon::{Daemon, publish_engine_states};
+
+#[cfg(windows)]
+fn serve_docker<U: Upstream>(args: &Args, relay: Arc<Relay<U>>) -> Option<JoinHandle<()>> {
+    use wisp_ipc::docker_pipe::{DEFAULT_DOCKER_PIPE, DockerPipeListener};
+
+    let name = args.docker_pipe.as_deref().unwrap_or(DEFAULT_DOCKER_PIPE);
+    match DockerPipeListener::bind(name) {
+        Ok(listener) => Some(tokio::spawn(docker::serve_pipe(listener, relay))),
+        Err(e) => {
+            error!(error = %e, "the Docker API is not available");
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn serve_docker<U: Upstream>(_args: &Args, _relay: Arc<Relay<U>>) -> Option<JoinHandle<()>> {
+    warn!("the Docker API relay needs Windows named pipes");
+    None
+}
 
 #[derive(Parser)]
 #[command(version, about = "Wisp host daemon")]
@@ -34,6 +62,9 @@ struct Args {
     /// Install the engine from this distro tarball instead of the bundled one
     #[arg(long, env = "WISP_DISTRO_BUNDLE", hide = true)]
     distro_bundle: Option<PathBuf>,
+    /// Serve the Docker API on \\.\pipe\<name> instead of wisp_engine
+    #[arg(long, env = "WISP_DOCKER_PIPE", hide = true)]
+    docker_pipe: Option<String>,
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -99,7 +130,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         let config = config.subscribe();
         move || AgentSettings::from_config(&config.borrow())
     });
-    let backend = WslBackend::new(backend_config(paths, args)?, connector);
+    let backend_config = backend_config(paths, args)?;
+    let distro = backend_config.distro.clone();
+    let backend = WslBackend::new(backend_config, connector);
     let engine = Arc::new(Supervisor::new(backend, timeouts));
     let events = EventBus::new();
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
@@ -110,6 +143,21 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             info!(state = %state, "engine state detected");
         }
     });
+    let host_paths = SharedHostPaths::new(WslHostPaths::new(MountRoot::default(), distro.as_str()));
+    let mount_root = tokio::spawn(docker::follow_mount_root(
+        engine.subscribe(),
+        distro,
+        host_paths.clone(),
+    ));
+    let upstream = EngineUpstream::new(engine.clone(), {
+        let config = config.subscribe();
+        move || docker::start_policy(&config.borrow())
+    });
+    let relay = Arc::new(Relay::new(
+        upstream,
+        Arc::new(PathRewriter::new(host_paths)),
+    ));
+    let docker = serve_docker(args, relay);
     let shutdown = Arc::new(Notify::new());
     let daemon = Daemon::new(engine.clone(), config, config_path, shutdown.clone());
     let ctrl_c = async {
@@ -130,6 +178,10 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     if let Err(e) = engine.stop().await {
         warn!(error = %e, "engine did not stop cleanly");
     }
+    if let Some(docker) = docker {
+        docker.abort();
+    }
+    mount_root.abort();
     publisher.abort();
     info!("wispd stopped");
     Ok(())

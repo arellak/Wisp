@@ -1,4 +1,7 @@
-use std::fmt;
+use std::{
+    fmt,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 use wisp_core::{ErrorCode, HasErrorCode};
 
@@ -34,6 +37,24 @@ impl MountRoot {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// `[automount] root` from a distro's `/etc/wsl.conf`; WSL's default `/mnt/` when unset.
+    pub fn from_wsl_conf(text: &str) -> Result<Self, InvalidMountRoot> {
+        let mut section = String::new();
+        let mut root = None;
+        for line in text.lines() {
+            let line = line.split(['#', ';']).next().unwrap_or_default().trim();
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = name.trim().to_ascii_lowercase();
+            } else if section == "automount"
+                && let Some((key, value)) = line.split_once('=')
+                && key.trim().eq_ignore_ascii_case("root")
+            {
+                root = Some(value.trim().trim_matches('"').to_owned());
+            }
+        }
+        root.map_or_else(|| Ok(Self::default()), |root| Self::new(&root))
     }
 }
 
@@ -75,6 +96,43 @@ impl WslHostPaths {
 impl Default for WslHostPaths {
     fn default() -> Self {
         Self::new(MountRoot::default(), DEFAULT_DISTRO)
+    }
+}
+
+/// Host path translation whose automount root is updated once it was read from the distro.
+#[derive(Debug, Clone, Default)]
+pub struct SharedHostPaths(Arc<RwLock<WslHostPaths>>);
+
+impl SharedHostPaths {
+    pub fn new(paths: WslHostPaths) -> Self {
+        Self(Arc::new(RwLock::new(paths)))
+    }
+
+    pub fn get(&self) -> WslHostPaths {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_root(&self, root: MountRoot) {
+        self.0.write().unwrap_or_else(PoisonError::into_inner).root = root;
+    }
+}
+
+impl HostPaths for SharedHostPaths {
+    fn guest_path(&self, host: &HostPath<'_>) -> Result<String, PathError> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .guest_path(host)
+    }
+
+    fn host_display(&self, guest: &str) -> Option<String> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host_display(guest)
     }
 }
 
@@ -134,6 +192,27 @@ fn drive_display(after_root: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mount_root_comes_from_wsl_conf() {
+        let image = "[boot]\nsystemd = false\n\n[automount]\nenabled = true\nroot = /mnt/\noptions = \"metadata\"\n";
+        assert_eq!(MountRoot::from_wsl_conf(image).unwrap().as_str(), "/mnt/");
+        let custom = "[Automount]\n  Root = \"/\"  # drives at /c\n[network]\nroot = /ignored\n";
+        assert_eq!(MountRoot::from_wsl_conf(custom).unwrap().as_str(), "/");
+        assert_eq!(MountRoot::from_wsl_conf("").unwrap(), MountRoot::default());
+        assert!(MountRoot::from_wsl_conf("[automount]\nroot = mnt\n").is_err());
+    }
+
+    #[test]
+    fn shared_paths_follow_the_root() {
+        let shared = SharedHostPaths::default();
+        assert_eq!(shared.translate_host_path(r"C:\src").unwrap(), "/mnt/c/src");
+        shared.set_root(MountRoot::new("/host").unwrap());
+        assert_eq!(
+            shared.translate_host_path(r"C:\src").unwrap(),
+            "/host/c/src"
+        );
+    }
+
     use super::*;
 
     #[derive(Debug)]

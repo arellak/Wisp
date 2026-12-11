@@ -1,4 +1,5 @@
 pub mod context;
+pub mod relay;
 pub mod rewrite;
 
 pub use rewrite::{

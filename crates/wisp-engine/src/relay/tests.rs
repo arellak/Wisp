@@ -1,0 +1,328 @@
+use std::time::Duration;
+
+use tokio::{
+    io::{AsyncReadExt, DuplexStream, duplex},
+    time::timeout,
+};
+use wisp_platform::wsl::WslHostPaths;
+
+use super::*;
+use crate::rewrite::PathRewriter;
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+struct FakeUpstream(Mutex<Option<EngineStream>>);
+
+impl Upstream for FakeUpstream {
+    async fn connect(&self) -> Result<EngineStream, UpstreamError> {
+        self.0.lock().unwrap().take().ok_or(UpstreamError::Stopped)
+    }
+}
+
+/// Returns the client end and the dockerd end of a relayed connection.
+fn relayed() -> (DuplexStream, DuplexStream) {
+    let (client, dockerd, _) = relayed_with_activity();
+    (client, dockerd)
+}
+
+fn relayed_with_activity() -> (DuplexStream, DuplexStream, Arc<Activity>) {
+    let (client, relay_client) = duplex(1 << 20);
+    let (relay_upstream, dockerd) = duplex(1 << 20);
+    let relay = Relay::new(
+        FakeUpstream(Mutex::new(Some(Box::new(relay_upstream)))),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    );
+    let activity = relay.activity();
+    tokio::spawn(async move { relay.serve(relay_client).await });
+    (client, dockerd, activity)
+}
+
+async fn eventually(what: &str, check: impl Fn() -> bool) {
+    timeout(LIMIT, async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+async fn read_message(stream: &mut DuplexStream) -> (Vec<u8>, Vec<u8>) {
+    let mut reader = BufReader::new(stream);
+    let head = timeout(LIMIT, http::read_head(&mut reader))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let framing = match http::parse_request(&head) {
+        Ok(request) => request.framing().unwrap(),
+        Err(_) => http::parse_response(&head).unwrap().framing(false).unwrap(),
+    };
+    let body = timeout(LIMIT, http::read_body(framing, &mut reader, 1 << 20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reader.buffer().is_empty(), "read past the message");
+    (head, body)
+}
+
+async fn read_to_end(stream: &mut DuplexStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    timeout(LIMIT, stream.read_to_end(&mut out))
+        .await
+        .unwrap()
+        .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn keep_alive_requests_pass_through() {
+    let (mut client, mut dockerd) = relayed();
+    for _ in 0..2 {
+        client
+            .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+            .await
+            .unwrap();
+        let (head, body) = read_message(&mut dockerd).await;
+        assert_eq!(head, b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n");
+        assert!(body.is_empty());
+        dockerd
+            .write_all(b"HTTP/1.1 200 OK\r\nApi-Version: 1.52\r\nContent-Length: 2\r\n\r\nOK")
+            .await
+            .unwrap();
+        let (head, body) = read_message(&mut client).await;
+        assert!(head.starts_with(b"HTTP/1.1 200 OK\r\nApi-Version: 1.52"));
+        assert_eq!(body, b"OK");
+    }
+}
+
+#[tokio::test]
+async fn a_chunked_create_body_is_rewritten_with_a_new_length() {
+    let (mut client, mut dockerd) = relayed();
+    let json = br#"{"Image":"alpine","HostConfig":{"Binds":["C:\\src:/app"]}}"#;
+    let mut request = b"POST /v1.47/containers/create HTTP/1.1\r\nHost: docker\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n".to_vec();
+    for part in json.chunks(10) {
+        request.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+        request.extend_from_slice(part);
+        request.extend_from_slice(b"\r\n");
+    }
+    request.extend_from_slice(b"0\r\n\r\n");
+    client.write_all(&request).await.unwrap();
+    let (head, body) = read_message(&mut dockerd).await;
+    let head = String::from_utf8(head).unwrap();
+    assert!(
+        !head.to_ascii_lowercase().contains("transfer-encoding"),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!("Content-Length: {}\r\n", body.len())),
+        "{head}"
+    );
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["HostConfig"]["Binds"][0], "/mnt/c/src:/app");
+}
+
+#[tokio::test]
+async fn a_rewrite_error_is_a_docker_error_and_the_connection_stays_usable() {
+    let (mut client, mut dockerd) = relayed();
+    let json = br#"{"HostConfig":{"Binds":["./src:/app"]}}"#;
+    let request = format!(
+        "POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Length: {}\r\n\r\n",
+        json.len(),
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.write_all(json).await.unwrap();
+    let (head, body) = read_message(&mut client).await;
+    assert!(head.starts_with(b"HTTP/1.1 400 "));
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid volume specification: './src:/app'"),
+    );
+
+    client
+        .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert!(
+        head.starts_with(b"GET /_ping "),
+        "the refused request never reached dockerd"
+    );
+}
+
+#[tokio::test]
+async fn other_bodies_stream_unchanged() {
+    let (mut client, mut dockerd) = relayed();
+    let body = vec![7u8; 3 * COPY_BUFFER + 5];
+    let head = format!(
+        "POST /images/load HTTP/1.1\r\nHost: docker\r\nContent-Length: {}\r\n\r\n",
+        body.len(),
+    );
+    let writer = tokio::spawn({
+        let body = body.clone();
+        async move {
+            client.write_all(head.as_bytes()).await.unwrap();
+            client.write_all(&body).await.unwrap();
+            client
+        }
+    });
+    let (_, received) = read_message(&mut dockerd).await;
+    assert_eq!(received, body);
+    writer.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_upgraded_attach_is_a_raw_stream_with_half_close() {
+    let (mut client, mut dockerd) = relayed();
+    client
+        .write_all(b"POST /v1.47/containers/abc/attach?stream=1&stdin=1&stdout=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert!(head.starts_with(b"POST /v1.47/containers/abc/attach"));
+    dockerd
+        .write_all(b"HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reader = BufReader::new(&mut client);
+    let head = http::read_head(&mut reader).await.unwrap().unwrap();
+    assert!(head.starts_with(b"HTTP/1.1 101 UPGRADED"));
+    drop(reader);
+
+    client.write_all(b"hi\n").await.unwrap();
+    client.shutdown().await.unwrap();
+    assert_eq!(
+        read_to_end(&mut dockerd).await,
+        b"hi\n",
+        "stdin EOF reaches dockerd"
+    );
+    dockerd.write_all(b"hi\n").await.unwrap();
+    dockerd.shutdown().await.unwrap();
+    assert_eq!(read_to_end(&mut client).await, b"hi\n");
+}
+
+#[tokio::test]
+async fn a_close_delimited_response_is_a_raw_stream() {
+    let (mut client, mut dockerd) = relayed();
+    client
+        .write_all(b"POST /exec/abc/start HTTP/1.1\r\nHost: docker\r\nContent-Length: 2\r\n\r\n{}")
+        .await
+        .unwrap();
+    let (_, body) = read_message(&mut dockerd).await;
+    assert_eq!(body, b"{}");
+    dockerd
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\noutput",
+        )
+        .await
+        .unwrap();
+    client.write_all(b"input").await.unwrap();
+    let mut input = [0; 5];
+    timeout(LIMIT, dockerd.read_exact(&mut input))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&input, b"input");
+    dockerd.shutdown().await.unwrap();
+    let rest = read_to_end(&mut client).await;
+    assert!(rest.ends_with(b"\r\n\r\noutput"));
+}
+
+#[tokio::test]
+async fn chunked_responses_stream_until_the_last_chunk() {
+    let (mut client, mut dockerd) = relayed();
+    client
+        .write_all(b"GET /containers/abc/logs?follow=1 HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nline1\r\n")
+        .await
+        .unwrap();
+    let mut first = vec![0; 64];
+    let read = timeout(LIMIT, client.read(&mut first))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        first[..read].ends_with(b"5\r\nline1\r\n"),
+        "a chunk is forwarded before the response ends",
+    );
+    dockerd.write_all(b"0\r\n\r\n").await.unwrap();
+    let mut last = [0; 5];
+    timeout(LIMIT, client.read_exact(&mut last))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&last, b"0\r\n\r\n");
+
+    client
+        .write_all(b"HEAD /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert!(head.starts_with(b"HEAD /_ping"));
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+        .await
+        .unwrap();
+    client
+        .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert!(
+        head.starts_with(b"GET /_ping"),
+        "the HEAD response ended without a body",
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_engine_is_a_json_503() {
+    let (mut client, relay_client) = duplex(1 << 16);
+    let relay = Relay::new(
+        FakeUpstream(Mutex::new(None)),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    );
+    tokio::spawn(async move { relay.serve(relay_client).await });
+    client
+        .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let response = String::from_utf8(read_to_end(&mut client).await).unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "{response}"
+    );
+    assert!(response.contains("Connection: close\r\n"));
+    assert!(response.ends_with(r#"{"message":"Wisp engine is stopped. Run `wisp start`."}"#));
+}
+
+#[tokio::test]
+async fn activity_counts_requests_and_streams() {
+    let (mut client, mut dockerd, activity) = relayed_with_activity();
+    client
+        .write_all(b"GET /events HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    assert_eq!(activity.requests_in_flight(), 1);
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        .await
+        .unwrap();
+    eventually("the events stream is counted", || {
+        activity.open_streams() == 1 && activity.requests_in_flight() == 0
+    })
+    .await;
+    dockerd.shutdown().await.unwrap();
+    read_to_end(&mut client).await;
+    eventually("the stream is no longer counted", || {
+        activity.open_streams() == 0
+    })
+    .await;
+}

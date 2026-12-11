@@ -87,6 +87,31 @@ async fn call<H: EngineHost>(engine: &H, method: &str, path: &str, body: &str) -
     }
 }
 
+/// Keep-alive `GET /_ping` straight over the transport, the baseline for the relay (#26).
+async fn ping_p50<H: EngineHost>(engine: &H, count: usize) -> Duration {
+    let mut stream = engine.transport().unwrap().connect().await.unwrap();
+    let mut samples = Vec::with_capacity(count);
+    let mut buf = vec![0; 4096];
+    for _ in 0..count {
+        let started = Instant::now();
+        stream
+            .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+            .await
+            .unwrap();
+        let mut read = 0;
+        loop {
+            read += stream.read(&mut buf[read..]).await.unwrap();
+            let text = String::from_utf8_lossy(&buf[..read]);
+            if text.contains("\r\n\r\n") && text.ends_with("OK") {
+                break;
+            }
+        }
+        samples.push(started.elapsed());
+    }
+    samples.sort();
+    samples[count / 2]
+}
+
 fn unique_distro() -> DistroName {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -131,6 +156,10 @@ async fn install_start_docker_stop_upgrade_start() {
     assert_eq!(version.status, 200, "{}", version.body);
     assert!(version.body.contains("\"ApiVersion\""), "{}", version.body);
     eprintln!("docker version: {}", version.body);
+    eprintln!(
+        "[{kind}] GET /_ping keep-alive p50: {:?}",
+        ping_p50(&engine, 500).await
+    );
 
     let created = call(
         &engine,
@@ -186,6 +215,10 @@ async fn install_start_docker_stop_upgrade_start() {
     assert_eq!(marker.trim(), "kept");
     let version = call(&engine, "GET", "/version", "").await;
     assert_eq!(version.status, 200);
+    eprintln!(
+        "[stdio] GET /_ping keep-alive p50: {:?}",
+        ping_p50(&engine, 500).await
+    );
 
     engine.stop().await.unwrap();
     assert_eq!(engine.state(), EngineState::Stopped);

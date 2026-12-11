@@ -5989,6 +5989,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wisp-core",
+ "wisp-engine",
  "wisp-ipc",
  "wisp-platform",
 ]

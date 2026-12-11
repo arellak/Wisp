@@ -1,7 +1,7 @@
 use std::{io, mem, path::Path, time::Duration};
 
 use tokio::{
-    net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer},
+    net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, PipeMode},
     time::{Instant, sleep},
 };
 
@@ -25,7 +25,7 @@ impl PlatformListener {
     pub(super) fn bind(address: &Path) -> Result<Self, BindError> {
         let security = PipeSecurity::current_user_only().map_err(BindError::Io)?;
         let next = security
-            .create_server(address.as_os_str(), true)
+            .create_server(address.as_os_str(), true, PipeMode::Byte)
             .map_err(|e| match e.raw_os_error() {
                 Some(ERROR_ACCESS_DENIED | ERROR_PIPE_BUSY) => BindError::InUse,
                 _ => BindError::Io(e),
@@ -39,7 +39,9 @@ impl PlatformListener {
 
     pub(super) async fn accept(&mut self) -> io::Result<NamedPipeServer> {
         let connected = self.next.connect().await;
-        let next = self.security.create_server(&self.address, false)?;
+        let next = self
+            .security
+            .create_server(&self.address, false, PipeMode::Byte)?;
         let current = mem::replace(&mut self.next, next);
         connected.map(|()| current)
     }

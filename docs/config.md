@@ -43,6 +43,8 @@ check = true
 channel = "stable"             # stable | beta
 ```
 
+With `engine.lazy_start = true`, the first connection to `\\.\pipe\wisp_engine` starts a stopped engine and is held until it is ready (at most `start_timeout` plus two minutes for an install or upgrade). With `false`, clients get HTTP 503 with "Wisp engine is stopped. Run `wisp start`."
+
 `engine.transport` picks how wispd reaches dockerd in the engine VM. `auto` uses Hyper-V sockets when the VM can be found and falls back to the stdio mux over the `wsl.exe` anchor otherwise (logged at start). `hvsocket` fails the start instead of falling back; `stdio` never tries Hyper-V sockets. Like the `[resources]` limits and `[docker.daemon]`, it is sent to the agent at each engine start, so a change applies on the next start or restart.
 
 Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
@@ -131,6 +133,7 @@ Validation through `dockerd --validate` inside the distro is not done yet; docke
 | `WISP_HOME` | Put config under `<dir>\config` and data under `<dir>\data` |
 | `WISP_RESOURCES` | Directory with bundled resources (distro tarball, CLI binaries); default: next to the executable |
 | `WISP_LOG` | Log filter, e.g. `debug` or `wispd=debug,wisp_engine=trace` |
+| `WISP_DOCKER_PIPE` | Serve the Docker API on `\\.\pipe\<name>` instead of `wisp_engine` (tests use unique names) |
 
 ## Data layout
 

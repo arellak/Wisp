@@ -1,5 +1,7 @@
 pub mod client;
 pub mod codec;
+#[cfg(windows)]
+pub mod docker_pipe;
 pub mod endpoint;
 pub mod protocol;
 pub mod server;

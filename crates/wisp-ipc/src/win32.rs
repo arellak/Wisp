@@ -2,7 +2,7 @@
 
 use std::{ffi::OsStr, io, os::windows::io::AsRawHandle};
 
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
@@ -85,6 +85,7 @@ impl PipeSecurity {
         &self,
         address: &OsStr,
         first: bool,
+        mode: PipeMode,
     ) -> io::Result<NamedPipeServer> {
         let mut attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -94,7 +95,8 @@ impl PipeSecurity {
         let mut options = ServerOptions::new();
         options
             .first_pipe_instance(first)
-            .reject_remote_clients(true);
+            .reject_remote_clients(true)
+            .pipe_mode(mode);
         // SAFETY: `attributes` points at a valid SECURITY_ATTRIBUTES whose descriptor outlives the call.
         unsafe {
             options.create_with_security_attributes_raw(address, (&raw mut attributes).cast())

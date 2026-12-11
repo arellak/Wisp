@@ -1,0 +1,435 @@
+//! GH-26 end to end: the bundled docker CLI talks to wispd's Docker pipe, which relays to the
+//! engine in a disposable distro, over both transports.
+
+#![cfg(windows)]
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::windows::named_pipe::ClientOptions,
+};
+use wisp_core::{EngineState, config::EngineTransport};
+use wisp_ipc::{Client, Endpoint, PeerInfo};
+
+const TARBALL_ENV: &str = "WISP_TEST_DISTRO_TARBALL";
+const CONFIG: &str = "[resources]\nmemory_max = \"2GiB\"\n";
+const BIG_IMAGE: &str = "wisp-test-relay-big:latest";
+
+struct Guard {
+    child: Child,
+    distro: String,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let listed = Command::new("wsl.exe")
+            .args(["--list", "--quiet"])
+            .env("WSL_UTF8", "1")
+            .output()
+            .unwrap();
+        let names = wisp_platform::wsl::decode_output(&listed.stdout);
+        if wisp_platform::wsl::parse_distro_list(&names).contains(&self.distro) {
+            let _ = Command::new("wsl.exe")
+                .args(["--unregister", &self.distro])
+                .stdout(Stdio::null())
+                .status();
+            eprintln!("unregistered {}", self.distro);
+        }
+    }
+}
+
+struct Docker {
+    exe: PathBuf,
+    host: String,
+    config: tempfile::TempDir,
+}
+
+impl Docker {
+    fn new(pipe: &str) -> Self {
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
+        let config = tempfile::tempdir().unwrap();
+        let plugins = config.path().join("cli-plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        for plugin in ["docker-buildx.exe", "docker-compose.exe"] {
+            std::fs::copy(dist.join("cli-plugins").join(plugin), plugins.join(plugin)).unwrap();
+        }
+        Self {
+            exe: dist.join("bin/docker.exe"),
+            host: format!("npipe:////./pipe/{pipe}"),
+            config,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(args)
+            .env("DOCKER_HOST", &self.host)
+            .env("DOCKER_CONFIG", self.config.path())
+            .env_remove("DOCKER_CONTEXT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        self.run_with_input(args, None)
+    }
+
+    fn run_with_input(&self, args: &[&str], input: Option<&[u8]>) -> String {
+        let mut cmd = self.command(args);
+        if input.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
+        let mut child = cmd.spawn().unwrap();
+        if let Some(input) = input {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input).unwrap();
+        }
+        let output = wait(child, Duration::from_secs(600));
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "docker {args:?} failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        stdout
+    }
+}
+
+fn wait(child: Child, limit: Duration) -> Output {
+    let id = child.id();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(child.wait_with_output());
+    });
+    match finished.recv_timeout(limit) {
+        Ok(output) => output.unwrap(),
+        Err(_) => {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &id.to_string()])
+                .status();
+            panic!("a docker command did not finish within {limit:?}");
+        }
+    }
+}
+
+async fn connect(endpoint: &Endpoint) -> Client {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match Client::connect(endpoint, PeerInfo::new("test")).await {
+            Ok(client) => return client,
+            Err(e) => assert!(Instant::now() < deadline, "wispd did not come up: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn ping_p50(pipe: &str, count: usize) -> Duration {
+    let mut client = ClientOptions::new()
+        .open(format!(r"\\.\pipe\{pipe}"))
+        .unwrap();
+    let mut samples = Vec::with_capacity(count);
+    let mut buf = vec![0; 4096];
+    for _ in 0..count {
+        let started = Instant::now();
+        client
+            .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+            .await
+            .unwrap();
+        let mut read = 0;
+        loop {
+            read += client.read(&mut buf[read..]).await.unwrap();
+            let text = String::from_utf8_lossy(&buf[..read]);
+            if text.contains("\r\n\r\n") && text.ends_with("OK") {
+                break;
+            }
+        }
+        samples.push(started.elapsed());
+    }
+    samples.sort();
+    samples[count / 2]
+}
+
+fn suite(docker: &Docker, transport: EngineTransport) {
+    let started = Instant::now();
+    let version = docker.run(&[
+        "version",
+        "--format",
+        "{{.Server.Version}} {{.Server.APIVersion}}",
+    ]);
+    eprintln!(
+        "[{transport:?}] docker version: {} ({:?})",
+        version.trim(),
+        started.elapsed(),
+    );
+
+    let hello = docker.run(&["run", "--rm", "hello-world"]);
+    assert!(hello.contains("Hello from Docker!"), "{hello}");
+
+    let shared = tempfile::tempdir().unwrap();
+    std::fs::write(shared.path().join("file.txt"), "from windows").unwrap();
+    let mount = format!("{}:/data", shared.path().display());
+    let read = docker.run(&[
+        "run",
+        "--rm",
+        "-v",
+        &mount,
+        "alpine",
+        "cat",
+        "/data/file.txt",
+    ]);
+    assert_eq!(read.trim(), "from windows");
+    let written = docker.run(&[
+        "run",
+        "--rm",
+        "--mount",
+        &format!("type=bind,source={},target=/out", shared.path().display()),
+        "alpine",
+        "sh",
+        "-c",
+        "echo from linux > /out/back.txt && echo done",
+    ]);
+    assert_eq!(written.trim(), "done");
+    assert_eq!(
+        std::fs::read_to_string(shared.path().join("back.txt"))
+            .unwrap()
+            .trim(),
+        "from linux",
+    );
+
+    let started = Instant::now();
+    let echoed = docker.run_with_input(&["run", "--rm", "-i", "alpine", "cat"], Some(b"hi\n"));
+    assert_eq!(echoed, "hi\n");
+    eprintln!("[{transport:?}] stdin round trip {:?}", started.elapsed());
+
+    let name = format!("wisp-test-logs-{}", std::process::id());
+    docker.run(&[
+        "run",
+        "-d",
+        "--name",
+        &name,
+        "alpine",
+        "sh",
+        "-c",
+        "while :; do echo tick; sleep 0.2; done",
+    ]);
+    let mut follow = docker.command(&["logs", "-f", &name]).spawn().unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(follow.stdout.take().unwrap()));
+    for _ in 0..3 {
+        assert_eq!(lines.next().unwrap().unwrap(), "tick");
+    }
+    follow.kill().unwrap();
+    follow.wait().unwrap();
+    let listed = docker.run(&[
+        "ps",
+        "--filter",
+        &format!("name={name}"),
+        "--format",
+        "{{.Names}}",
+    ]);
+    assert_eq!(
+        listed.trim(),
+        name,
+        "the relay still works after a cancelled logs -f"
+    );
+    docker.run(&["rm", "-f", &name]);
+
+    let context = tempfile::tempdir().unwrap();
+    std::fs::write(
+        context.path().join("Dockerfile"),
+        "FROM alpine\nRUN echo built > /built\n",
+    )
+    .unwrap();
+    let tag = format!("wisp-test-build-{}:latest", std::process::id());
+    let started = Instant::now();
+    docker.run(&[
+        "build",
+        "--no-cache",
+        "-t",
+        &tag,
+        context.path().to_str().unwrap(),
+    ]);
+    eprintln!("[{transport:?}] docker build {:?}", started.elapsed());
+    let built = docker.run(&["run", "--rm", &tag, "cat", "/built"]);
+    assert_eq!(built.trim(), "built");
+    docker.run(&["rmi", &tag]);
+
+    let started = Instant::now();
+    let saved = docker
+        .command(&["save", BIG_IMAGE])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let output = wait(saved, Duration::from_secs(600));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let elapsed = started.elapsed();
+    let size: f64 = docker
+        .run(&["image", "inspect", BIG_IMAGE, "--format", "{{.Size}}"])
+        .trim()
+        .parse()
+        .unwrap();
+    eprintln!(
+        "[{transport:?}] docker save to NUL {:.0} MB in {elapsed:?}: {:.0} MB/s",
+        size / 1e6,
+        size / 1e6 / elapsed.as_secs_f64(),
+    );
+
+    let sleeper = format!("wisp-test-exec-{}", std::process::id());
+    docker.run(&["run", "-d", "--name", &sleeper, "alpine", "sleep", "300"]);
+    let echoed = docker.run_with_input(&["exec", "-i", &sleeper, "cat"], Some(b"exec\n"));
+    assert_eq!(echoed, "exec\n");
+    let tty = docker.run(&["run", "--rm", "-t", "alpine", "echo", "tty"]);
+    assert_eq!(tty, "tty\r\n");
+    docker.run(&["rm", "-f", &sleeper]);
+
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("compose.yaml");
+    std::fs::write(
+        &file,
+        "services:\n  web:\n    image: alpine\n    command: sleep 300\n",
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let name = format!("wisp-test-compose-{}", std::process::id());
+    docker.run(&["compose", "-p", &name, "-f", file, "up", "-d"]);
+    let services = docker.run(&["compose", "-p", &name, "-f", file, "ps", "--services"]);
+    assert_eq!(services.trim(), "web");
+    docker.run(&["compose", "-p", &name, "-f", file, "down", "-t", "1"]);
+
+    let archive = tempfile::tempdir().unwrap();
+    let tar = archive.path().join("big.tar");
+    let tar = tar.to_str().unwrap();
+    let started = Instant::now();
+    docker.run(&["save", "-o", tar, BIG_IMAGE]);
+    let saved = started.elapsed();
+    docker.run(&["rmi", BIG_IMAGE]);
+    let started = Instant::now();
+    let loaded = docker.run(&["load", "-i", tar]);
+    let load = started.elapsed();
+    assert!(loaded.contains(BIG_IMAGE), "{loaded}");
+    eprintln!(
+        "[{transport:?}] docker save -o {saved:?} ({:.0} MB/s), docker load {load:?} ({:.0} MB/s)",
+        size / 1e6 / saved.as_secs_f64(),
+        size / 1e6 / load.as_secs_f64(),
+    );
+}
+
+fn build_big_image(docker: &Docker) {
+    let context = tempfile::tempdir().unwrap();
+    std::fs::write(
+        context.path().join("Dockerfile"),
+        "FROM alpine\nRUN head -c 1073741824 /dev/urandom > /blob\n",
+    )
+    .unwrap();
+    docker.run(&["build", "-t", BIG_IMAGE, context.path().to_str().unwrap()]);
+}
+
+async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::NamedPipeClient {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match ClientOptions::new().open(format!(r"\\.\pipe\{pipe}")) {
+            Ok(client) => return client,
+            Err(e) => assert!(
+                Instant::now() < deadline,
+                "the Docker pipe did not appear: {e}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, dist/bin/docker.exe and network access"]
+async fn docker_cli_through_the_relay_on_both_transports() {
+    let Some(tarball) = std::env::var_os(TARBALL_ENV) else {
+        eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/config.toml"),
+        format!("{CONFIG}[engine]\ntransport = \"hvsocket\"\n"),
+    )
+    .unwrap();
+    let suffix = format!(
+        "{}-{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos(),
+    );
+    let name = format!("wisp-test-relay-ipc-{suffix}");
+    let pipe = format!("wisp-test-relay-{suffix}");
+    let distro = format!("wisp-test-relay-{suffix}");
+    let endpoint = Endpoint::named(&name).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_wispd"))
+        .args(["--endpoint", &name])
+        .env("WISP_HOME", home.path())
+        .env("WISP_DISTRO", &distro)
+        .env("WISP_DISTRO_BUNDLE", &tarball)
+        .env("WISP_DOCKER_PIPE", &pipe)
+        .env("WISP_LOG", "info,wisp_agent=warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let _guard = Guard { child, distro };
+    let client = connect(&endpoint).await;
+
+    let mut probe = follow_until_ready(&pipe).await;
+    let started = Instant::now();
+    probe
+        .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let mut status = String::new();
+    BufReader::new(&mut probe)
+        .read_line(&mut status)
+        .await
+        .unwrap();
+    assert_eq!(
+        status.trim(),
+        "HTTP/1.1 200 OK",
+        "the first request starts the engine"
+    );
+    eprintln!(
+        "lazy start (install included) answered after {:?}",
+        started.elapsed()
+    );
+    drop(probe);
+    assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
+
+    let docker = Docker::new(&pipe);
+    let docker_ref = &docker;
+    tokio::task::block_in_place(|| build_big_image(docker_ref));
+    for transport in [EngineTransport::Hvsocket, EngineTransport::Stdio] {
+        let mut config = client.get_config().await.unwrap();
+        if config.engine.transport != transport {
+            config.engine.transport = transport;
+            client.set_config(config).await.unwrap();
+            client.restart_engine().await.unwrap();
+        }
+        tokio::task::block_in_place(|| suite(docker_ref, transport));
+        let p50 = ping_p50(&pipe, 500).await;
+        eprintln!("[{transport:?}] GET /_ping keep-alive p50 through the relay: {p50:?}");
+    }
+    tokio::task::block_in_place(|| docker_ref.run(&["rmi", BIG_IMAGE]));
+    client.shutdown().await.unwrap();
+}

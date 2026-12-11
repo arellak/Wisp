@@ -29,6 +29,6 @@ pub use detect::{
 };
 pub use distro_name::{DistroName, ForeignDistro};
 pub use error::{WslAction, WslError};
-pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, WslHostPaths};
+pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, SharedHostPaths, WslHostPaths};
 pub use lxss::{ensure_managed, same_dir};
 pub use output::{decode_output, error_code, parse_distro_list};
