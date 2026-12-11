@@ -224,7 +224,8 @@ daemon_settings! {
     max_concurrent_downloads: u32 => "max-concurrent-downloads",
     max_concurrent_uploads: u32 => "max-concurrent-uploads",
     storage_driver: String => "storage-driver",
-    /// Kept apart from the cgroup driver, which Wisp appends.
+    /// Kept apart from the cgroup driver, which Wisp appends: dockerd uses the last entry per
+    /// key.
     exec_opts: Vec<String> => "exec-opts",
     builder: BuilderSettings => "builder",
 }
@@ -264,7 +265,7 @@ impl DaemonSettings {
         for owned in OwnedKey::ALL {
             if owned
                 .top_level()
-                .is_some_and(|key| self.extra.contains_key(key))
+                .is_some_and(|owned| self.extra.keys().any(|key| go_lower_eq(key, owned)))
             {
                 return Err(DaemonConfigError::Owned(owned));
             }
@@ -276,13 +277,20 @@ impl DaemonSettings {
         {
             return Err(DaemonConfigError::Owned(OwnedKey::ContainerdSnapshotter));
         }
-        if self
-            .exec_opts
-            .iter()
-            .flatten()
-            .any(|opt| opt.trim_start().starts_with(CGROUP_DRIVER_OPT))
-        {
-            return Err(DaemonConfigError::Owned(OwnedKey::CgroupDriver));
+        for opt in self.exec_opts.iter().flatten() {
+            let Some(key) = opt
+                .split_once('=')
+                .filter(|(key, value)| !key.trim().is_empty() && !value.trim().is_empty())
+                .map(|(key, _)| key.trim())
+            else {
+                return Err(DaemonConfigError::invalid(
+                    "exec-opts",
+                    format!("{opt:?} must be formatted opt=value"),
+                ));
+            };
+            if go_lower_eq(key, CGROUP_DRIVER_OPT) {
+                return Err(DaemonConfigError::Owned(OwnedKey::CgroupDriver));
+            }
         }
         for (key, value) in &self.extra {
             if contains_null(value) {
@@ -340,6 +348,14 @@ impl DaemonSettings {
         }
         Ok(())
     }
+}
+
+/// dockerd lowercases exec-opt keys with Go's `strings.ToLower`, which maps characters such
+/// as U+0130 to a single ASCII letter; the first char of Rust's full lowercase mapping matches.
+fn go_lower_eq(key: &str, lowercase: &str) -> bool {
+    key.chars()
+        .flat_map(|c| c.to_lowercase().take(1))
+        .eq(lowercase.chars())
 }
 
 fn contains_null(value: &Value) -> bool {
@@ -634,6 +650,70 @@ mod tests {
             assert!(message.contains(owned.reason()), "{message}");
             assert!(merge(&settings(value)).is_err());
         }
+    }
+
+    #[test]
+    fn case_variants_of_owned_keys_are_rejected() {
+        let cases = [
+            (
+                json!({"exec-opts": ["Native.CgroupDriver=systemd"]}),
+                OwnedKey::CgroupDriver,
+            ),
+            (
+                json!({"exec-opts": [" NATIVE.CGROUPDRIVER = systemd"]}),
+                OwnedKey::CgroupDriver,
+            ),
+            (
+                json!({"exec-opts": ["nat\u{130}ve.cgroupdriver=systemd"]}),
+                OwnedKey::CgroupDriver,
+            ),
+            (json!({"Hosts": ["tcp://0.0.0.0:2375"]}), OwnedKey::Hosts),
+            (json!({"DATA-ROOT": "/mnt/c/docker"}), OwnedKey::DataRoot),
+            (
+                json!({"Cgroup-Parent": "/elsewhere"}),
+                OwnedKey::CgroupParent,
+            ),
+            (json!({"Containerd": "/run/x.sock"}), OwnedKey::Containerd),
+        ];
+        for (value, owned) in cases {
+            assert_eq!(
+                settings(value.clone()).validate(),
+                Err(DaemonConfigError::Owned(owned)),
+                "{value}",
+            );
+        }
+        settings(json!({"exec-opts": ["native.cgroupdriverx=systemd"]}))
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn exec_opts_need_a_key_and_a_value() {
+        for opt in ["native.umask", "=normal", "native.umask=", " = "] {
+            let error = settings(json!({"exec-opts": [opt]}))
+                .validate()
+                .unwrap_err();
+            assert!(
+                matches!(&error, DaemonConfigError::Invalid { key, .. } if key == "exec-opts"),
+                "{opt:?}: {error}",
+            );
+        }
+    }
+
+    #[test]
+    fn the_owned_cgroup_driver_is_the_last_exec_opt() {
+        let merged = merge(&settings(json!({
+            "exec-opts": ["native.umask=normal", "isolation=default"],
+        })))
+        .unwrap();
+        assert_eq!(
+            merged["exec-opts"],
+            json!([
+                "native.umask=normal",
+                "isolation=default",
+                "native.cgroupdriver=cgroupfs",
+            ]),
+        );
     }
 
     #[test]

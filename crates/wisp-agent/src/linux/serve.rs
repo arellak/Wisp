@@ -14,12 +14,12 @@ use wisp_agent_proto::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ApplyMode, ComponentState,
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
     PROTOCOL_VERSION, ProbeAck, Ready, Reply, Request, RequestId, Stats, Target, Token, Versions,
-    daemon::{self, DATA_ROOT, DOCKER_SOCKET},
+    daemon::{DATA_ROOT, DOCKER_SOCKET},
 };
 
 use super::{
     env,
-    launcher::EngineLauncher,
+    launcher::{DockerdValidator, EngineLauncher},
     oom::{self, OomTarget},
     sys, vsock,
 };
@@ -28,6 +28,7 @@ use crate::{
     carrier::{self, CarrierError, Outbox},
     cgroup::{CgroupError, Cgroups, own_cgroup},
     control_auth::{SecretError, SecretSource},
+    daemon_file::DaemonFile,
     log::Logger,
     streams::{Connector, Streams},
     supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
@@ -213,6 +214,7 @@ struct Agent {
     outbox: Outbox,
     cgroup_root: PathBuf,
     boot_id: Option<String>,
+    daemon_file: DaemonFile<DockerdValidator>,
     streams: Streams<DockerSocket>,
     engine: Option<Engine>,
     health: Option<watch::Receiver<Health>>,
@@ -228,6 +230,7 @@ impl Agent {
             outbox,
             cgroup_root,
             boot_id,
+            daemon_file: DaemonFile::new(env::DOCKER_CONFIG_DIR, DockerdValidator),
             engine: None,
             health: None,
             events: None,
@@ -282,7 +285,7 @@ impl Agent {
                 Some(timeout)
             }
             HostMessage::Request { id, request } => {
-                let result = self.handle(request);
+                let result = self.handle(request).await;
                 self.respond(id, result).await;
                 None
             }
@@ -330,7 +333,10 @@ impl Agent {
         limits
             .validate()
             .map_err(|e| AgentError::new(AgentErrorCode::InvalidArgument, e.to_string()))?;
-        let daemon_json = daemon::render(&config.engine.daemon)
+        config
+            .engine
+            .daemon
+            .validate()
             .map_err(|e| AgentError::new(AgentErrorCode::InvalidArgument, e.to_string()))?;
         env::prepare(&self.logger, &self.cgroup_root)
             .await
@@ -351,7 +357,7 @@ impl Agent {
         engine.cgroups = Some(cgroups);
         applied.map_err(cgroup_error)?;
 
-        let path = write_daemon_json(&daemon_json)?;
+        self.daemon_file.install(&config.engine.daemon).await?;
         engine.daemon = config.engine.daemon.clone();
 
         if let Some(port) = config.vsock_port {
@@ -376,7 +382,7 @@ impl Agent {
 
         let (events_tx, events_rx) = mpsc::channel(8);
         let (supervisor, health) = Supervisor::new(
-            EngineLauncher::new(self.logger.clone(), path),
+            EngineLauncher::new(self.logger.clone(), self.daemon_file.path().to_path_buf()),
             RestartPolicy::default(),
             VERSION,
             events_tx,
@@ -388,7 +394,7 @@ impl Agent {
         Ok(())
     }
 
-    fn handle(&mut self, request: Request) -> Result<Reply, AgentError> {
+    async fn handle(&mut self, request: Request) -> Result<Reply, AgentError> {
         match request {
             Request::Health => Ok(Reply::Health(self.current_health())),
             Request::Stats => {
@@ -419,12 +425,12 @@ impl Agent {
                 self.logger.info(format!("applied limits {limits:?}"));
                 Ok(Reply::Ok)
             }
-            Request::ApplyDaemon(settings) => self.apply_daemon(*settings),
+            Request::ApplyDaemon(settings) => self.apply_daemon(*settings).await,
             Request::Shutdown { .. } => Ok(Reply::Ok),
         }
     }
 
-    fn apply_daemon(&mut self, settings: DaemonSettings) -> Result<Reply, AgentError> {
+    async fn apply_daemon(&mut self, settings: DaemonSettings) -> Result<Reply, AgentError> {
         let dockerd = self.current_health().dockerd;
         let engine = self
             .engine
@@ -433,12 +439,8 @@ impl Agent {
             .ok_or_else(|| {
                 AgentError::new(AgentErrorCode::NotReady, "the engine is not configured")
             })?;
-        let change = daemon::classify(&engine.daemon, &settings)
-            .map_err(|e| AgentError::new(AgentErrorCode::InvalidArgument, e.to_string()))?;
+        let change = self.daemon_file.apply(&engine.daemon, &settings).await?;
         if change.mode == ApplyMode::Reload {
-            let text = daemon::render(&settings)
-                .map_err(|e| AgentError::new(AgentErrorCode::InvalidArgument, e.to_string()))?;
-            write_daemon_json(&text)?;
             engine.daemon = settings;
             if dockerd.state == ComponentState::Running
                 && let Some(pid) = dockerd.pid
@@ -558,15 +560,4 @@ fn cgroup_error(error: CgroupError) -> AgentError {
         CgroupError::Io { .. } | CgroupError::StillPopulated(_) => AgentErrorCode::Io,
     };
     AgentError::new(code, error.to_string())
-}
-
-fn write_daemon_json(text: &str) -> Result<PathBuf, AgentError> {
-    let path = PathBuf::from(env::DOCKER_CONFIG_DIR).join("daemon.json");
-    fs::write(&path, text).map_err(|e| {
-        AgentError::new(
-            AgentErrorCode::Io,
-            format!("cannot write {}: {e}", path.display()),
-        )
-    })?;
-    Ok(path)
 }

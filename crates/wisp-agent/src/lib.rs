@@ -5,6 +5,7 @@
 pub mod carrier;
 pub mod cgroup;
 pub mod control_auth;
+pub mod daemon_file;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod log;

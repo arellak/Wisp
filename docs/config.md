@@ -89,7 +89,7 @@ These keys are typed and checked when the config is loaded or saved:
 | `default-address-pools` | list of `{base, size}` | `base` is a CIDR, `size` between its prefix and 32 (IPv4) or 128 |
 | `max-concurrent-downloads`, `max-concurrent-uploads` | integer | at least 1 |
 | `storage-driver` | string | a name without spaces |
-| `exec-opts` | list of strings | no `native.cgroupdriver` entry |
+| `exec-opts` | list of strings | `opt=value` entries; no `native.cgroupdriver` entry in any letter case |
 | `builder` | table | `gc.enabled` boolean, `gc.defaultKeepStorage` a size such as `20GB`; other builder keys pass through |
 
 Every other key passes through to `daemon.json` unchanged (no `null` values). dockerd refuses to start on keys it does not know, so check the spelling against the dockerd reference.
@@ -100,13 +100,13 @@ Every other key passes through to `daemon.json` unchanged (no `null` values). do
 
 1. **Wisp's defaults:** `storage-driver = "overlay2"`, `log-driver = "local"` with `log-opts = {max-size = "10m", max-file = "3"}`.
 2. **`[docker.daemon]`:** a key replaces the default as a whole, except `features`, which merges key by key. Setting `log-driver` without `log-opts` drops the default `log-opts`, which belong to the `local` driver.
-3. **Keys Wisp owns**, below. `exec-opts` keeps the user's entries and gets `native.cgroupdriver=cgroupfs` appended.
+3. **Keys Wisp owns**, below. `exec-opts` keeps the user's entries and gets `native.cgroupdriver=cgroupfs` appended as the last entry: dockerd lowercases the option names and the last entry for a name wins (`parseExecOptions` in moby's `daemon/config/config.go`).
 
 The file is written with sorted keys, so the same settings always give the same file.
 
 ### Keys Wisp owns
 
-Setting one of these is an error (`config_invalid`) that names the key and the reason. The config is not saved; a running wispd keeps its last valid config.
+Setting one of these is an error (`config_invalid`) that names the key and the reason, also in another letter case (`Hosts`, `Native.CgroupDriver=systemd`). The config is not saved; a running wispd keeps its last valid config.
 
 | Key | Value | Why |
 |---|---|---|
@@ -124,7 +124,7 @@ dockerd reads `daemon.json` at start. A change to `[docker.daemon]` is classifie
 - **Reload:** every changed key is one dockerd re-reads on SIGHUP: `registry-mirrors`, `insecure-registries`, `debug`, `labels`, `live-restore`, `max-concurrent-downloads`, `max-concurrent-uploads`, `max-download-attempts`, `default-runtime`, `runtimes`, `authorization-plugins`, `shutdown-timeout`. wisp-agent rewrites `daemon.json` and signals dockerd; containers keep running. (`features` is reloadable per the dockerd docs, but the builder and image store read it only at start, so Wisp restarts for it.)
 - **Restart:** any other key. The engine restarts after the user confirms; without a restart the change applies at the next engine start.
 
-Validation through `dockerd --validate` inside the distro is not done yet; dockerd still refuses a file whose unknown keys or values it rejects, and the engine start then fails with dockerd's message in the log.
+Before wisp-agent writes `daemon.json`, at engine start and for every change, it renders a candidate file next to it and runs `dockerd --validate --config-file <candidate>`. A file that dockerd rejects (unknown keys, wrong values) is never written; the start or the change fails with `invalid_argument` and dockerd's message. An accepted file replaces `daemon.json` atomically (written, synced, renamed).
 
 ## Environment variables
 

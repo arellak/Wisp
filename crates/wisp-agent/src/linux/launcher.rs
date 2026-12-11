@@ -1,10 +1,16 @@
-use std::{io, os::unix::process::ExitStatusExt, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    io,
+    os::unix::process::ExitStatusExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::{
     io::AsyncRead,
     net::UnixStream,
     process::{Child, Command},
-    time::sleep,
+    time::{sleep, timeout},
 };
 use wisp_agent_proto::{LogSource, Versions, daemon::CONTAINERD_SOCKET};
 
@@ -14,6 +20,7 @@ use super::{
     sys,
 };
 use crate::{
+    daemon_file::{ValidateError, Validator},
     log::Logger,
     supervisor::{BoxFuture, ChildProcess, Component, ExitInfo, Launcher},
 };
@@ -30,6 +37,38 @@ const ENGINE_ENV: [(&str, &str); 3] = [
 ];
 const CONTAINERD_OOM_SCORE_ADJ: i32 = -999;
 const DOCKERD_OOM_SCORE_ADJ: i32 = -500;
+const VALIDATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `dockerd --validate --config-file <candidate>`, with the engine's environment.
+pub struct DockerdValidator;
+
+impl Validator for DockerdValidator {
+    async fn validate(&self, config_file: &Path) -> Result<(), ValidateError> {
+        let output = Command::new(format!("{BIN_DIR}/{}", Component::Dockerd.name()))
+            .arg("--validate")
+            .arg("--config-file")
+            .arg(config_file)
+            .env_clear()
+            .envs(ENGINE_ENV)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = timeout(VALIDATE_TIMEOUT, output)
+            .await
+            .map_err(|_| ValidateError::Run(io::ErrorKind::TimedOut.into()))?
+            .map_err(ValidateError::Run)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(ValidateError::rejected(
+                output.status,
+                &output.stderr,
+                &output.stdout,
+            ))
+        }
+    }
+}
 
 pub struct EngineLauncher {
     logger: Logger,
