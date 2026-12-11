@@ -1,5 +1,6 @@
 import { ButtonKind } from "../types.slint";
 import { Button } from "button.slint";
+import { TextField } from "text-field.slint";
 import { Checkbox } from "checkbox.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
 
@@ -10,6 +11,8 @@ export component ConfirmDialog inherits Dialog {
     in property <ButtonKind> confirm-kind: ButtonKind.primary;
     in property <string> option-text;
     in-out property <bool> option-checked;
+    in property <string> required-phrase;
+    in-out property <string> entered-phrase;
     callback confirmed();
 
     description: root.message;
@@ -21,6 +24,10 @@ export component ConfirmDialog inherits Dialog {
             root.option-checked = checked;
         }
     }
+    if root.required-phrase != "": TextField {
+        label: "Type " + root.required-phrase + " to confirm";
+        text <=> root.entered-phrase;
+    }
     DialogButtons {
         Button {
             text: root.cancel-text;
@@ -31,6 +38,7 @@ export component ConfirmDialog inherits Dialog {
         Button {
             text: root.confirm-text;
             kind: root.confirm-kind;
+            enabled: root.required-phrase == "" || root.entered-phrase == root.required-phrase;
             clicked => {
                 root.confirmed();
             }

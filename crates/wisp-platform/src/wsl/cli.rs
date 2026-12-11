@@ -282,12 +282,23 @@ pub async fn terminate(distro: &DistroName) -> Result<(), WslError> {
         .map(drop)
 }
 
-/// Deletes the distro and its disk. Only for disposable `wisp-test-*` distros; uninstalling
-/// Wisp itself is the installer's job.
+/// The test cleanup path can never unregister the production engine.
 pub async fn unregister_test_distro(distro: &DistroName) -> Result<(), WslError> {
     if !distro.is_test() {
         return Err(WslError::Protected(distro.clone()));
     }
+    unregister(distro).await
+}
+
+pub(super) async fn remove_for_reset(
+    distro: &DistroName,
+    install_dir: &Path,
+) -> Result<(), WslError> {
+    super::lxss::ensure_managed(distro, install_dir)?;
+    unregister(distro).await
+}
+
+async fn unregister(distro: &DistroName) -> Result<(), WslError> {
     let mut cmd = command();
     cmd.arg("--unregister").arg(distro);
     run(WslAction::Unregister, Some(distro), cmd, QUICK)

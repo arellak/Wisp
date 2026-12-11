@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, StatusTone } from "../theme.slint";
 import { ButtonKind, EngineStatus, KeyValue, LogLine } from "../types.slint";
+import { DashboardData } from "../globals/dashboard.slint";
 import { Folder, TroubleshootData } from "../globals/troubleshoot.slint";
 import { ActionRow } from "../components/action-row.slint";
 import { Button } from "../components/button.slint";
@@ -25,6 +26,7 @@ export component TroubleshootPage inherits Rectangle {
     property <bool> confirm-restart;
     property <bool> confirm-daemon;
     property <bool> confirm-reset;
+    property <string> erase-phrase;
 
     accessible-role: AccessibleRole.main;
     accessible-label: "Troubleshoot";
@@ -104,6 +106,26 @@ export component TroubleshootPage inherits Rectangle {
                     enabled: root.engine.daemon-online;
                     clicked => {
                         root.confirm-reset = true;
+                    }
+                }
+                ActionRow {
+                    title: "Factory reset engine";
+                    description: "Delete all engine data and start a fresh engine. Wisp settings stay.";
+                    action: "Reset engine";
+                    kind: ButtonKind.danger;
+                    enabled: root.engine.daemon-online && !DashboardData.disk.busy;
+                    clicked => {
+                        root.erase-phrase = "RESET WISP";
+                    }
+                }
+                ActionRow {
+                    title: "Purge engine data";
+                    description: "Remove the engine disk. The next start installs a fresh engine.";
+                    action: "Purge data";
+                    kind: ButtonKind.danger;
+                    enabled: root.engine.daemon-online && !DashboardData.disk.busy;
+                    clicked => {
+                        root.erase-phrase = "PURGE WISP";
                     }
                 }
                 ActionRow {
@@ -206,6 +228,22 @@ export component TroubleshootPage inherits Rectangle {
         }
         cancelled => {
             root.confirm-daemon = false;
+        }
+    }
+    if root.erase-phrase != "": ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: root.erase-phrase == "RESET WISP" ? "Reset the engine?" : "Purge engine data?";
+        message: "This stops the engine and permanently deletes all Wisp containers, images, volumes, networks and build cache. This cannot be undone.";
+        confirm-text: root.erase-phrase == "RESET WISP" ? "Delete and reinstall" : "Delete engine data";
+        confirm-kind: ButtonKind.danger;
+        required-phrase: root.erase-phrase;
+        confirmed => {
+            TroubleshootData.erase-engine(root.erase-phrase == "RESET WISP", self.entered-phrase);
+            root.erase-phrase = "";
+        }
+        cancelled => {
+            root.erase-phrase = "";
         }
     }
     if root.confirm-reset: ConfirmDialog {

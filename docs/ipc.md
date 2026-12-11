@@ -49,7 +49,7 @@ The client's first message is `hello`. The server answers `hello_ack`, or an `er
 {"type":"hello_ack","protocol_version":{"major":1,"minor":1},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.3. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.4. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -101,6 +101,8 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `restart_engine` | | `"ok"` |
 | `get_config` | | `{"config": Config}` |
 | `set_config` | `Config` | `"ok"`; validated, then written atomically to `config.toml` |
+| `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
+| `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
 | `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":1}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |

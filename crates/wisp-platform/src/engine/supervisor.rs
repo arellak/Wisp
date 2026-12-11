@@ -39,6 +39,10 @@ pub trait Backend: Send + Sync + 'static {
 
     fn install(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
+    /// Check the replacement before stopping the engine or deleting its disk.
+    fn verify_replacement(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+    fn remove_installation(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
     /// Replaces the system files with the bundled image and keeps the engine data.
     fn upgrade(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
@@ -446,6 +450,26 @@ impl<B: Backend> EngineHost for Supervisor<B> {
         self.stop_locked(&mut engine).await
     }
 
+    async fn erase(&self, reinstall: bool) -> Result<(), HostError> {
+        let mut engine = self.engine.try_lock().map_err(|_| HostError::EngineBusy)?;
+        self.backend.preflight().await?;
+        if !self.backend.is_installed().await? {
+            return Err(HostError::EraseUnsupported);
+        }
+        self.backend.verify_replacement().await?;
+        self.stop_locked(&mut engine).await?;
+        self.verified.store(false, Ordering::Relaxed);
+        if let Err(error) = self.backend.remove_installation().await {
+            self.set(error.to_state());
+            return Err(error);
+        }
+        self.set(EngineState::NotInstalled);
+        if reinstall {
+            self.start_locked(&mut engine).await?;
+        }
+        Ok(())
+    }
+
     async fn start_reporting(&self) -> Result<Started, HostError> {
         let mut engine = self.engine.lock().await;
         self.start_locked(&mut engine).await
@@ -658,6 +682,20 @@ mod tests {
             Ok(())
         }
 
+        async fn verify_replacement(&self) -> Result<(), HostError> {
+            self.script()
+                .bundled
+                .as_ref()
+                .map(|_| ())
+                .ok_or(HostError::NoReplacement)
+        }
+
+        async fn remove_installation(&self) -> Result<(), HostError> {
+            self.call("remove");
+            self.script().installed = false;
+            Ok(())
+        }
+
         async fn upgrade(&self) -> Result<(), HostError> {
             self.call("upgrade");
             let mut script = self.script();
@@ -716,6 +754,43 @@ mod tests {
         match state {
             EngineState::Failed { code, .. } => *code,
             other => panic!("expected a failed state, got {other}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reset_reimports_and_starts_while_purge_defers_reinstall() {
+        for reinstall in [true, false] {
+            let fake = Fake::default();
+            let host = supervisor(&fake);
+            host.start().await.unwrap();
+            host.erase(reinstall).await.unwrap();
+            if !reinstall {
+                assert_eq!(host.state(), EngineState::NotInstalled);
+                assert!(!fake.script().installed);
+                host.start().await.unwrap();
+            }
+            assert_eq!(host.state(), EngineState::Running);
+            let operations: Vec<_> = fake
+                .calls()
+                .into_iter()
+                .filter(|op| matches!(*op, "halt" | "remove" | "install"))
+                .collect();
+            assert_eq!(operations, ["halt", "remove", "install"]);
+            host.stop().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreign_installations_and_missing_bundles_are_never_erased() {
+        for foreign in [true, false] {
+            let fake = Fake::with(|script| {
+                script.foreign = foreign;
+                if !foreign {
+                    script.bundled = None;
+                }
+            });
+            assert!(supervisor(&fake).erase(true).await.is_err());
+            assert!(!fake.calls().contains(&"remove"));
         }
     }
 

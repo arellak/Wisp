@@ -11,7 +11,7 @@ use wisp_core::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 4 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -127,6 +127,8 @@ methods! {
     StartEngine => "start_engine",
     StopEngine => "stop_engine",
     RestartEngine => "restart_engine",
+    ResetEngine(String) => "reset_engine",
+    PurgeEngine(String) => "purge_engine",
     GetConfig => "get_config",
     SetConfig(Box<Config>) => "set_config",
     GetVersion => "get_version",
@@ -479,6 +481,8 @@ mod tests {
             Method::StartEngine,
             Method::StopEngine,
             Method::RestartEngine,
+            Method::ResetEngine("RESET WISP".to_owned()),
+            Method::PurgeEngine("PURGE WISP".to_owned()),
             Method::GetConfig,
             Method::SetConfig(Box::default()),
             Method::GetVersion,
@@ -792,8 +796,12 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_topic_is_as_new_as_the_protocol() {
-        assert_eq!(Topic::Metrics.since(), PROTOCOL_VERSION);
+    fn topic_versions_stay_compatible_when_only_methods_change() {
+        assert_eq!(
+            Topic::Metrics.since(),
+            ProtocolVersion { major: 1, minor: 3 }
+        );
+        assert!(Topic::Metrics.since() <= PROTOCOL_VERSION);
         assert!(Topic::Oom.since() < Topic::ShowGui.since());
     }
 

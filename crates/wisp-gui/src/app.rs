@@ -470,6 +470,13 @@ fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
     let on = senders.clone();
     troubleshoot.on_reset_settings(move || on.command(Command::ResetSettings));
     let on = senders.clone();
+    troubleshoot.on_erase_engine(move |reinstall, confirmation| {
+        on.command(Command::EraseEngine {
+            reinstall,
+            confirmation: confirmation.to_string(),
+        });
+    });
+    let on = senders.clone();
     troubleshoot.on_fix(move |fix| match fix {
         CheckFix::UseContext => on.troubleshoot(TroubleshootCommand::UseWispContext),
         CheckFix::StartDaemon => on.command(Command::Reconnect),
