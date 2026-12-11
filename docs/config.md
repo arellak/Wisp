@@ -4,7 +4,7 @@ Wisp reads `%APPDATA%\Wisp\config.toml`. With `WISP_HOME` set, it reads `%WISP_H
 
 Unknown keys produce a warning in the log and are otherwise ignored. Invalid values (for example `memory_high` above `memory_max`) are rejected. A running wispd keeps its last valid config in that case, and `wisp doctor` reports the error. Writes are atomic: the file is written to `.config.toml.tmp` first, then renamed.
 
-wispd watches the file and applies changes live where possible. Settings that need an engine restart say so in the GUI.
+wispd reads the file at start. Changes saved through wispd (GUI or CLI) take effect at once where possible; the others wait for the next engine start. wispd does not watch the file yet, so an edit by hand applies when wispd restarts.
 
 ## Defaults
 
@@ -122,7 +122,9 @@ Setting one of these is an error (`config_invalid`) that names the key and the r
 dockerd reads `daemon.json` at start. A change to `[docker.daemon]` is classified by the top-level keys whose rendered value changes:
 
 - **Reload:** every changed key is one dockerd re-reads on SIGHUP: `registry-mirrors`, `insecure-registries`, `debug`, `labels`, `live-restore`, `max-concurrent-downloads`, `max-concurrent-uploads`, `max-download-attempts`, `default-runtime`, `runtimes`, `authorization-plugins`, `shutdown-timeout`. wisp-agent rewrites `daemon.json` and signals dockerd; containers keep running. (`features` is reloadable per the dockerd docs, but the builder and image store read it only at start, so Wisp restarts for it.)
-- **Restart:** any other key. The engine restarts after the user confirms; without a restart the change applies at the next engine start.
+- **Restart:** any other key. Nothing changes in the running engine; wispd logs that the change needs a restart, and it applies at the next engine start (`wisp restart`, or after an idle stop).
+
+wispd sends every `[docker.daemon]` change to a running engine, and wisp-agent decides by comparing it with the settings dockerd runs with. A restart-only change saved earlier therefore makes a later reloadable change wait for the restart as well. A change saved while the engine starts is sent again once it runs.
 
 Before wisp-agent writes `daemon.json`, at engine start and for every change, it renders a candidate file next to it and runs `dockerd --validate --config-file <candidate>`. A file that dockerd rejects (unknown keys, wrong values) is never written; the start or the change fails with `invalid_argument` and dockerd's message. An accepted file replaces `daemon.json` atomically (written, synced, renamed).
 

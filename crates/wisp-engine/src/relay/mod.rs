@@ -14,7 +14,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf},
     sync::{mpsc, oneshot},
 };
 use tracing::{debug, warn};
@@ -213,7 +213,7 @@ async fn forward_requests<C: AsyncRead + Send>(
 ) -> Result<(), HttpError> {
     let mut head = first;
     loop {
-        let _request = activity.track(&activity.requests);
+        let request = activity.track(&activity.requests);
         let (verdict, answer) = oneshot::channel();
         match prepare(&head, &mut client, rewriter.as_ref()).await {
             Prepared::Local { response, close } => {
@@ -237,11 +237,12 @@ async fn forward_requests<C: AsyncRead + Send>(
             }
         }
         upstream.flush().await?;
-        match answer.await.unwrap_or(Verdict::Close) {
+        let verdict = answer.await.unwrap_or(Verdict::Close);
+        drop(request);
+        match verdict {
             Verdict::Next => {}
             Verdict::Close => return Ok(()),
             Verdict::Raw => {
-                drop(_request);
                 tokio::io::copy_buf(&mut client, &mut upstream).await?;
                 upstream.shutdown().await?;
                 return Ok(());
@@ -351,7 +352,15 @@ async fn forward_responses<C: AsyncWrite + Send>(
     mut client: WriteHalf<C>,
     activity: Arc<Activity>,
 ) -> Result<(), HttpError> {
-    while let Some(exchange) = exchanges.recv().await {
+    loop {
+        let exchange = tokio::select! {
+            biased;
+            exchange = exchanges.recv() => match exchange {
+                Some(exchange) => exchange,
+                None => return Ok(()),
+            },
+            closed = upstream_closed(&mut upstream) => return closed,
+        };
         let (head_request, verdict) = match exchange {
             Exchange::Local {
                 response,
@@ -400,7 +409,15 @@ async fn forward_responses<C: AsyncWrite + Send>(
         client.flush().await?;
         let _ = verdict.send(Verdict::Next);
     }
-    Ok(())
+}
+
+/// Resolves when dockerd closes a connection between requests, so the client connection is
+/// closed too instead of being reused with a dead upstream.
+async fn upstream_closed(upstream: &mut UpstreamReader) -> Result<(), HttpError> {
+    if upstream.fill_buf().await?.is_empty() {
+        return Ok(());
+    }
+    std::future::pending().await
 }
 
 #[cfg(test)]

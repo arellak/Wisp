@@ -152,7 +152,7 @@ impl Drop for Unfinished<'_> {
     fn drop(&mut self) {
         warn!(
             operation = self.operation,
-            "an engine operation was cancelled"
+            "an engine operation was cancelled",
         );
         self.transport.send_replace(Connected::default());
         self.state.send_replace(EngineState::Failed {

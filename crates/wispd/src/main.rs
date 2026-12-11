@@ -25,7 +25,7 @@ use wisp_platform::{
     wsl::{DistroName, MountRoot, SharedHostPaths, WslBackend, WslBackendConfig, WslHostPaths},
 };
 
-use crate::daemon::{Daemon, publish_engine_states};
+use crate::daemon::{Daemon, publish_engine_states, sync_daemon_settings};
 
 #[cfg(windows)]
 fn serve_docker<U: Upstream>(args: &Args, relay: Arc<Relay<U>>) -> Option<JoinHandle<()>> {
@@ -158,6 +158,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         Arc::new(PathRewriter::new(host_paths)),
     ));
     let docker = serve_docker(args, relay);
+    let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
     let shutdown = Arc::new(Notify::new());
     let daemon = Daemon::new(engine.clone(), config, config_path, shutdown.clone());
     let ctrl_c = async {
@@ -182,6 +183,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         docker.abort();
     }
     mount_root.abort();
+    daemon_sync.abort();
     publisher.abort();
     info!("wispd stopped");
     Ok(())

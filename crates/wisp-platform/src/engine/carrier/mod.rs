@@ -245,7 +245,7 @@ impl AgentLink for CarrierLink {
         };
         debug!(
             boot_id = hello.boot_id.as_deref(),
-            vsock_port, "sent the agent config"
+            vsock_port, "sent the agent config",
         );
         self.started = Some(Started {
             outbox,

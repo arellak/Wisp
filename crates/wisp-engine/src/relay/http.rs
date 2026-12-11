@@ -325,7 +325,10 @@ where
                         }
                     }
                 }
-                copy_exact(reader, writer, size + 2).await?;
+                let with_crlf = size
+                    .checked_add(2)
+                    .ok_or(HttpError::Malformed("chunk size out of range"))?;
+                copy_exact(reader, writer, with_crlf).await?;
             }
         }
     }
@@ -370,7 +373,11 @@ pub async fn read_body<R: AsyncBufRead + Unpin>(
                 }
                 let size = usize::try_from(size)
                     .ok()
-                    .filter(|size| body.len() + size <= limit)
+                    .filter(|size| {
+                        body.len()
+                            .checked_add(*size)
+                            .is_some_and(|end| end <= limit)
+                    })
                     .ok_or_else(too_large)?;
                 let start = body.len();
                 body.resize(start + size, 0);
@@ -530,6 +537,21 @@ mod tests {
         ));
         let mut reader = BufReader::new(&b"4\r\nWikiXX"[..]);
         assert!(read_body(Framing::Chunked, &mut reader, 64).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_overflowing_chunk_size_is_malformed() {
+        let body = b"ffffffffffffffff\r\nabc";
+        let mut reader = BufReader::new(&body[..]);
+        assert!(matches!(
+            copy_body(Framing::Chunked, &mut reader, &mut Vec::new()).await,
+            Err(HttpError::Malformed(_)),
+        ));
+        let mut reader = BufReader::new(&body[..]);
+        assert!(matches!(
+            read_body(Framing::Chunked, &mut reader, 64).await,
+            Err(HttpError::BodyTooLarge { .. }),
+        ));
     }
 
     #[tokio::test]

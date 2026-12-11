@@ -11,7 +11,7 @@ use wisp_agent_proto::{
 };
 use wisp_core::{Config, EngineState, ErrorCode};
 use wisp_ipc::{ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo};
-use wisp_platform::{EngineHost, HostError};
+use wisp_platform::{EngineHost, HostError, engine::AgentControl};
 
 pub struct Daemon<H> {
     engine: Arc<H>,
@@ -47,34 +47,18 @@ impl<H: EngineHost> Daemon<H> {
         Ok(())
     }
 
-    /// Reloadable `daemon.json` changes reach a running engine at once (SIGHUP); the others
-    /// wait for the next start, because a restart stops the user's containers (GH-31).
     async fn apply_daemon(&self, old: &DaemonSettings, new: DaemonSettings) {
-        let change = match daemon::classify(old, &new) {
-            Ok(change) => change,
+        match daemon::classify(old, &new) {
+            Ok(change) if change.mode == ApplyMode::Unchanged => return,
+            Ok(_) => {}
             Err(e) => {
                 warn!(error = %e, "cannot compare the daemon.json settings");
                 return;
             }
-        };
-        match change.mode {
-            ApplyMode::Unchanged => {}
-            ApplyMode::Restart => info!(
-                keys = ?change.changed,
-                "the daemon.json change applies at the next engine start",
-            ),
-            ApplyMode::Reload => {
-                let Some(control) = self.engine.control() else {
-                    return;
-                };
-                match control.request(Request::ApplyDaemon(Box::new(new))).await {
-                    Ok(AgentReply::Daemon(applied)) => {
-                        info!(keys = ?applied.changed, mode = ?applied.mode, "daemon.json applied");
-                    }
-                    Ok(other) => warn!(reply = ?other, "unexpected reply to apply_daemon"),
-                    Err(e) => warn!(error = %e, "cannot apply the daemon.json change"),
-                }
-            }
+        }
+        match self.engine.control() {
+            Some(control) => push_daemon(control.as_ref(), new).await,
+            None => info!("the daemon.json change applies at the next engine start"),
         }
     }
 
@@ -111,6 +95,48 @@ impl<H: EngineHost> Handler for Daemon<H> {
             )),
         }
     }
+}
+
+/// The agent compares the settings with the ones dockerd runs with, so its verdict is the one
+/// that counts: a restart-only change saved earlier makes a later reloadable one wait too.
+async fn push_daemon(control: &dyn AgentControl, settings: DaemonSettings) {
+    match control
+        .request(Request::ApplyDaemon(Box::new(settings)))
+        .await
+    {
+        Ok(AgentReply::Daemon(change)) => match change.mode {
+            ApplyMode::Unchanged => {}
+            ApplyMode::Reload => info!(keys = ?change.changed, "daemon.json applied"),
+            ApplyMode::Restart => info!(
+                keys = ?change.changed,
+                "the daemon.json change needs an engine restart; it applies at the next start",
+            ),
+        },
+        Ok(other) => warn!(reply = ?other, "unexpected reply to apply_daemon"),
+        Err(e) => warn!(error = %e, "cannot apply the daemon.json change"),
+    }
+}
+
+/// Sends the current `[docker.daemon]` settings each time the engine is running, so a change
+/// saved while it was starting is not lost (GH-31).
+pub fn sync_daemon_settings<H: EngineHost>(
+    engine: Arc<H>,
+    config: watch::Receiver<Config>,
+) -> JoinHandle<()> {
+    let mut states = engine.subscribe();
+    tokio::spawn(async move {
+        loop {
+            if *states.borrow_and_update() == EngineState::Running
+                && let Some(control) = engine.control()
+            {
+                let settings = config.borrow().docker.daemon.clone();
+                push_daemon(control.as_ref(), settings).await;
+            }
+            if states.changed().await.is_err() {
+                return;
+            }
+        }
+    })
 }
 
 pub fn publish_engine_states(
@@ -298,13 +324,46 @@ mod tests {
         let sent = engine.control.0.lock().unwrap().clone();
         assert_eq!(
             sent.len(),
-            1,
-            "only the reloadable change is applied live: {sent:?}"
+            2,
+            "every daemon.json change reaches the agent, which decides: {sent:?}",
         );
         assert!(matches!(
             &sent[0],
             Request::ApplyDaemon(settings) if settings.debug == Some(false),
         ));
+        assert!(matches!(
+            &sent[1],
+            Request::ApplyDaemon(settings) if settings.dns.is_some(),
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_change_saved_while_starting_reaches_the_engine_once_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        engine.state.send_replace(EngineState::Starting);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        let sync = sync_daemon_settings(engine.clone(), daemon.config.subscribe());
+        let mut config = Config::default();
+        config.docker.daemon.debug = Some(true);
+        daemon
+            .handle(Method::SetConfig(Box::new(config)))
+            .await
+            .unwrap();
+        assert!(engine.control.0.lock().unwrap().is_empty());
+        engine.state.send_replace(EngineState::Running);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while engine.control.0.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            &engine.control.0.lock().unwrap()[0],
+            Request::ApplyDaemon(settings) if settings.debug == Some(true),
+        ));
+        sync.abort();
     }
 
     #[tokio::test]

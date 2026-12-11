@@ -296,7 +296,7 @@ async fn an_unreachable_engine_is_a_json_503() {
     let response = String::from_utf8(read_to_end(&mut client).await).unwrap();
     assert!(
         response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
-        "{response}"
+        "{response}",
     );
     assert!(response.contains("Connection: close\r\n"));
     assert!(response.ends_with(r#"{"message":"Wisp engine is stopped. Run `wisp start`."}"#));
@@ -325,4 +325,39 @@ async fn activity_counts_requests_and_streams() {
         activity.open_streams() == 0
     })
     .await;
+}
+
+async fn ping_once(client: &mut DuplexStream, dockerd: &mut DuplexStream) {
+    client
+        .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(dockerd).await;
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+        .await
+        .unwrap();
+    read_message(client).await;
+}
+
+#[tokio::test]
+async fn an_idle_keep_alive_connection_has_no_request_in_flight() {
+    let (mut client, mut dockerd, activity) = relayed_with_activity();
+    ping_once(&mut client, &mut dockerd).await;
+    eventually(
+        "the finished request is no longer counted (TC-26-1)",
+        || activity.requests_in_flight() == 0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_upstream_close_between_requests_closes_the_client() {
+    let (mut client, mut dockerd) = relayed();
+    ping_once(&mut client, &mut dockerd).await;
+    drop(dockerd);
+    assert!(
+        read_to_end(&mut client).await.is_empty(),
+        "the client connection closes without a response (TC-26-2)",
+    );
 }
