@@ -11,6 +11,7 @@ pub mod facts;
 pub mod fixtures;
 pub mod gather;
 pub mod hints;
+mod ports;
 pub mod redact;
 pub mod report;
 #[cfg(test)]
