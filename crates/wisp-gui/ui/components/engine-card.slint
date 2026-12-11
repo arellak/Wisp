@@ -1,0 +1,64 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind, EngineStatus, KeyValue } from "../types.slint";
+import { Button } from "button.slint";
+import { Card } from "card.slint";
+import { Icons } from "icon.slint";
+import { KeyValueList } from "key-value-list.slint";
+import { StatusBadge } from "status-badge.slint";
+
+export component EngineCard inherits Card {
+    in property <EngineStatus> engine;
+    in property <[KeyValue]> details;
+    callback start-engine();
+    callback stop-engine();
+    callback restart-engine();
+
+    title: "Engine";
+
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        alignment: start;
+        StatusBadge {
+            text: root.engine.label;
+            tone: root.engine.tone;
+        }
+    }
+    if root.engine.detail != "": Text {
+        text: root.engine.detail;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        wrap: word-wrap;
+    }
+    KeyValueList {
+        items: root.details;
+        key-width: 120px;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.space-s;
+        if root.engine.can-start: Button {
+            text: "Start";
+            icon: Icons.play;
+            kind: ButtonKind.primary;
+            clicked => {
+                root.start-engine();
+            }
+        }
+        Button {
+            text: "Stop";
+            icon: Icons.stop;
+            enabled: root.engine.can-stop;
+            clicked => {
+                root.stop-engine();
+            }
+        }
+        Button {
+            text: "Restart";
+            icon: Icons.refresh;
+            enabled: root.engine.can-stop;
+            clicked => {
+                root.restart-engine();
+            }
+        }
+    }
+}

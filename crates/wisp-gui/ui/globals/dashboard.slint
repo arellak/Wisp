@@ -1,0 +1,51 @@
+import { StatusTone } from "../theme.slint";
+import { Page, PortLink, StatTile } from "../types.slint";
+
+export struct DiskSummary {
+    known: bool,
+    value: string,
+    detail: string,
+    fraction: float,
+    warning: string,
+    busy: bool,
+}
+
+export struct CountTile {
+    label: string,
+    value: string,
+    detail: string,
+    page: Page,
+}
+
+export struct RunningRow {
+    id: string,
+    name: string,
+    detail: string,
+    project: bool,
+    ports: [PortLink],
+}
+
+export struct ActivityItem {
+    age: string,
+    text: string,
+    tone: StatusTone,
+}
+
+export global DashboardData {
+    in property <int> points: 150;
+    in property <[StatTile]> tiles;
+    in property <DiskSummary> disk;
+    in property <[CountTile]> counts;
+    in property <[RunningRow]> running;
+    in property <string> running-more;
+    in property <[ActivityItem]> activity;
+    in property <string> stopped-note;
+    in property <string> coexistence;
+    callback restart-engine();
+    callback stop-container(id: string);
+    callback stop-project(name: string);
+    callback trim-disk();
+    callback compact-disk();
+    callback open-page(page: Page);
+    callback open-link(url: string);
+}

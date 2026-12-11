@@ -14,7 +14,7 @@ use crate::{
         bindings::{self, Requests},
         compose,
         connection::engine_status,
-        detail,
+        dashboard, detail,
         details::{self, Diagnostics},
         logs::{self, LogModel},
         navigation, networks,
@@ -69,6 +69,7 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     app.set_log_lines(ModelRc::from(Rc::new(LogModel::new(
         logs::DEFAULT_CAPACITY,
     ))));
+    dashboard::bind(app, config, requests);
     bind_resources(app, &Resources::default());
     bindings::bind_lists(app);
     bindings::bind_actions(app, requests);
@@ -93,13 +94,16 @@ fn bind_resources(app: &AppWindow, resources: &Resources) {
     app.set_container_filter(filter(resources.containers.show_all()));
     app.set_image_filter(filter(resources.images.show_all()));
     bindings::sync(app, &resources.view());
+    dashboard::sync(app, &resources.view());
 }
 
 fn apply_resources(app: &AppWindow, changes: Vec<Change>) {
     let applied = bindings::view(app, |view| {
+        dashboard::note_changes(app, &view, &changes);
         view.apply_all(changes);
         bindings::sync(app, &view);
         detail::sync(app, &view);
+        dashboard::sync(app, &view);
     });
     if applied.is_none() {
         tracing::warn!("the resource models are not bound");
@@ -253,13 +257,22 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Detail(update) => detail::apply(app, update),
         Update::Compose(update) => compose::apply(app, update),
         Update::Stats(stats) => apply_stats(app, &stats),
-        Update::Oom(oom) => app.invoke_show_toast(toast(
-            StatusTone::Danger,
-            "A container ran out of memory",
-            &oom_message(&oom),
-            ToastAction::None,
-        )),
-        Update::Config(config) => app.set_settings(model(details::settings(&config))),
+        Update::Oom(oom) => {
+            dashboard::note_oom(app, &oom);
+            app.invoke_show_toast(toast(
+                StatusTone::Danger,
+                "A container ran out of memory",
+                &oom_message(&oom),
+                ToastAction::None,
+            ));
+        }
+        Update::Metrics(update) => dashboard::apply_metrics(app, update),
+        Update::EngineVersions(versions) => dashboard::apply_versions(app, versions.as_ref()),
+        Update::DiskBusy(busy) => dashboard::set_disk_busy(app, busy),
+        Update::Config(config) => {
+            app.set_settings(model(details::settings(&config)));
+            dashboard::apply_config(app, &config);
+        }
         Update::Troubleshoot(update) => troubleshoot::apply(app, update),
     }
 }
@@ -294,7 +307,10 @@ fn oom_message(oom: &OomEvent) -> String {
 }
 
 fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
-    app.set_engine(engine_status(connection));
+    let before = app.get_engine();
+    let after = engine_status(connection);
+    dashboard::note_engine(app, &before, &after);
+    app.set_engine(after);
     app.set_engine_details(model(details::engine_details(connection)));
     app.set_diagnostics(model(details::diagnostics(
         connection,

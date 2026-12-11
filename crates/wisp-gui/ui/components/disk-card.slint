@@ -1,0 +1,52 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { DiskSummary } from "../globals/dashboard.slint";
+import { Button } from "button.slint";
+import { Card } from "card.slint";
+import { Icons } from "icon.slint";
+import { Notice } from "notice.slint";
+import { ResourceBar } from "resource-bar.slint";
+
+export component DiskCard inherits Card {
+    in property <DiskSummary> disk;
+    in property <bool> engine-running;
+    callback trim();
+    callback compact();
+
+    title: "Disk";
+
+    ResourceBar {
+        label: "Used inside the engine";
+        value-text: root.disk.known ? root.disk.value : "Waiting for the first sample";
+        fraction: root.disk.fraction;
+    }
+    if root.disk.detail != "": Text {
+        text: root.disk.detail;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    if root.disk.warning != "": Notice {
+        text: root.disk.warning;
+        tone: StatusTone.warning;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.space-s;
+        Button {
+            text: "Trim";
+            icon: Icons.sweep;
+            enabled: root.engine-running && !root.disk.busy;
+            clicked => {
+                root.trim();
+            }
+        }
+        Button {
+            text: "Reclaim";
+            icon: Icons.download;
+            enabled: root.disk.known && !root.disk.busy;
+            clicked => {
+                root.compact();
+            }
+        }
+    }
+}

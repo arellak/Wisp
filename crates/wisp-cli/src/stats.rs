@@ -2,6 +2,7 @@ use std::{fmt::Write as _, io::IsTerminal};
 
 use anyhow::bail;
 use wisp_core::{
+    ByteSize,
     disk::DiskReport,
     metrics::{ContainerUsage, MetricsSample, ProcessUsage},
 };
@@ -105,21 +106,8 @@ impl Screen {
     }
 }
 
-/// One decimal in the largest unit, like `docker stats`; `ByteSize` would print exact values
-/// such as `26112KiB`.
 fn size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
-    if bytes < 1024 {
-        return format!("{bytes}B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    let text = format!("{value:.1}");
-    format!("{}{}", text.trim_end_matches(".0"), UNITS[unit])
+    ByteSize(bytes).approx()
 }
 
 fn percent(value: Option<f64>) -> String {

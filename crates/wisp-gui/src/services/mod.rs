@@ -9,5 +9,5 @@ pub mod terminal;
 pub mod troubleshoot;
 
 pub use daemon::DaemonLauncher;
-pub use ipc::{Command, EngineAction, IpcOptions, Sink, Update};
+pub use ipc::{Command, DiskAction, EngineAction, IpcOptions, MetricsUpdate, Sink, Update};
 pub use troubleshoot::{TroubleshootCommand, TroubleshootUpdate};

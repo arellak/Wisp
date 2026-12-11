@@ -21,7 +21,8 @@ use wisp_platform::wsl::DistroName;
 
 use crate::{
     services::{
-        Command, DaemonLauncher, EngineAction, IpcOptions, Sink, TroubleshootCommand, Update,
+        Command, DaemonLauncher, DiskAction, EngineAction, IpcOptions, Sink, TroubleshootCommand,
+        Update,
         compose::{self, ComposeCli, ComposeCommand, ComposeOptions, TokioRunner},
         docker::{
             self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
@@ -37,7 +38,7 @@ use crate::{
         navigation, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
     },
-    ui::{AppWindow, CheckFix, Folder, Page, TroubleshootData},
+    ui::{AppWindow, CheckFix, DashboardData, Folder, Page, TroubleshootData},
 };
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -421,8 +422,14 @@ struct Folders {
     diagnostics: PathBuf,
 }
 
-/// The health checks run on the first visit to Troubleshoot.
+/// Follows the visible page: only the dashboard keeps wispd's metrics sampler running, and
+/// the health checks run on the first visit to Troubleshoot.
 fn page_shown(app: &AppWindow, senders: &Senders, page: Page) {
+    let dashboard = page == Page::Dashboard;
+    senders.command(Command::WatchMetrics(dashboard));
+    if dashboard {
+        senders.troubleshoot(TroubleshootCommand::ProbeDockerDesktop);
+    }
     let doctor = app.global::<TroubleshootData>().get_doctor();
     if page == Page::Troubleshoot && !doctor.ran && !doctor.running {
         senders.troubleshoot(TroubleshootCommand::RunChecks);
@@ -442,6 +449,14 @@ fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
             page_shown(&app, &on, page);
         }
     });
+
+    let dashboard = app.global::<DashboardData>();
+    let on = senders.clone();
+    dashboard.on_restart_engine(move || on.command(Command::Engine(EngineAction::Restart)));
+    let on = senders.clone();
+    dashboard.on_trim_disk(move || on.command(Command::Disk(DiskAction::Trim)));
+    let on = senders.clone();
+    dashboard.on_compact_disk(move || on.command(Command::Disk(DiskAction::Compact)));
 
     let troubleshoot = app.global::<TroubleshootData>();
     let on = senders.clone();

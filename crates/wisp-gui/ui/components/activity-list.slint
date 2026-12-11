@@ -1,0 +1,53 @@
+import { Theme } from "../theme.slint";
+import { ActivityItem } from "../globals/dashboard.slint";
+
+component ActivityEntry inherits HorizontalLayout {
+    in property <ActivityItem> item;
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.text + ", " + root.item.age;
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.tone-color(root.item.tone);
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.item.text;
+        color: Theme.fg;
+        font-size: Theme.font-size-m;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        text: root.item.age;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component ActivityList inherits VerticalLayout {
+    in property <[ActivityItem]> items;
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Recent events";
+
+    if root.items.length == 0: Text {
+        text: "Engine and container events appear here while the app is open.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    for item in root.items: ActivityEntry {
+        item: item;
+    }
+}

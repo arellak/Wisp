@@ -1,0 +1,431 @@
+use std::{cell::RefCell, collections::VecDeque, fmt::Write};
+
+use slint::{Model, ModelNotify, ModelTracker};
+use wisp_core::{
+    ByteSize,
+    disk::{DiskReport, DiskWarning},
+    metrics::MetricsSample,
+};
+
+use crate::ui::{DiskSummary, StatTile};
+
+/// Five minutes at wispd's one sample per 2 s, as much as `get_metrics` returns.
+pub const POINTS: usize = 150;
+const HEIGHT: f64 = 100.0;
+const CPU_FLOOR: f64 = 5.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Point {
+    at: u64,
+    memory: Option<u64>,
+    cpu: Option<f64>,
+    vmmem: Option<u64>,
+}
+
+impl Point {
+    fn of(sample: &MetricsSample) -> Self {
+        Self {
+            at: sample.at,
+            memory: sample.engine.map(|engine| engine.memory.current),
+            cpu: sample.engine.and_then(|engine| engine.cpu_percent),
+            vmmem: sample.host.vmmem.map(|usage| usage.working_set),
+        }
+    }
+}
+
+/// The dashboard's charts: the last five minutes of wispd's `metrics` topic.
+#[derive(Debug, Clone, Default)]
+pub struct MetricsHistory {
+    points: VecDeque<Point>,
+    latest: Option<MetricsSample>,
+    disk: Option<DiskReport>,
+}
+
+pub fn size(bytes: u64) -> String {
+    ByteSize(bytes).approx()
+}
+
+/// Like `wisp stats`: percent of one core, two decimals.
+pub fn percent(value: Option<f64>) -> String {
+    value.map_or_else(|| "--".to_owned(), |v| format!("{v:.2}%"))
+}
+
+fn path(values: impl Iterator<Item = Option<f64>>, len: usize, max: f64) -> String {
+    let offset = POINTS.saturating_sub(len);
+    let mut out = String::new();
+    let mut pen_down = false;
+    for (i, value) in values.enumerate() {
+        let Some(value) = value else {
+            pen_down = false;
+            continue;
+        };
+        let y = HEIGHT - (value / max).clamp(0.0, 1.0) * HEIGHT;
+        let command = if pen_down { 'L' } else { 'M' };
+        let _ = write!(out, "{command}{} {y:.1} ", offset + i);
+        pen_down = true;
+    }
+    out.trim_end().to_owned()
+}
+
+impl MetricsHistory {
+    pub fn replace(&mut self, samples: Vec<MetricsSample>) {
+        *self = Self::default();
+        for sample in samples {
+            self.push(sample);
+        }
+    }
+
+    /// Ignores a sample that is not newer than the last one: the history and the first
+    /// events of a new subscription can overlap.
+    pub fn push(&mut self, sample: MetricsSample) -> bool {
+        if self.points.back().is_some_and(|last| sample.at <= last.at) {
+            return false;
+        }
+        self.points.push_back(Point::of(&sample));
+        if self.points.len() > POINTS {
+            self.points.pop_front();
+        }
+        if let Some(disk) = &sample.disk {
+            self.disk = Some(disk.clone());
+        }
+        self.latest = Some(sample);
+        true
+    }
+
+    pub fn latest(&self) -> Option<&MetricsSample> {
+        self.latest.as_ref()
+    }
+
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    fn line(&self, max: f64, value: impl Fn(&Point) -> Option<f64>) -> String {
+        path(self.points.iter().map(value), self.points.len(), max)
+    }
+
+    fn peak(&self, value: impl Fn(&Point) -> Option<f64>) -> f64 {
+        self.points.iter().filter_map(value).fold(0.0, f64::max)
+    }
+
+    pub fn memory(&self) -> StatTile {
+        let engine = self.latest.as_ref().and_then(|sample| sample.engine);
+        let vm = self.latest.as_ref().and_then(|sample| sample.vm);
+        let memory = |p: &Point| p.memory.map(|bytes| bytes as f64);
+        let (value, detail, scale) = match engine {
+            Some(engine) => {
+                let limit = engine.memory.max;
+                let bound = match (limit, vm) {
+                    (Some(max), _) => format!("of {} limit", size(max)),
+                    (None, Some(vm)) => format!("no limit, the VM has {}", size(vm.mem_total)),
+                    (None, None) => "no limit".to_owned(),
+                };
+                let detail = format!("{bound}; {} without cache", size(engine.memory.used));
+                let scale = limit.map_or_else(|| self.peak(memory), |max| max as f64);
+                (size(engine.memory.current), detail, scale)
+            }
+            None => ("--".to_owned(), "the engine is not running".to_owned(), 1.0),
+        };
+        StatTile {
+            title: "Memory".into(),
+            value: value.into(),
+            detail: detail.into(),
+            line: self.line(scale.max(1.0), memory).into(),
+            second_line: "".into(),
+        }
+    }
+
+    pub fn cpu(&self) -> StatTile {
+        let latest = self.latest.as_ref();
+        let current = latest
+            .and_then(|sample| sample.engine)
+            .and_then(|engine| engine.cpu_percent);
+        let detail = match latest.and_then(|sample| sample.vm) {
+            Some(vm) => format!("100% is one core; the VM has {}", vm.cpus),
+            None => "100% is one core".to_owned(),
+        };
+        StatTile {
+            title: "CPU".into(),
+            value: percent(current).into(),
+            detail: detail.into(),
+            line: self
+                .line(self.peak(|p| p.cpu).max(CPU_FLOOR), |p| p.cpu)
+                .into(),
+            second_line: "".into(),
+        }
+    }
+
+    pub fn host(&self) -> StatTile {
+        let host = self.latest.as_ref().map(|sample| sample.host);
+        let vmmem = host.and_then(|host| host.vmmem);
+        let wispd = host.and_then(|host| host.wispd);
+        let mut detail = "vmmemWSL, shared with other distros".to_owned();
+        if let Some(wispd) = wispd {
+            let _ = write!(detail, "; wispd {}", size(wispd.working_set));
+        }
+        let vm = |p: &Point| p.vmmem.map(|bytes| bytes as f64);
+        StatTile {
+            title: "WSL VM on Windows".into(),
+            value: vmmem
+                .map_or_else(|| "--".to_owned(), |usage| size(usage.working_set))
+                .into(),
+            detail: detail.into(),
+            line: self.line(self.peak(vm).max(1.0), vm).into(),
+            second_line: "".into(),
+        }
+    }
+
+    pub fn tiles(&self) -> [StatTile; 3] {
+        [self.memory(), self.cpu(), self.host()]
+    }
+
+    pub fn disk(&self, busy: bool) -> DiskSummary {
+        disk_summary(self.disk.as_ref(), busy)
+    }
+}
+
+fn warning_text(warning: &DiskWarning) -> String {
+    match warning {
+        DiskWarning::LowHostSpace { free_bytes, .. } => format!(
+            "Only {} free on the drive that holds the engine disk.",
+            size(*free_bytes),
+        ),
+        DiskWarning::NotSparse => {
+            "The engine disk is not sparse, so space freed inside stays taken on Windows. \
+             Reclaim fixes that."
+                .to_owned()
+        }
+        DiskWarning::Slack { bytes } => format!(
+            "The engine disk takes {} more on Windows than it holds. Reclaim returns it.",
+            size(*bytes),
+        ),
+    }
+}
+
+pub fn disk_summary(report: Option<&DiskReport>, busy: bool) -> DiskSummary {
+    let Some(report) = report else {
+        return DiskSummary {
+            known: false,
+            busy,
+            ..DiskSummary::default()
+        };
+    };
+    let (value, fraction) = match (&report.filesystem, &report.vhdx) {
+        (Some(fs), _) => (
+            format!("{} of {}", size(fs.used_bytes), size(fs.total_bytes)),
+            fs.used_bytes as f32 / fs.total_bytes.max(1) as f32,
+        ),
+        (None, Some(vhdx)) => (format!("{} on Windows", size(vhdx.allocated_bytes)), 0.0),
+        (None, None) => ("not installed".to_owned(), 0.0),
+    };
+    let mut parts = Vec::new();
+    if let Some(vhdx) = &report.vhdx {
+        parts.push(format!("{} on Windows", size(vhdx.allocated_bytes)));
+    }
+    if let Some(host) = &report.host {
+        parts.push(format!("{} free on the drive", size(host.free_bytes)));
+    }
+    DiskSummary {
+        known: true,
+        value: value.into(),
+        detail: parts.join(", ").into(),
+        fraction,
+        warning: report
+            .warnings
+            .first()
+            .map(warning_text)
+            .unwrap_or_default()
+            .into(),
+        busy,
+    }
+}
+
+/// The memory, CPU and host tiles as a model, so the history lives next to what it draws.
+#[derive(Default)]
+pub struct MetricsModel {
+    history: RefCell<MetricsHistory>,
+    notify: ModelNotify,
+}
+
+impl MetricsModel {
+    pub fn update<R>(&self, change: impl FnOnce(&mut MetricsHistory) -> R) -> R {
+        let result = change(&mut self.history.borrow_mut());
+        for row in 0..3 {
+            self.notify.row_changed(row);
+        }
+        result
+    }
+
+    pub fn read<R>(&self, read: impl FnOnce(&MetricsHistory) -> R) -> R {
+        read(&self.history.borrow())
+    }
+}
+
+impl Model for MetricsModel {
+    type Data = StatTile;
+
+    fn row_count(&self) -> usize {
+        3
+    }
+
+    fn row_data(&self, row: usize) -> Option<StatTile> {
+        let history = self.history.borrow();
+        match row {
+            0 => Some(history.memory()),
+            1 => Some(history.cpu()),
+            2 => Some(history.host()),
+            _ => None,
+        }
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use wisp_core::{
+        disk::{FilesystemUsage, HostDrive, VhdxUsage},
+        metrics::{EngineUsage, HostUsage, MemoryUsage, ProcessUsage, VmUsage},
+    };
+
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    fn sample(at: u64, used_mib: u64, cpu: Option<f64>) -> MetricsSample {
+        MetricsSample {
+            at,
+            host: HostUsage {
+                wispd: Some(ProcessUsage {
+                    working_set: 18 * MIB,
+                    cpu_percent: Some(0.1),
+                }),
+                vmmem: Some(ProcessUsage {
+                    working_set: 1200 * MIB,
+                    cpu_percent: Some(4.2),
+                }),
+            },
+            vm: Some(VmUsage {
+                mem_total: 16 << 30,
+                mem_available: 12 << 30,
+                cpus: 16,
+                load: [0.3, 0.2, 0.1],
+            }),
+            engine: Some(EngineUsage {
+                memory: MemoryUsage {
+                    used: used_mib * MIB,
+                    current: used_mib * MIB + 100 * MIB,
+                    max: Some(4 << 30),
+                    anon: used_mib * MIB,
+                    file: 100 * MIB,
+                },
+                cpu_percent: cpu,
+                ..EngineUsage::default()
+            }),
+            ..MetricsSample::default()
+        }
+    }
+
+    #[test]
+    fn tiles_match_wisp_status() {
+        let mut history = MetricsHistory::default();
+        history.push(sample(1_000, 209, None));
+        history.push(sample(3_000, 512, Some(2.71)));
+        let [memory, cpu, host] = history.tiles();
+        assert_eq!(memory.value, "612MiB");
+        assert_eq!(memory.detail, "of 4GiB limit; 512MiB without cache");
+        assert_eq!(cpu.value, "2.71%");
+        assert_eq!(cpu.detail, "100% is one core; the VM has 16");
+        assert_eq!(host.value, "1.2GiB");
+        assert_eq!(
+            host.detail,
+            "vmmemWSL, shared with other distros; wispd 18MiB"
+        );
+        assert_eq!(cpu.line, "M149 45.8");
+        assert!(memory.line.starts_with("M148 "), "{}", memory.line);
+    }
+
+    #[test]
+    fn keeps_five_minutes_and_drops_repeats() {
+        let mut history = MetricsHistory::default();
+        history.replace(
+            (1..=200)
+                .map(|i| sample(i * 2_000, 100, Some(1.0)))
+                .collect(),
+        );
+        assert_eq!(history.len(), POINTS);
+        assert!(!history.push(sample(400_000, 100, None)), "already there");
+        assert!(history.push(sample(402_000, 100, None)));
+        assert_eq!(history.len(), POINTS);
+        assert!(history.memory().line.starts_with("M0 "));
+    }
+
+    #[test]
+    fn a_stopped_engine_has_no_engine_values() {
+        let mut history = MetricsHistory::default();
+        history.push(MetricsSample {
+            at: 1,
+            engine: None,
+            vm: None,
+            ..sample(1, 0, None)
+        });
+        let [memory, cpu, _] = history.tiles();
+        assert_eq!(memory.value, "--");
+        assert_eq!(memory.detail, "the engine is not running");
+        assert_eq!(cpu.value, "--");
+        assert_eq!(memory.line, "");
+    }
+
+    #[test]
+    fn disk_comes_from_the_last_sample_that_had_it() {
+        let mut report = DiskReport {
+            vhdx: Some(VhdxUsage {
+                path: PathBuf::from("ext4.vhdx"),
+                logical_bytes: 20 << 30,
+                allocated_bytes: 6 << 30,
+                sparse: false,
+            }),
+            host: Some(HostDrive {
+                path: PathBuf::from("C:\\"),
+                free_bytes: 50 << 30,
+                total_bytes: 500 << 30,
+            }),
+            filesystem: Some(FilesystemUsage {
+                total_bytes: 1 << 40,
+                used_bytes: 3 << 30,
+                available_bytes: (1 << 40) - (3 << 30),
+            }),
+            ..DiskReport::default()
+        };
+        report.assess();
+        let mut history = MetricsHistory::default();
+        assert!(!history.disk(false).known);
+        history.push(MetricsSample {
+            disk: Some(report),
+            ..sample(1, 100, None)
+        });
+        history.push(sample(2, 100, None));
+        let disk = history.disk(true);
+        assert!(disk.known && disk.busy);
+        assert_eq!(disk.value, "3GiB of 1TiB");
+        assert_eq!(disk.detail, "6GiB on Windows, 50GiB free on the drive");
+        assert!(
+            disk.warning.starts_with("The engine disk is not sparse"),
+            "{}",
+            disk.warning
+        );
+        assert!((disk.fraction - 3.0 / 1024.0).abs() < 1e-6);
+    }
+}

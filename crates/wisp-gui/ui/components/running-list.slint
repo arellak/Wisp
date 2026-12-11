@@ -1,0 +1,102 @@
+import { Theme } from "../theme.slint";
+import { RunningRow } from "../globals/dashboard.slint";
+import { EmptyState } from "empty-state.slint";
+import { IconButton } from "icon-button.slint";
+import { Icon, Icons } from "icon.slint";
+import { PortLinks } from "port-links.slint";
+
+component RunningItem inherits Rectangle {
+    in property <RunningRow> item;
+    callback stop();
+    callback open-link(url: string);
+
+    height: Theme.table-row-height + Theme.space-s;
+    border-radius: Theme.radius-m;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.name + ", " + root.item.detail;
+
+    touch := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-xs;
+        spacing: Theme.space-s;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: root.item.project ? Icons.compose : Icons.containers;
+                color: Theme.fg-muted;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: root.item.detail;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        PortLinks {
+            width: 180px;
+            ports: root.item.ports;
+            open(url) => {
+                root.open-link(url);
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.stop;
+                label: "Stop " + root.item.name;
+                clicked => {
+                    root.stop();
+                }
+            }
+        }
+    }
+}
+
+export component RunningList inherits VerticalLayout {
+    in property <[RunningRow]> rows;
+    in property <string> more;
+    callback stop(row: RunningRow);
+    callback open-link(url: string);
+    callback show-all();
+
+    spacing: 2px;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Running";
+
+    if root.rows.length == 0: EmptyState {
+        icon: Icons.containers;
+        title: "Nothing running";
+        message: "Containers you start with docker or Compose appear here.";
+    }
+    for row in root.rows: RunningItem {
+        item: row;
+        stop => {
+            root.stop(row);
+        }
+        open-link(url) => {
+            root.open-link(url);
+        }
+    }
+    if root.more != "": Text {
+        text: root.more;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+    }
+}

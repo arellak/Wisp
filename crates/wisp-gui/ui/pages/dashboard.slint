@@ -1,107 +1,167 @@
-import { Theme } from "../theme.slint";
-import { ButtonKind, EngineStatus, KeyValue } from "../types.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme, StatusTone } from "../theme.slint";
+import { ButtonKind, EnginePhase, EngineStatus, KeyValue } from "../types.slint";
+import { DashboardData } from "../globals/dashboard.slint";
+import { ActivityList } from "../components/activity-list.slint";
 import { Button } from "../components/button.slint";
 import { Card } from "../components/card.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { CountCard } from "../components/count-card.slint";
+import { DiskCard } from "../components/disk-card.slint";
 import { EmptyState } from "../components/empty-state.slint";
+import { EngineCard } from "../components/engine-card.slint";
 import { Icons } from "../components/icon.slint";
-import { KeyValueList } from "../components/key-value-list.slint";
+import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
-import { ResourceBar } from "../components/resource-bar.slint";
-import { StatusBadge } from "../components/status-badge.slint";
+import { RunningList } from "../components/running-list.slint";
+import { StatCard } from "../components/stat-card.slint";
 
-export component DashboardPage inherits VerticalLayout {
+export component DashboardPage inherits Rectangle {
     in property <EngineStatus> engine;
     in property <[KeyValue]> engine-details;
     callback start-engine();
     callback stop-engine();
 
-    padding: Theme.space-xl;
-    spacing: Theme.space-l;
-    alignment: start;
+    property <bool> running: root.engine.phase == EnginePhase.running;
+    property <bool> confirm-restart;
+    property <bool> confirm-compact;
+
     accessible-role: AccessibleRole.main;
     accessible-label: "Dashboard";
 
-    PageHeader {
-        title: "Dashboard";
-        subtitle: "Engine status and resource usage";
-    }
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.space-xl;
+            spacing: Theme.space-l;
+            alignment: start;
 
-    HorizontalLayout {
-        spacing: Theme.space-l;
-
-        Card {
-            title: "Engine";
-            horizontal-stretch: 1;
-
-            HorizontalLayout {
-                spacing: Theme.space-m;
-                alignment: start;
-                StatusBadge {
-                    text: root.engine.label;
-                    tone: root.engine.tone;
-                }
+            PageHeader {
+                title: "Dashboard";
+                subtitle: "Engine status and resource usage";
             }
-            if root.engine.detail != "": Text {
-                text: root.engine.detail;
-                color: Theme.fg-muted;
-                font-size: Theme.font-size-m;
-                wrap: word-wrap;
-            }
-            KeyValueList {
-                items: root.engine-details;
-                key-width: 120px;
+            if DashboardData.coexistence != "": Notice {
+                text: DashboardData.coexistence;
+                tone: StatusTone.warning;
             }
             HorizontalLayout {
-                alignment: start;
-                spacing: Theme.space-s;
-                Button {
-                    text: "Start";
-                    icon: Icons.play;
-                    kind: ButtonKind.primary;
-                    enabled: root.engine.can-start;
-                    clicked => {
+                spacing: Theme.space-l;
+                EngineCard {
+                    horizontal-stretch: 1;
+                    engine: root.engine;
+                    details: root.engine-details;
+                    start-engine => {
                         root.start-engine();
                     }
-                }
-                Button {
-                    text: "Stop";
-                    icon: Icons.stop;
-                    enabled: root.engine.can-stop;
-                    clicked => {
+                    stop-engine => {
                         root.stop-engine();
+                    }
+                    restart-engine => {
+                        root.confirm-restart = true;
+                    }
+                }
+                DiskCard {
+                    horizontal-stretch: 1;
+                    disk: DashboardData.disk;
+                    engine-running: root.running;
+                    trim => {
+                        DashboardData.trim-disk();
+                    }
+                    compact => {
+                        root.confirm-compact = true;
+                    }
+                }
+            }
+            if root.running: HorizontalLayout {
+                spacing: Theme.space-l;
+                height: 168px;
+                for tile in DashboardData.tiles: StatCard {
+                    horizontal-stretch: 1;
+                    tile: tile;
+                    points: DashboardData.points;
+                }
+            }
+            if !root.running: Card {
+                EmptyState {
+                    icon: Icons.dashboard;
+                    title: root.engine.label;
+                    message: root.engine.phase == EnginePhase.stopped ? DashboardData.stopped-note : root.engine.detail;
+                    if root.engine.can-start: Button {
+                        text: "Start engine";
+                        icon: Icons.play;
+                        kind: ButtonKind.primary;
+                        clicked => {
+                            root.start-engine();
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-l;
+                for tile in DashboardData.counts: CountCard {
+                    tile: tile;
+                    clicked => {
+                        DashboardData.open-page(tile.page);
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-l;
+                Card {
+                    title: "Running";
+                    horizontal-stretch: 2;
+                    RunningList {
+                        rows: DashboardData.running;
+                        more: DashboardData.running-more;
+                        stop(row) => {
+                            if row.project {
+                                DashboardData.stop-project(row.id);
+                            } else {
+                                DashboardData.stop-container(row.id);
+                            }
+                        }
+                        open-link(url) => {
+                            DashboardData.open-link(url);
+                        }
+                    }
+                }
+                Card {
+                    title: "Recent events";
+                    horizontal-stretch: 1;
+                    ActivityList {
+                        items: DashboardData.activity;
                     }
                 }
             }
         }
-
-        Card {
-            title: "Resources";
-            horizontal-stretch: 1;
-
-            ResourceBar {
-                label: "Memory";
-                value-text: root.engine.can-stop ? "–" : "Engine not running";
-                fraction: 0;
-            }
-            ResourceBar {
-                label: "CPU";
-                value-text: root.engine.can-stop ? "–" : "Engine not running";
-                fraction: 0;
-            }
-            ResourceBar {
-                label: "Disk";
-                value-text: root.engine.can-stop ? "–" : "Engine not running";
-                fraction: 0;
-            }
-        }
     }
 
-    Card {
-        title: "Running containers";
-        EmptyState {
-            icon: Icons.containers;
-            title: "Nothing running";
-            message: "Containers you start with docker or Compose appear here.";
+    if root.confirm-restart: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Restart the engine?";
+        message: "Running containers stop; those with a restart policy start again.";
+        confirm-text: "Restart engine";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            root.confirm-restart = false;
+            DashboardData.restart-engine();
+        }
+        cancelled => {
+            root.confirm-restart = false;
+        }
+    }
+    if root.confirm-compact: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Reclaim disk space?";
+        message: "Wisp trims and compacts the engine disk so Windows gets the free space back. A disk that is not sparse yet needs a short engine stop.";
+        confirm-text: "Reclaim";
+        confirmed => {
+            root.confirm-compact = false;
+            DashboardData.compact-disk();
+        }
+        cancelled => {
+            root.confirm-compact = false;
         }
     }
 }

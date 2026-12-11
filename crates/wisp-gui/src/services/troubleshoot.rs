@@ -3,10 +3,11 @@ use tracing::{info, warn};
 use wisp_doctor::{
     Report, Target,
     bundle::{self, Bundle},
-    checks::evaluate,
+    checks::{evaluate, is_docker_desktop_process},
     gather,
 };
 use wisp_engine::context::{self, EnvOverrides, WISP_CONTEXT};
+use wisp_platform::probe;
 
 use crate::{
     services::{Sink, Update},
@@ -19,6 +20,8 @@ pub enum TroubleshootCommand {
     CreateBundle,
     /// Create the `wisp` docker context if needed and make docker use it, then check again.
     UseWispContext,
+    /// Look for a running Docker Desktop, for the dashboard's coexistence warning (#12).
+    ProbeDockerDesktop,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +30,7 @@ pub enum TroubleshootUpdate {
     Checked { report: Box<Report>, fixes: Fixes },
     Bundling,
     Bundled(Result<Bundle, String>),
+    DockerDesktop(Vec<String>),
 }
 
 /// Runs the doctor checks and writes diagnostics bundles. Works without wispd: that is when
@@ -52,6 +56,11 @@ pub async fn run(target: Target, mut commands: UnboundedReceiver<TroubleshootCom
                 }
                 check(&target, &sink).await;
             }
+            TroubleshootCommand::ProbeDockerDesktop => {
+                sink(Update::Troubleshoot(TroubleshootUpdate::DockerDesktop(
+                    docker_desktop_processes(),
+                )));
+            }
         }
     }
 }
@@ -72,4 +81,16 @@ fn use_wisp_context() -> Result<(), context::ContextError> {
     context::use_context(&dir, WISP_CONTEXT, &EnvOverrides::from_process())?;
     info!("docker uses the wisp context now");
     Ok(())
+}
+
+pub fn docker_desktop_processes() -> Vec<String> {
+    let mut running: Vec<String> = probe::processes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|process| process.name)
+        .filter(|name| is_docker_desktop_process(name))
+        .collect();
+    running.sort();
+    running.dedup();
+    running
 }

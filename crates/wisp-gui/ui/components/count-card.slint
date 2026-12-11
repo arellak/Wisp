@@ -1,0 +1,65 @@
+import { Theme } from "../theme.slint";
+import { CountTile } from "../globals/dashboard.slint";
+
+export component CountCard inherits Rectangle {
+    in property <CountTile> tile;
+    callback clicked();
+
+    min-width: 120px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.accent : Theme.border;
+    background: touch.has-hover ? Theme.hover : Theme.surface-raised;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.tile.label + ": " + root.tile.value;
+    accessible-description: root.tile.detail;
+    accessible-action-default => {
+        root.clicked();
+    }
+    forward-focus: focus;
+
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.space-l;
+        spacing: Theme.space-xs;
+
+        Text {
+            text: root.tile.label;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.tile.value;
+            color: Theme.fg;
+            font-size: Theme.font-size-xl;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.tile.detail;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            overflow: elide;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}

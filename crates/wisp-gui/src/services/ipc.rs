@@ -10,12 +10,15 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 use wisp_core::{
-    Config, EngineState,
+    ByteSize, Config, EngineState,
     config::WindowGeometry,
+    disk::{CompactMethod, CompactResult, TrimResult},
+    metrics::MetricsSample,
     resources::{EngineStats, OomEvent},
 };
 use wisp_ipc::{
-    Client, ClientError, Endpoint, Event, LogLine, PeerInfo, ShowGui, Subscription, Topic,
+    Client, ClientError, Endpoint, EngineVersions, Event, LogLine, PeerInfo, ShowGui, Subscription,
+    Topic,
 };
 
 use crate::{
@@ -55,12 +58,22 @@ impl EngineAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskAction {
+    Trim,
+    Compact,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Reconnect,
     Engine(EngineAction),
     /// Hand space freed in the engine back to Windows (#40), best effort.
     TrimDisk,
+    /// Trim or compact on request, with the result as a toast.
+    Disk(DiskAction),
+    /// Follow the `metrics` topic while the dashboard is visible, so wispd samples only then.
+    WatchMetrics(bool),
     /// Shut wispd down and start it again.
     RestartDaemon,
     /// Write the default config, keeping the window geometry.
@@ -69,6 +82,13 @@ pub enum Command {
         geometry: WindowGeometry,
         done: SyncSender<()>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetricsUpdate {
+    /// What wispd kept, oldest first; replaces what the app has.
+    History(Vec<MetricsSample>),
+    Sample(Box<MetricsSample>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +107,9 @@ pub enum Update {
     Compose(ComposeUpdate),
     Stats(Box<EngineStats>),
     Oom(OomEvent),
+    Metrics(MetricsUpdate),
+    EngineVersions(Option<EngineVersions>),
+    DiskBusy(bool),
     Config(Box<Config>),
     Troubleshoot(TroubleshootUpdate),
 }
@@ -115,12 +138,13 @@ enum Wake {
 pub async fn run(options: IpcOptions, mut commands: UnboundedReceiver<Command>, sink: Sink) {
     let mut launch = options.launcher.is_some();
     let mut announce = true;
+    let mut metrics_wanted = false;
     loop {
         if announce {
             sink(Update::Connection(Connection::Connecting));
         }
         let error = match connect(&options, launch).await {
-            Ok(client) => match session(client, &mut commands, &sink).await {
+            Ok(client) => match session(client, &mut commands, &sink, &mut metrics_wanted).await {
                 SessionEnd::Exit => return,
                 SessionEnd::Restart => {
                     info!("restarting wispd");
@@ -145,7 +169,7 @@ pub async fn run(options: IpcOptions, mut commands: UnboundedReceiver<Command>, 
         };
         debug!(reason = ?offline.reason, message = %offline.message, "wispd is offline");
         sink(Update::Connection(Connection::Offline(offline)));
-        match wait_offline(&options, &mut commands, &sink).await {
+        match wait_offline(&options, &mut commands, &sink, &mut metrics_wanted).await {
             Wake::Exit => return,
             Wake::Manual => {
                 launch = options.launcher.is_some();
@@ -191,6 +215,7 @@ async fn session(
     client: Client,
     commands: &mut UnboundedReceiver<Command>,
     sink: &Sink,
+    metrics_wanted: &mut bool,
 ) -> SessionEnd {
     let client = Arc::new(client);
     let daemon_version = client.server().server.version.clone();
@@ -206,6 +231,11 @@ async fn session(
     };
     let mut ooms = optional_subscription(&client, Topic::Oom).await;
     let mut show_requests = optional_subscription(&client, Topic::ShowGui).await;
+    let mut metrics = if *metrics_wanted {
+        watch_metrics(&client, sink).await
+    } else {
+        None
+    };
     info!(version = %daemon_version, state = %engine, "connected to wispd");
     let update = |engine| {
         Update::Connection(Connection::Online {
@@ -216,6 +246,7 @@ async fn session(
     let online = |engine: EngineState| {
         if engine == EngineState::Running {
             spawn_stats(client.clone(), sink.clone());
+            spawn_versions(client.clone(), sink.clone());
         }
         sink(update(engine));
     };
@@ -245,6 +276,11 @@ async fn session(
                 Some(_) => {}
                 None => show_requests = None,
             },
+            event = next_event(&mut metrics) => match event {
+                Some(Event::Metrics(sample)) => sink(Update::Metrics(MetricsUpdate::Sample(sample))),
+                Some(_) => {}
+                None => metrics = None,
+            },
             command = commands.recv() => match command {
                 None => return SessionEnd::Exit,
                 Some(Command::Reconnect) => match client.get_state().await {
@@ -253,7 +289,17 @@ async fn session(
                 },
                 Some(Command::Engine(action)) => spawn_action(client.clone(), action, sink.clone()),
                 Some(Command::TrimDisk) => spawn_trim(client.clone()),
+                Some(Command::Disk(action)) => spawn_disk(client.clone(), action, sink.clone()),
+                Some(Command::WatchMetrics(wanted)) => {
+                    *metrics_wanted = wanted;
+                    if !wanted {
+                        metrics = None;
+                    } else if metrics.is_none() {
+                        metrics = watch_metrics(&client, sink).await;
+                    }
+                }
                 Some(Command::RestartDaemon) => {
+                    drop(metrics);
                     return restart_daemon(&client, &mut states, sink).await;
                 }
                 Some(Command::ResetSettings) => spawn_reset(client.clone(), sink.clone()),
@@ -291,6 +337,17 @@ async fn next_event(subscription: &mut Option<Subscription>) -> Option<Event> {
     }
 }
 
+/// Subscribes first, so no sample falls between the history and the first event; the
+/// dashboard drops samples it already has.
+async fn watch_metrics(client: &Client, sink: &Sink) -> Option<Subscription> {
+    let subscription = optional_subscription(client, Topic::Metrics).await?;
+    match client.get_metrics().await {
+        Ok(history) => sink(Update::Metrics(MetricsUpdate::History(history))),
+        Err(error) => debug!(error = %error, "cannot read the metrics history"),
+    }
+    Some(subscription)
+}
+
 async fn restart_daemon(client: &Client, states: &mut Subscription, sink: &Sink) -> SessionEnd {
     if let Err(error) = client.shutdown().await {
         warn!(error = %error, "cannot shut wispd down");
@@ -307,6 +364,67 @@ async fn restart_daemon(client: &Client, states: &mut Subscription, sink: &Sink)
     }
     sleep(RESTART_PAUSE).await;
     SessionEnd::Restart
+}
+
+fn spawn_versions(client: Arc<Client>, sink: Sink) {
+    tokio::spawn(async move {
+        match client.get_engine_versions().await {
+            Ok(versions) => sink(Update::EngineVersions(versions)),
+            Err(error) => debug!(error = %error, "cannot read the engine versions"),
+        }
+    });
+}
+
+fn trim_message(trim: &TrimResult) -> String {
+    format!(
+        "Windows got {} back from the engine disk.",
+        ByteSize(trim.allocated_before.saturating_sub(trim.allocated_after)).approx(),
+    )
+}
+
+fn compact_message(result: &CompactResult) -> String {
+    let freed = ByteSize(
+        result
+            .allocated_before
+            .saturating_sub(result.allocated_after),
+    )
+    .approx();
+    match result.method {
+        CompactMethod::Trim => format!("Windows got {freed} back from the engine disk."),
+        CompactMethod::WslCompact => {
+            format!("The engine disk is sparse now and {freed} smaller.")
+        }
+    }
+}
+
+fn spawn_disk(client: Arc<Client>, action: DiskAction, sink: Sink) {
+    tokio::spawn(async move {
+        sink(Update::DiskBusy(true));
+        let update = match action {
+            DiskAction::Trim => match client.disk_trim().await {
+                Ok(trim) => ActionUpdate::Succeeded {
+                    title: "Disk trimmed".to_owned(),
+                    message: trim_message(&trim),
+                },
+                Err(error) => ActionUpdate::Failed {
+                    title: "Could not trim the disk".to_owned(),
+                    message: error.to_string(),
+                },
+            },
+            DiskAction::Compact => match client.disk_compact().await {
+                Ok(result) => ActionUpdate::Succeeded {
+                    title: "Disk space reclaimed".to_owned(),
+                    message: compact_message(&result),
+                },
+                Err(error) => ActionUpdate::Failed {
+                    title: "Could not reclaim disk space".to_owned(),
+                    message: error.to_string(),
+                },
+            },
+        };
+        sink(Update::DiskBusy(false));
+        sink(Update::Action(update));
+    });
 }
 
 fn spawn_reset(client: Arc<Client>, sink: Sink) {
@@ -394,6 +512,7 @@ async fn wait_offline(
     options: &IpcOptions,
     commands: &mut UnboundedReceiver<Command>,
     sink: &Sink,
+    metrics_wanted: &mut bool,
 ) -> Wake {
     let until = Instant::now() + options.retry_interval;
     loop {
@@ -407,8 +526,9 @@ async fn wait_offline(
                     message: "wispd is not running".to_owned(),
                 }),
                 Some(Command::TrimDisk) => debug!("wispd is not running, not trimming the disk"),
+                Some(Command::WatchMetrics(wanted)) => *metrics_wanted = wanted,
                 Some(Command::RestartDaemon) => return Wake::Manual,
-                Some(Command::ResetSettings) => {
+                Some(Command::Disk(_) | Command::ResetSettings) => {
                     sink(Update::Action(ActionUpdate::Failed {
                         title: "wispd is not running".to_owned(),
                         message: "Reconnect to start it, then try again.".to_owned(),

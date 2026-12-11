@@ -17,9 +17,11 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
-use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode, config::WindowGeometry};
+use wisp_core::{
+    Config, EngineState, ErrorCode, HasErrorCode, config::WindowGeometry, metrics::MetricsSample,
+};
 use wisp_gui::{
-    services::{Command, EngineAction, IpcOptions, Sink, Update, ipc},
+    services::{Command, EngineAction, IpcOptions, MetricsUpdate, Sink, Update, ipc},
     state::{Connection, OfflineReason},
 };
 use wisp_ipc::{
@@ -55,6 +57,10 @@ impl Handler for FakeDaemon {
                 Ok(Reply::Ok)
             }
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
+            Method::GetMetrics => Ok(Reply::Metrics(vec![MetricsSample {
+                at: 1_000,
+                ..MetricsSample::default()
+            }])),
             other => Err(ErrorPayload::new(
                 ErrorCode::NotImplemented,
                 format!("`{}` is not implemented yet", other.name()),
@@ -211,6 +217,63 @@ async fn follows_engine_state_and_reports_failed_actions() {
         other => panic!("expected offline, got {other:?}"),
     }
 
+    drop(commands);
+    timeout(WAIT, client).await.unwrap().unwrap();
+}
+
+async fn metrics_subscribers(server: &Running, wanted: usize) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while server.events.subscribers(Topic::Metrics) != wanted {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected {wanted} metrics subscribers",
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// GH-47: the dashboard follows `metrics` only while it is visible, so wispd's sampler stops.
+#[tokio::test]
+async fn metrics_are_followed_only_while_wanted() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint();
+    let server = serve(&endpoint).await;
+    let (sink, mut updates) = channel_sink();
+    let (commands, receiver) = unbounded_channel();
+    let client = tokio::spawn(ipc::run(options(endpoint, &dir), receiver, sink));
+    assert_eq!(next_connection(&mut updates).await, Connection::Connecting);
+    next_connection(&mut updates).await;
+    assert_eq!(server.events.subscribers(Topic::Metrics), 0);
+
+    commands.send(Command::WatchMetrics(true)).unwrap();
+    loop {
+        if let Update::Metrics(MetricsUpdate::History(history)) = next(&mut updates).await {
+            assert_eq!(history.len(), 1);
+            break;
+        }
+    }
+    metrics_subscribers(&server, 1).await;
+    let sample = MetricsSample {
+        at: 3_000,
+        ..MetricsSample::default()
+    };
+    server
+        .events
+        .publish(Event::Metrics(Box::new(sample.clone())));
+    loop {
+        if let Update::Metrics(MetricsUpdate::Sample(got)) = next(&mut updates).await {
+            assert_eq!(*got, sample);
+            break;
+        }
+    }
+
+    commands.send(Command::WatchMetrics(false)).unwrap();
+    metrics_subscribers(&server, 0).await;
+
+    commands.send(Command::WatchMetrics(true)).unwrap();
+    metrics_subscribers(&server, 1).await;
+    let _ = server.stop.send(());
+    timeout(WAIT, server.task).await.unwrap().unwrap();
     drop(commands);
     timeout(WAIT, client).await.unwrap().unwrap();
 }

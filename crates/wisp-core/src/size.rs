@@ -72,6 +72,22 @@ impl FromStr for ByteSize {
 }
 
 impl ByteSize {
+    /// One decimal in the largest unit, like `docker stats` and `wisp stats`: `25.5MiB`.
+    pub fn approx(self) -> String {
+        const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+        if self.0 < KIB {
+            return format!("{}B", self.0);
+        }
+        let mut value = self.0 as f64 / KIB as f64;
+        let mut unit = 0;
+        while value >= 1024.0 && unit + 1 < UNITS.len() {
+            value /= 1024.0;
+            unit += 1;
+        }
+        let text = format!("{value:.1}");
+        format!("{}{}", text.trim_end_matches(".0"), UNITS[unit])
+    }
+
     pub fn exact(self) -> String {
         let b = self.0;
         for (unit, size) in [("TiB", TIB), ("GiB", GIB), ("MiB", MIB), ("KiB", KIB)] {

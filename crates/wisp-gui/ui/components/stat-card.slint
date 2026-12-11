@@ -4,6 +4,7 @@ import { Sparkline } from "sparkline.slint";
 
 export component StatCard inherits Rectangle {
     in property <StatTile> tile;
+    in property <int> points: 60;
 
     border-radius: Theme.radius-l;
     border-width: 1px;
@@ -41,6 +42,7 @@ export component StatCard inherits Rectangle {
         }
         Sparkline {
             vertical-stretch: 1;
+            points: root.points;
             line: root.tile.line;
             second-line: root.tile.second-line;
         }
