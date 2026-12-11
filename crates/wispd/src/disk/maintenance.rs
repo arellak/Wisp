@@ -11,8 +11,8 @@ use super::DiskService;
 /// periodic trim catches what it skipped.
 pub const TRIM_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Warns when the drive runs full each time the engine starts, and trims the running engine
-/// every `interval`.
+/// Warns when the drive runs full or the disk is not sparse each time the engine starts, and
+/// trims the running engine every `interval`.
 pub fn spawn_maintenance<H: EngineHost, D: DiskControl>(
     service: Arc<DiskService<H, D>>,
     interval: Duration,
@@ -28,6 +28,7 @@ pub fn spawn_maintenance<H: EngineHost, D: DiskControl>(
                 return;
             }
             warn_if_low(&service).await;
+            warn_if_not_sparse(&service).await;
             loop {
                 tokio::select! {
                     () = sleep(interval) => {
@@ -61,5 +62,19 @@ async fn warn_if_low<H: EngineHost, D: DiskControl>(service: &DiskService<H, D>)
         Ok(Ok(_)) => {}
         Ok(Err(e)) => warn!(error = %e, "cannot read the free space of the Wisp drive"),
         Err(e) => warn!(error = %e, "the free space check failed"),
+    }
+}
+
+/// Compacting an old disk stops the engine and can take minutes, so it is left to the user
+/// instead of an engine stop (GH-91).
+async fn warn_if_not_sparse<H: EngineHost, D: DiskControl>(service: &DiskService<H, D>) {
+    match service.vhdx().await {
+        Ok(Some(vhdx)) if !vhdx.sparse => warn!(
+            disk = %vhdx.path.display(),
+            "the engine disk is not sparse, so space freed in the engine stays allocated on \
+             Windows; run `wisp disk compact` once",
+        ),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "cannot read the engine disk"),
     }
 }

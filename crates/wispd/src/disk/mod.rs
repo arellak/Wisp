@@ -246,8 +246,6 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
         trimmed.map(drop)
     }
 
-    /// Stopping the engine already compacts a disk that is not sparse (`WslBackend::halt`);
-    /// a disk that was stopped all along is compacted here.
     async fn compact_stopped(&self, was_running: bool) -> Result<(), DiskServiceError> {
         if was_running {
             if let Err(e) = self.trim_running().await {
@@ -256,13 +254,9 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
             info!("stopping the engine to compact its disk");
             self.engine.stop().await?;
         }
-        let compacted = if self.installed_vhdx().await?.sparse {
-            Ok(())
-        } else {
-            self.disk.compact().await.map(|outcome| {
-                info!(?outcome, "sparse mode after the compaction");
-            })
-        };
+        let compacted = self.disk.compact().await.map(|outcome| {
+            info!(?outcome, "sparse mode after the compaction");
+        });
         if was_running {
             self.engine.start().await?;
         }

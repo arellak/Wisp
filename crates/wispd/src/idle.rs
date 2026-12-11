@@ -9,7 +9,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 use wisp_core::{Config, EngineState};
-use wisp_engine::relay::Activity;
+use wisp_engine::relay::{Activity, Usage};
 use wisp_platform::EngineHost;
 
 use crate::{
@@ -106,6 +106,7 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
     async fn watch_running(&mut self, states: &mut watch::Receiver<EngineState>) -> bool {
         let mut busy = Instant::now();
         let mut had_containers = false;
+        let mut trimmed: Option<Instant> = None;
         loop {
             tokio::select! {
                 () = sleep(poll_interval(self.idle_timeout())) => {}
@@ -137,6 +138,14 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             if timeout.is_zero() || busy.elapsed() < timeout {
                 continue;
             }
+            let usage = self.activity.usage();
+            if !unused_for(&usage, timeout) {
+                continue;
+            }
+            if trimmed.is_none_or(|at| at < busy.max(usage.last)) {
+                self.trim().await;
+                trimmed = Some(Instant::now());
+            }
             let Some(quiesced) = self.activity.quiesce(timeout) else {
                 continue;
             };
@@ -151,11 +160,6 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
                 idle_timeout = ?timeout,
                 "no containers and no Docker API use, stopping the idle engine",
             );
-            if let Some(disk) = &self.disk
-                && let Err(e) = disk.trim().await
-            {
-                warn!(error = %e, "cannot trim the engine disk before the idle stop");
-            }
             self.stops.send_modify(|stops| *stops += 1);
             if let Err(e) = self.engine.stop().await {
                 warn!(error = %e, "the idle engine did not stop cleanly");
@@ -164,6 +168,21 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             return true;
         }
     }
+
+    /// Runs before the activity gate closes, so requests are not held for the trim (GH-91).
+    async fn trim(&self) {
+        if let Some(disk) = &self.disk
+            && let Err(e) = disk.trim().await
+        {
+            warn!(error = %e, "cannot trim the engine disk before the idle stop");
+        }
+    }
+}
+
+fn unused_for(usage: &Usage, idle: Duration) -> bool {
+    usage.requests == 0
+        && usage.streams == 0
+        && Instant::now().saturating_duration_since(usage.last) >= idle
 }
 
 #[cfg(test)]
@@ -374,6 +393,85 @@ mod tests {
         sleep(IDLE + Duration::from_secs(5)).await;
         assert_eq!(engine.state(), EngineState::Stopped);
         assert_eq!(*recorder.seen.lock().unwrap(), [EngineState::Running]);
+    }
+
+    const SLOW_TRIM: Duration = Duration::from_secs(30);
+
+    #[derive(Default)]
+    struct SlowTrim {
+        started: Mutex<Vec<Instant>>,
+    }
+
+    impl SlowTrim {
+        fn started(&self) -> usize {
+            self.started.lock().unwrap().len()
+        }
+    }
+
+    impl crate::disk::DiskApi for SlowTrim {
+        fn usage(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::DiskReport> {
+            Box::pin(async { Ok(wisp_core::disk::DiskReport::default()) })
+        }
+
+        fn trim(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::TrimResult> {
+            Box::pin(async move {
+                self.started.lock().unwrap().push(Instant::now());
+                sleep(SLOW_TRIM).await;
+                Ok(wisp_core::disk::TrimResult {
+                    discarded_bytes: 0,
+                    elapsed_ms: 0,
+                    allocated_before: 0,
+                    allocated_after: 0,
+                })
+            })
+        }
+
+        fn compact(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::CompactResult> {
+            Box::pin(async { unreachable!("the idle monitor never compacts") })
+        }
+    }
+
+    /// GH-91 TC-1.
+    #[tokio::test(start_paused = true)]
+    async fn requests_are_not_held_while_the_disk_is_trimmed() {
+        let engine = FakeEngine::running();
+        let activity = Arc::new(Activity::default());
+        let disk = Arc::new(SlowTrim::default());
+        let mut config = Config::default();
+        config.engine.idle_timeout = IDLE;
+        let config = watch::Sender::new(config);
+        tokio::spawn(
+            IdleMonitor::new(
+                engine.clone(),
+                activity.clone(),
+                FakeContainers::default(),
+                config.subscribe(),
+                None,
+            )
+            .trim_before_stop(disk.clone())
+            .run(),
+        );
+        sleep(IDLE + Duration::from_secs(1)).await;
+        assert_eq!(disk.started(), 1, "the trim is under way");
+        tokio::time::timeout(Duration::from_millis(1), activity.settled())
+            .await
+            .expect("a ping is answered from the cache during the trim");
+        let request = activity
+            .try_enter(RequestKind::Usage)
+            .expect("a request reaches the engine during the trim");
+        sleep(SLOW_TRIM).await;
+        assert!(engine.stops().is_empty(), "the request keeps the engine");
+        drop(request);
+        let ended = Instant::now();
+        sleep(IDLE + SLOW_TRIM + Duration::from_secs(10)).await;
+        let stops = engine.stops();
+        assert_eq!(stops.len(), 1);
+        assert!(stops[0].duration_since(ended) >= IDLE);
+        assert_eq!(
+            disk.started(),
+            2,
+            "the use since the first trim is trimmed too",
+        );
     }
 
     #[tokio::test(start_paused = true)]

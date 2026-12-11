@@ -7,13 +7,14 @@ Status: findings of #40, 2026-12-11, WSL 3.0.5, kernel 6.18.58.1, Windows 10.0.2
 | When | What |
 |---|---|
 | `wsl --import` | `wsl --manage <distro> --set-sparse true`; it fails with `ERROR_SHARING_VIOLATION` (below), so wispd sets `FSCTL_SET_SPARSE` on its own `ext4.vhdx` directly. |
-| Every engine stop (`WslBackend::halt`) | A disk that is not sparse yet (an install from before #40) is compacted once with `wsl --manage <distro> --compact` and then switched to sparse. |
 | Engine running | Every 6 h `trim` through the agent (`FITRIM` on `/`); online discard already returns most freed blocks at once. |
-| Idle stop (#37) | `trim` before the distro stops. |
-| Engine start | A warning in the log when the drive that holds the VHDX has less than 10 GiB free (or less than a tenth of a drive under 100 GiB). |
+| Idle stop (#37) | `trim` before the distro stops, while Docker requests still pass (#91). Only the stop itself holds requests. |
+| Engine start | A warning in the log when the drive that holds the VHDX has less than 10 GiB free (or less than a tenth of a drive under 100 GiB), and one when the disk is not sparse yet. |
 | `wisp disk usage` | VHDX allocated size vs. file size, sparse mode, free space of the drive, ext4 usage, `docker system df` and warnings (low space, not sparse, slack ≥ 2 GiB). |
 | `wisp disk trim` | `trim` on the running engine, with the allocated size before and after. |
 | `wisp disk compact` | Sparse disk: `trim` (the engine is started for it if needed, and stopped again). Not sparse: trim, stop the engine, `wsl --manage --compact`, sparse mode, start it again. |
+
+An install from before #40 has a disk that is not sparse. It is compacted once, by `wisp disk compact` only, and not at an engine stop: `wsl --manage --compact` takes seconds per GiB and keeps the engine stopped, so inside a stop it held every Docker request of an idle stop and could make `wisp stop` run into its 5 min IPC deadline (#91). At the next engine start (or a later explicit stop) the compaction would hold the starting client just the same. wispd logs a warning at each engine start and `wisp disk usage` shows one until the disk is sparse.
 
 Sparse mode is the file's `FILE_ATTRIBUTE_SPARSE_FILE`; WSL keeps no other record of it (the Lxss key has no sparse value), so the attribute is the state Wisp reads.
 
@@ -52,7 +53,7 @@ Sparse mode is the file's `FILE_ATTRIBUTE_SPARSE_FILE`; WSL keeps no other recor
 | Option | Admin | Notes |
 |---|---|---|
 | Sparse VHDX + discard/`fstrim` | no | Default. Returns space as it is freed. |
-| `wsl --manage <distro> --compact` | no (the WSL service does the work) | Distro stopped, VHDX not sparse; detaches the disk. Used once for old installs and by `wisp disk compact`. Not verified from a non-elevated session (this machine's shell is elevated). Missing in older WSL builds (`E_INVALIDARG` → Wisp names the alternatives). |
+| `wsl --manage <distro> --compact` | no (the WSL service does the work) | Distro stopped, VHDX not sparse; detaches the disk. Used by `wisp disk compact`, once per old install. Not verified from a non-elevated session (this machine's shell is elevated). Missing in older WSL builds (`E_INVALIDARG` → Wisp names the alternatives). |
 | `Optimize-VHD -Mode Full` | yes | Needs the Hyper-V PowerShell module (not on Home) and the disk detached, i.e. no distro running or `wsl --shutdown`. Not implemented. |
 | `diskpart` → `select vdisk` → `attach vdisk readonly` → `compact vdisk` | yes | Disk detached as above. Not implemented. |
 
@@ -67,7 +68,7 @@ Both admin paths need the VM to release the disk, which for a disk WSL keeps att
 | 500 MiB | 291 MiB (sparse, set directly) | 791 MiB | 447 MiB | 446 MiB (1.1 s) | 344 MiB |
 | 2048 MiB | 291 MiB (sparse, set directly) | 2339 MiB | 604 MiB | 603 MiB (1.9 s) | 1736 MiB |
 
-The 2 GiB case meets #35's criterion (at least 1.5 GB less on disk). Not sparse, the same fill and delete left the file at 1080 MiB and 4426 MiB; `disk_compact` (trim, stop, `wsl --manage --compact` in `halt`, `--set-sparse true`, start) brought it to 302 MiB and 305 MiB, sparse.
+The 2 GiB case meets #35's criterion (at least 1.5 GB less on disk). Not sparse, the same fill and delete left the file at 1080 MiB and 4426 MiB; `disk_compact` (trim, stop, `wsl --manage --compact` (then in `halt`), `--set-sparse true`, start) brought it to 302 MiB and 305 MiB, sparse.
 
 ## Not done
 

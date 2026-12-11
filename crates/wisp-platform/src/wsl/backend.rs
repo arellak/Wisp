@@ -132,29 +132,6 @@ impl<C: AgentConnector> WslBackend<C> {
         WslDisk::new(self.config.distro.clone(), self.config.install_dir.clone())
     }
 
-    /// A disk from before GH-40 is compacted once while the distro is stopped, because sparse
-    /// mode only returns blocks freed after it was set and `wsl --manage --compact` refuses
-    /// sparse disks.
-    async fn upgrade_disk(&self) {
-        let disk = self.disk();
-        match disk.vhdx() {
-            Ok(Some(vhdx)) if !vhdx.sparse => {}
-            Ok(_) => return,
-            Err(e) => {
-                warn!(error = %e, "cannot read the distro disk");
-                return;
-            }
-        }
-        info!("compacting the distro disk once and switching it to sparse");
-        match disk.compact().await {
-            Ok(outcome) => info!(?outcome, "the distro disk is compacted and sparse"),
-            Err(e) => {
-                warn!(error = %e, "cannot compact the distro disk");
-                self.ensure_sparse().await;
-            }
-        }
-    }
-
     /// Sparse mode lets fstrim and online discard return freed blocks to Windows (GH-35).
     async fn ensure_sparse(&self) {
         match self.disk().ensure_sparse().await {
@@ -276,7 +253,6 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
 
     async fn halt(&self) -> Result<(), HostError> {
         cli::terminate(&self.config.distro).await?;
-        self.upgrade_disk().await;
         Ok(())
     }
 }

@@ -4,15 +4,23 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::watch;
+use tokio::{sync::watch, time::sleep};
 use wisp_agent_proto::{FsUsage, TrimReport};
-use wisp_core::disk::{DiskWarning, HostDrive};
+use wisp_core::{
+    Config,
+    disk::{DiskWarning, HostDrive},
+};
+use wisp_engine::relay::Activity;
 use wisp_platform::{
     disk::SparseOutcome,
     engine::{RequestFuture, Transport},
 };
 
 use super::*;
+use crate::{
+    containers::{ActiveContainers, ContainerError},
+    idle::{ContainerSource, IdleMonitor},
+};
 
 const GIB: u64 = 1 << 30;
 
@@ -22,8 +30,6 @@ struct World {
     sparse: bool,
     allocated: u64,
     used: u64,
-    /// Like `WslBackend::halt`, the stop compacts a disk that is not sparse.
-    halt_upgrades: bool,
     calls: Vec<&'static str>,
 }
 
@@ -88,13 +94,6 @@ impl EngineHost for FakeEngine {
 
     async fn stop(&self) -> Result<(), HostError> {
         call(&self.world, "stop");
-        let mut world = self.world.lock().unwrap();
-        if world.halt_upgrades && !world.sparse {
-            world.calls.push("halt compacts");
-            world.allocated = world.used + GIB / 2;
-            world.sparse = true;
-        }
-        drop(world);
         self.state.send_replace(EngineState::Stopped);
         Ok(())
     }
@@ -167,7 +166,6 @@ fn installed(sparse: bool) -> World {
         sparse,
         allocated: 12 * GIB,
         used: 3 * GIB,
-        halt_upgrades: false,
         calls: Vec::new(),
     }
 }
@@ -208,25 +206,46 @@ async fn a_non_sparse_disk_is_compacted_stopped_then_made_sparse() {
 }
 
 #[tokio::test]
-async fn a_disk_the_stop_already_compacted_is_not_compacted_twice() {
-    let world = World {
-        halt_upgrades: true,
-        ..installed(false)
-    };
-    let (service, world) = service(world, EngineState::Running);
-    let result = service.compact().await.unwrap();
-    assert_eq!(result.method, CompactMethod::WslCompact);
-    assert!(result.sparse);
-    assert_eq!(result.released_bytes(), 12 * GIB - (3 * GIB + GIB / 2));
-    assert_eq!(calls(&world), ["trim", "stop", "halt compacts", "start"]);
-}
-
-#[tokio::test]
 async fn a_stopped_non_sparse_disk_stays_stopped() {
     let (service, world) = service(installed(false), EngineState::Stopped);
     service.compact().await.unwrap();
     assert_eq!(calls(&world), ["compact"]);
     assert_eq!(service.engine.state(), EngineState::Stopped);
+}
+
+struct NoContainers;
+
+impl ContainerSource for NoContainers {
+    async fn active(&self) -> Result<ActiveContainers, ContainerError> {
+        Ok(ActiveContainers::default())
+    }
+}
+
+/// GH-91 TC-2: the one-time compaction of an old disk is left to `wisp disk compact`.
+#[tokio::test(start_paused = true)]
+async fn an_idle_stop_trims_but_never_compacts() {
+    let (service, world) = service(installed(false), EngineState::Running);
+    let service = Arc::new(service);
+    let idle_timeout = Duration::from_secs(15);
+    let mut config = Config::default();
+    config.engine.idle_timeout = idle_timeout;
+    let config = watch::Sender::new(config);
+    let idle = tokio::spawn(
+        IdleMonitor::new(
+            service.engine.clone(),
+            Arc::new(Activity::default()),
+            NoContainers,
+            config.subscribe(),
+            None,
+        )
+        .trim_before_stop(service.clone() as Arc<dyn DiskApi>)
+        .run(),
+    );
+    sleep(idle_timeout * 3).await;
+    assert_eq!(service.engine.state(), EngineState::Stopped);
+    assert_eq!(calls(&world), ["trim", "stop"]);
+    assert!(!world.lock().unwrap().sparse);
+    idle.abort();
 }
 
 #[tokio::test]
