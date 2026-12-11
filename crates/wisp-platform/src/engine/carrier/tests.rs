@@ -1,12 +1,12 @@
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, duplex},
     time::timeout,
 };
 use wisp_agent_proto::{
-    AgentErrorCode, ComponentHealth, ComponentState, Exit, ExitReason, Limits, Outcome,
-    ProtocolVersion, StreamId, Versions,
+    AgentErrorCode, ComponentHealth, ComponentState, Exit, ExitReason, GuestNetwork, Limits,
+    Outcome, ProtocolVersion, StreamId, Versions,
 };
 
 use super::*;
@@ -75,6 +75,10 @@ fn hello_version(protocol_version: ProtocolVersion) -> AgentMessage {
         agent_version: "0.1.0".to_owned(),
         boot_id: Some("boot".to_owned()),
         mem_total: Some(8 << 30),
+        network: Some(GuestNetwork {
+            default_gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            addresses: vec![Ipv4Addr::new(192, 0, 2, 77)],
+        }),
     })
 }
 
@@ -115,8 +119,10 @@ fn stdio_settings() -> AgentSettings {
                 memory_high: None,
                 cpus: None,
             },
+            host_gateway: None,
         },
         resources: None,
+        host_gateway: false,
     }
 }
 
@@ -410,6 +416,25 @@ fn settings_follow_the_config() {
     assert_eq!(settings.transport, EngineTransport::Stdio);
     assert_eq!(settings.resources.as_ref(), Some(&config.resources));
     assert_eq!(settings.engine.daemon, config.docker.daemon);
+    assert!(settings.host_gateway);
+}
+
+#[tokio::test]
+async fn the_host_gateway_comes_from_the_hello_only_when_asked_for() {
+    for (enabled, expected) in [
+        (true, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))),
+        (false, None),
+    ] {
+        let settings = AgentSettings {
+            host_gateway: enabled,
+            ..stdio_settings()
+        };
+        let (_link, mut agent) = start(settings, hello(1)).await;
+        let HostMessage::Config(config) = agent.message().await else {
+            panic!("expected config");
+        };
+        assert_eq!(config.engine.host_gateway, expected);
+    }
 }
 
 #[tokio::test]

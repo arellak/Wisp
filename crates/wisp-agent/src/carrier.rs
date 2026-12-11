@@ -138,6 +138,7 @@ mod tests {
             agent_version: "test".to_owned(),
             boot_id: None,
             mem_total: None,
+            network: None,
         });
         outbox.control(&hello).await.unwrap();
         for i in 0..100u64 {

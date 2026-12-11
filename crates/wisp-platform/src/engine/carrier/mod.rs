@@ -4,7 +4,7 @@
 mod mux;
 mod wire;
 
-use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, net::IpAddr, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -22,6 +22,8 @@ use wisp_core::{Config, config::EngineTransport, resources::ResourcesConfig};
 use mux::Mux;
 pub use mux::StdioMuxTransport;
 use wire::{Inbox, Outbox};
+
+use crate::wsl::network::{self, HostAddress, NetworkingMode};
 
 use super::{
     AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, RequestFuture,
@@ -43,6 +45,9 @@ pub struct AgentSettings {
     /// When set, replaces `engine.limits` with the limits for the VM's size from the agent's
     /// `hello` (ADR-012).
     pub resources: Option<ResourcesConfig>,
+    /// Sets `engine.host_gateway` to the Windows host's address, found from the guest's routes
+    /// in the agent's `hello` (GH-28).
+    pub host_gateway: bool,
 }
 
 impl AgentSettings {
@@ -52,8 +57,10 @@ impl AgentSettings {
             engine: EngineSettings {
                 daemon: config.docker.daemon.clone(),
                 limits: Limits::default(),
+                host_gateway: None,
             },
             resources: Some(config.resources.clone()),
+            host_gateway: true,
         }
     }
 
@@ -62,7 +69,38 @@ impl AgentSettings {
         if let Some(resources) = &self.resources {
             engine.limits = resources.limits(hello.mem_total)?;
         }
+        if self.host_gateway {
+            engine.host_gateway = host_gateway(hello);
+        }
         Ok(engine)
+    }
+}
+
+fn host_gateway(hello: &AgentHello) -> Option<IpAddr> {
+    let found = hello
+        .network
+        .as_ref()
+        .and_then(|network| network::host_address(network, network::is_host_address));
+    match found {
+        Some(HostAddress { mode, address }) => {
+            info!(?mode, %address, "host.docker.internal resolves to the Windows host");
+            if mode == NetworkingMode::Mirrored && network::host_address_loopback() != Some(true) {
+                warn!(
+                    "WSL runs in mirrored mode without hostAddressLoopback = true in the \
+                     [experimental] section of .wslconfig; containers cannot reach the Windows \
+                     host through host.docker.internal",
+                );
+            }
+            Some(IpAddr::V4(address))
+        }
+        None => {
+            warn!(
+                network = ?hello.network,
+                "cannot find the Windows host's address; host.docker.internal resolves to the \
+                 engine VM",
+            );
+            None
+        }
     }
 }
 

@@ -66,6 +66,7 @@ impl AgentSession {
                 agent_version: String::new(),
                 boot_id: None,
                 mem_total: None,
+                network: None,
             },
             next_id: 1,
             closed: false,

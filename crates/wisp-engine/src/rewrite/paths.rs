@@ -232,7 +232,7 @@ fn rewrite_bind_device(
 
 /// Go's decoder matches struct fields case-insensitively; every matching key is rewritten so
 /// whichever one dockerd keeps is translated.
-fn fields_mut<'a>(
+pub(super) fn fields_mut<'a>(
     object: &'a mut Map<String, Value>,
     name: &'a str,
 ) -> impl Iterator<Item = &'a mut Value> + 'a {
@@ -243,7 +243,7 @@ fn fields_mut<'a>(
 }
 
 /// The last matching key wins in Go's decoder.
-fn field<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+pub(super) fn field<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     object
         .iter()
         .filter(|(key, _)| field_name_matches(key, name))
@@ -252,7 +252,7 @@ fn field<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
 }
 
 /// Simple case folding like Go's `bytes.EqualFold`, so `ſ` matches `s` and `K` (Kelvin) `k`.
-fn field_name_matches(key: &str, name: &str) -> bool {
+pub(super) fn field_name_matches(key: &str, name: &str) -> bool {
     key.chars()
         .map(simple_fold)
         .eq(name.chars().map(simple_fold))

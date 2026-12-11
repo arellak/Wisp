@@ -483,6 +483,7 @@ mod tests {
             agent_version: "0.1.0".to_owned(),
             boot_id: None,
             mem_total: None,
+            network: None,
         });
         let frame = Frame::control(&message).unwrap();
         assert_eq!(frame.stream, StreamId::CONTROL);

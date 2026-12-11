@@ -3,6 +3,7 @@
 
 use std::{
     fs, io,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -38,7 +39,7 @@ use crate::{
     daemon_file::DaemonFile,
     data_preamble::ProbeIdentity,
     log::Logger,
-    meminfo,
+    meminfo, netinfo,
     streams::{Connector, Streams},
     supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
 };
@@ -123,6 +124,16 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let mem_total = fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| meminfo::mem_total(&text));
+    let network = match (
+        fs::read_to_string("/proc/net/route"),
+        fs::read_to_string("/proc/net/fib_trie"),
+    ) {
+        (Ok(route), Ok(fib_trie)) => Some(netinfo::guest_network(&route, &fib_trie)),
+        (Err(e), _) | (_, Err(e)) => {
+            logger.warn(format!("cannot read the guest's routes: {e}"));
+            None
+        }
+    };
     let mut agent = Agent::new(
         logger.clone(),
         outbox.clone(),
@@ -136,6 +147,7 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
             agent_version: VERSION.to_owned(),
             boot_id: agent.boot_id.clone(),
             mem_total,
+            network,
         }))
         .await;
     logger.info(format!(
@@ -229,6 +241,7 @@ struct Engine {
     vsock_port: Option<u32>,
     supervisor: Option<(mpsc::Sender<Command>, JoinHandle<()>)>,
     daemon: Option<DaemonApplier<DockerdValidator, DockerdReloader>>,
+    host_gateway: Option<IpAddr>,
 }
 
 struct DockerdReloader(watch::Receiver<Health>);
@@ -387,8 +400,11 @@ impl Agent {
     }
 
     async fn spawn_apply_daemon(&mut self, id: RequestId, settings: DaemonSettings) {
-        match self.engine.as_mut().and_then(|e| e.daemon.as_mut()) {
-            Some(applier) => applier.spawn(id, settings),
+        let engine = self.engine.as_mut();
+        match engine.and_then(|e| Some((e.host_gateway, e.daemon.as_mut()?))) {
+            Some((host_gateway, applier)) => {
+                applier.spawn(id, settings.with_host_gateway(host_gateway));
+            }
             None => {
                 let error =
                     AgentError::new(AgentErrorCode::NotReady, "the engine is not configured");
@@ -462,7 +478,16 @@ impl Agent {
         engine.cgroups = Some(cgroups);
         applied.map_err(cgroup_error)?;
 
-        self.daemon_file.install(&config.engine.daemon).await?;
+        let daemon = config
+            .engine
+            .daemon
+            .clone()
+            .with_host_gateway(config.engine.host_gateway);
+        self.daemon_file.install(&daemon).await?;
+        engine.host_gateway = config.engine.host_gateway;
+        if let Some(address) = engine.host_gateway {
+            self.logger.info(format!("host gateway {address}"));
+        }
 
         if let Some(port) = config.vsock_port {
             let identity = ProbeIdentity {
@@ -492,7 +517,7 @@ impl Agent {
         engine.supervisor = Some((commands, tokio::spawn(supervisor.run(commands_rx))));
         engine.daemon = Some(DaemonApplier::new(
             Arc::clone(&self.daemon_file),
-            config.engine.daemon.clone(),
+            daemon,
             DockerdReloader(health.clone()),
             self.outbox.clone(),
             self.logger.clone(),

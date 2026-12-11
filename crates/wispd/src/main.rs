@@ -22,7 +22,7 @@ use wisp_core::{
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_engine::{
-    PathRewriter,
+    HostNamesRewriter, PathRewriter, RewriterChain,
     relay::{EngineUpstream, Relay, Upstream},
 };
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui, Topic};
@@ -191,9 +191,16 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         let config = config.subscribe();
         move || docker::start_policy(&config.borrow())
     });
+    let host_names = HostNamesRewriter::new({
+        let config = config.subscribe();
+        move || config.borrow().docker.inject_host_docker_internal
+    });
     let relay = Arc::new(Relay::new(
         upstream,
-        Arc::new(PathRewriter::new(host_paths)),
+        Arc::new(RewriterChain::new(vec![
+            Arc::new(PathRewriter::new(host_paths)),
+            Arc::new(host_names),
+        ])),
     ));
     let disk = Arc::new(DiskService::new(engine.clone(), disk, relay.activity()));
     let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);

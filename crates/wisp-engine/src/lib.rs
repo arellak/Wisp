@@ -3,6 +3,6 @@ pub mod relay;
 pub mod rewrite;
 
 pub use rewrite::{
-    ApiRoute, BodyRewrite, DockerErrorBody, MountType, Outcome, PathRewriter, RequestRewriter,
-    RewriteError, rewrite_body,
+    ApiRoute, BodyRewrite, DockerErrorBody, HostNamesRewriter, MountType, Outcome, PathRewriter,
+    RequestRewriter, RewriteError, RewriterChain, rewrite_body,
 };

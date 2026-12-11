@@ -21,6 +21,9 @@ const CGROUP_DRIVER_OPT: &str = "native.cgroupdriver";
 const CGROUP_DRIVER: &str = "cgroupfs";
 const CONTAINERD_SNAPSHOTTER: &str = "containerd-snapshotter";
 const LOG_OPTS: &str = "log-opts";
+/// What dockerd puts in for `host-gateway` in `--add-host` and `ExtraHosts`.
+pub const HOST_GATEWAY_IP: &str = "host-gateway-ip";
+const HOST_GATEWAY_KEYS: [&str; 2] = [HOST_GATEWAY_IP, "host-gateway-ips"];
 
 /// Keys dockerd re-reads on SIGHUP, from the dockerd reference ("Configuration reload
 /// behavior"). `features` is listed there too, but the builder and the image store read it
@@ -259,6 +262,22 @@ impl DaemonSettings {
 
     pub fn validate(&self) -> Result<(), DaemonConfigError> {
         self.validated().map(drop)
+    }
+
+    /// Sets `host-gateway-ip` unless the user set `host-gateway-ip` or `host-gateway-ips`.
+    pub fn with_host_gateway(mut self, address: Option<IpAddr>) -> Self {
+        let user_set = self.extra.keys().any(|key| {
+            HOST_GATEWAY_KEYS
+                .iter()
+                .any(|owned| go_lower_eq(key, owned))
+        });
+        if let Some(address) = address
+            && !user_set
+        {
+            self.extra
+                .insert(HOST_GATEWAY_IP.to_owned(), json!(address.to_string()));
+        }
+        self
     }
 
     fn check(&self) -> Result<(), DaemonConfigError> {
@@ -561,6 +580,43 @@ mod tests {
 
     fn parse(value: Value) -> Result<DaemonSettings, String> {
         serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn the_host_gateway_fills_in_unless_the_user_set_one() {
+        let address: IpAddr = "192.168.208.1".parse().unwrap();
+        let merged = merge(&DaemonSettings::default().with_host_gateway(Some(address))).unwrap();
+        assert_eq!(merged[HOST_GATEWAY_IP], json!("192.168.208.1"));
+        assert!(
+            !merge(&DaemonSettings::default().with_host_gateway(None))
+                .unwrap()
+                .contains_key(HOST_GATEWAY_IP),
+        );
+        for user in [
+            json!({"host-gateway-ip": "10.0.0.1"}),
+            json!({"Host-Gateway-IP": "10.0.0.1"}),
+            json!({"host-gateway-ips": ["10.0.0.1", "fd00::1"]}),
+        ] {
+            let settings = settings(user.clone());
+            assert_eq!(
+                settings.clone().with_host_gateway(Some(address)),
+                settings,
+                "{user}",
+            );
+        }
+    }
+
+    #[test]
+    fn the_host_gateway_alone_is_no_change() {
+        let address: IpAddr = "192.168.208.1".parse().unwrap();
+        let old = DaemonSettings::default().with_host_gateway(Some(address));
+        let new = settings(json!({"debug": true})).with_host_gateway(Some(address));
+        let change = classify(&old, &new).unwrap();
+        assert_eq!(change.mode, ApplyMode::Reload);
+        assert_eq!(change.changed, ["debug"]);
+        let user =
+            settings(json!({"host-gateway-ip": "10.0.0.1"})).with_host_gateway(Some(address));
+        assert_eq!(classify(&old, &user).unwrap().mode, ApplyMode::Restart);
     }
 
     #[test]

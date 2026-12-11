@@ -124,6 +124,7 @@ fn acceptance(distro: &str, offline: bool, report: &mut Report) -> anyhow::Resul
                 memory_high: None,
                 cpus: None,
             },
+            host_gateway: None,
         },
     })))?;
     let ready = agent.wait_for(READY_TIMEOUT, |m| match m {

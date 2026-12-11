@@ -1,6 +1,11 @@
 //! JSON messages on the control stream (stream 0).
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +89,21 @@ pub struct AgentHello {
     /// `MemTotal` of the VM in bytes, the base of the default `memory_max` (ADR-012).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_total: Option<u64>,
+    /// The guest's IPv4 routes and addresses; wispd derives the host's address from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<GuestNetwork>,
+}
+
+/// From `/proc/net/route` and `/proc/net/fib_trie`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuestNetwork {
+    /// The gateway of the IPv4 default route with the lowest metric.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_gateway: Option<Ipv4Addr>,
+    /// The guest's own addresses in the subnets on the default route's interface.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<Ipv4Addr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,6 +125,10 @@ pub struct EngineSettings {
     /// a key Wisp owns make the start fail.
     pub daemon: DaemonSettings,
     pub limits: Limits,
+    /// The Windows host's address as containers reach it (GH-28): dockerd's
+    /// `host-gateway-ip`, unless `daemon` sets one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_gateway: Option<IpAddr>,
 }
 
 /// Cgroup limits for `/sys/fs/cgroup/wisp` (ADR-012). `None` means no limit (`max`).
@@ -518,6 +542,7 @@ mod tests {
                     memory_high: None,
                     cpus: Some(2.5),
                 },
+                host_gateway: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 208, 1))),
             },
         })));
         for request in [
@@ -534,6 +559,35 @@ mod tests {
         ] {
             round_trip(&HostMessage::Request { id: 7, request });
         }
+    }
+
+    #[test]
+    fn hello_carries_the_guest_network_and_old_hellos_still_parse() {
+        let hello = AgentHello {
+            protocol_version: PROTOCOL_VERSION,
+            agent_version: "0.1.0".to_owned(),
+            boot_id: None,
+            mem_total: None,
+            network: Some(GuestNetwork {
+                default_gateway: Some(Ipv4Addr::new(192, 168, 208, 1)),
+                addresses: vec![Ipv4Addr::new(192, 168, 210, 79)],
+            }),
+        };
+        round_trip(&AgentMessage::Hello(hello.clone()));
+        assert_eq!(
+            serde_json::to_value(&hello.network).unwrap(),
+            json!({"default_gateway": "192.168.208.1", "addresses": ["192.168.210.79"]}),
+        );
+        let old: AgentMessage = serde_json::from_value(json!({
+            "type": "hello",
+            "protocol_version": {"major": 1, "minor": 1},
+            "agent_version": "0.1.0",
+        }))
+        .unwrap();
+        let AgentMessage::Hello(old) = old else {
+            panic!("not a hello");
+        };
+        assert_eq!(old.network, None);
     }
 
     #[test]

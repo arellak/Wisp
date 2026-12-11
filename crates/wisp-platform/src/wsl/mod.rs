@@ -8,6 +8,7 @@ mod distro_name;
 mod error;
 mod host_paths;
 mod lxss;
+pub mod network;
 mod output;
 #[cfg(windows)]
 mod win32;

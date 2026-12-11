@@ -31,7 +31,7 @@ reclaim = "gentle"             # off | gentle | aggressive: give freed memory ba
 [docker]
 manage_context = true          # create the `wisp` docker context and keep it up to date
 serve_default_pipe = false     # also serve \\.\pipe\docker_engine when no other process owns it
-inject_host_docker_internal = true
+inject_host_docker_internal = true   # add host.docker.internal and gateway.docker.internal to every new container
 [docker.daemon]                # dockerd settings merged into daemon.json, see below
 
 [ui]
@@ -105,6 +105,21 @@ A click on the icon opens the Wisp app, or brings it to the front when it is ope
 
 Notifications are shown through the tray icon, so they need `ui.tray = true`. With `general.notifications = true` wispd notifies when the engine fails, when a start took 20 s or longer, and when the kernel kills processes in the engine for going over `resources.memory_max` (the IPC `oom` event). `ui.notify_idle_stop = true` also announces each idle shutdown; it is off by default because the next Docker command starts the engine again anyway. Windows shows them as toasts and holds them back during Focus / Do not disturb. Both notification settings apply at once when saved through wispd.
 
+### `host.docker.internal`
+
+Containers reach the Windows host as `host.docker.internal` and `gateway.docker.internal`, as with Docker Desktop (#28).
+
+- **Address.** At every engine start, wispd takes the host's address from the guest's routes, which the agent reports in its `hello`. The networking mode is read from the routes too, never from `.wslconfig`, and is never changed.
+  - **NAT** (WSL's default): the VM's default gateway, which is the IPv4 address of the `vEthernet (WSL…)` adapter (for example `192.168.208.1`).
+  - **Mirrored** (`networkingMode = mirrored`): the VM shares the host's addresses, so wispd uses the guest address that is also a Windows address. WSL hands connections to it to Windows only with `hostAddressLoopback = true` in the `[experimental]` section of `.wslconfig`; wispd logs a warning without it. Not yet verified on a machine in mirrored mode.
+- **Names.** dockerd gets the address as `host-gateway-ip` in `daemon.json`, unless `[docker.daemon]` sets `host-gateway-ip` or `host-gateway-ips`. With `docker.inject_host_docker_internal = true`, the Docker API relay adds `host.docker.internal:host-gateway` and `gateway.docker.internal:host-gateway` to `HostConfig.ExtraHosts` of every `POST /containers/create`: `docker run`, compose and any other client. A name the request maps itself (`--add-host host.docker.internal:10.0.0.5`, in any letter case, `:` or `=`) is kept, and containers that share another container's network (`--network container:…`) get nothing, because dockerd refuses extra hosts there. The switch applies to the next container without a restart. With it off, `--add-host host.docker.internal:host-gateway` still resolves to the Windows host.
+- **Builds.** `RUN` steps do not see the container entries or the distro's `/etc/hosts`; BuildKit writes its own `/etc/hosts`. Pass `--add-host host.docker.internal:host-gateway` to `docker build` (compose: `build.extra_hosts`). Without it, the name goes to WSL's DNS, which answers from the Windows hosts file; Docker Desktop leaves `host.docker.internal` there with the LAN address it saw last.
+
+Limits:
+
+- **Windows firewall (NAT).** Connections arrive on the `vEthernet (WSL…)` adapter, and the Windows firewall filters them like traffic from another machine: a server bound to `0.0.0.0` without a matching allow rule refuses them, and a server bound only to `127.0.0.1` cannot be reached at all. Allow the port on that adapter once, as administrator, for example `New-NetFirewallRule -DisplayName "Wisp: host port 8080" -Direction Inbound -InterfaceAlias "vEthernet (WSL (Hyper-V firewall))" -Protocol TCP -LocalPort 8080 -Action Allow` (the alias is `vEthernet (WSL)` on older WSL versions; `Get-NetIPInterface` lists it). Docker Desktop needs no rule because its connections leave from a host process.
+- **Address changes.** In NAT mode the address changes only when the WSL VM restarts, and that restarts the engine, which picks up the new address. In mirrored mode a network switch can change the host's address; running containers keep the old one, and new containers get the new one after `wisp restart`.
+
 ## Engine settings (`[docker.daemon]`)
 
 `[docker.daemon]` holds dockerd settings in [`daemon.json`](https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file) syntax, written as TOML:
@@ -156,7 +171,8 @@ Every other key passes through to `daemon.json` unchanged (no `null` values). do
 
 1. **Wisp's defaults:** `storage-driver = "overlay2"`, `log-driver = "local"` with `log-opts = {max-size = "10m", max-file = "3"}`.
 2. **`[docker.daemon]`:** a key replaces the default as a whole, except `features`, which merges key by key. Setting `log-driver` without `log-opts` drops the default `log-opts`, which belong to the `local` driver.
-3. **Keys Wisp owns**, below. `exec-opts` keeps the user's entries and gets `native.cgroupdriver=cgroupfs` appended as the last entry: dockerd lowercases the option names and the last entry for a name wins (`parseExecOptions` in moby's `daemon/config/config.go`).
+3. **`host-gateway-ip`**: the Windows host's address ([`host.docker.internal`](#hostdockerinternal)), unless the user set `host-gateway-ip` or `host-gateway-ips`.
+4. **Keys Wisp owns**, below. `exec-opts` keeps the user's entries and gets `native.cgroupdriver=cgroupfs` appended as the last entry: dockerd lowercases the option names and the last entry for a name wins (`parseExecOptions` in moby's `daemon/config/config.go`).
 
 The file is written with sorted keys, so the same settings always give the same file.
 
