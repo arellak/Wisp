@@ -229,6 +229,9 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         self.memory = *sources.memory.borrow_and_update();
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
+        let mut desktop = notices::DesktopWarning::default();
+        let mut check = tokio::time::interval(std::time::Duration::from_secs(60));
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 changed = states.changed() => {
@@ -237,6 +240,17 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                     }
                     let state = states.borrow_and_update().clone();
                     self.on_state(&state);
+                    if state != EngineState::Running {
+                        desktop = notices::DesktopWarning::default();
+                        check.reset_immediately();
+                    }
+                }
+                _ = check.tick(), if self.state == EngineState::Running && self.settings().enabled => {
+                    if let Ok(processes) = wisp_platform::probe::processes()
+                        && let Some(warning) = desktop.observe(&processes)
+                    {
+                        self.shell.notify(warning);
+                    }
                 }
                 Ok(()) = sources.idle_stops.changed() => self.on_idle_stop(),
                 Ok(()) = sources.memory.changed() => {
