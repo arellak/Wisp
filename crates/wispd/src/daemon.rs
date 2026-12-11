@@ -15,6 +15,7 @@ use wisp_ipc::{
 };
 use wisp_platform::{EngineHost, HostError, engine::AgentControl};
 
+use crate::disk::DiskApi;
 use crate::resources::{ResourceState, request_stats};
 
 pub struct Daemon<H> {
@@ -23,6 +24,7 @@ pub struct Daemon<H> {
     config_path: PathBuf,
     shutdown: Arc<Notify>,
     resources: Arc<ResourceState>,
+    disk: Option<Arc<dyn DiskApi>>,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -39,7 +41,22 @@ impl<H: EngineHost> Daemon<H> {
             config_path,
             shutdown,
             resources,
+            disk: None,
         }
+    }
+
+    pub fn with_disk(mut self, disk: Arc<dyn DiskApi>) -> Self {
+        self.disk = Some(disk);
+        self
+    }
+
+    fn disk(&self, method: &Method) -> Result<&dyn DiskApi, ErrorPayload> {
+        self.disk.as_deref().ok_or_else(|| {
+            ErrorPayload::new(
+                ErrorCode::NotImplemented,
+                format!("`{}` needs the WSL engine", method.name()),
+            )
+        })
     }
 
     async fn set_config(&self, config: Config) -> Result<(), ErrorPayload> {
@@ -133,6 +150,13 @@ impl<H: EngineHost> Handler for Daemon<H> {
                 self.shutdown.notify_one();
                 Ok(Reply::Ok)
             }
+            Method::DiskUsage => self
+                .disk(&method)?
+                .usage()
+                .await
+                .map(|report| Reply::Disk(Box::new(report))),
+            Method::DiskTrim => self.disk(&method)?.trim().await.map(Reply::DiskTrim),
+            Method::DiskCompact => self.disk(&method)?.compact().await.map(Reply::DiskCompact),
             Method::ShowGui => Err(ErrorPayload::new(
                 ErrorCode::NotImplemented,
                 format!("`{}` is not implemented yet", method.name()),

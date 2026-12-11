@@ -19,6 +19,7 @@ pub enum WslAction {
     List,
     Import,
     SetSparse,
+    Compact,
     Terminate,
     Unregister,
     Exec,
@@ -32,6 +33,7 @@ impl fmt::Display for WslAction {
             Self::List => "--list",
             Self::Import => "--import",
             Self::SetSparse => "--manage --set-sparse",
+            Self::Compact => "--manage --compact",
             Self::Terminate => "--terminate",
             Self::Unregister => "--unregister",
             Self::Exec => "--exec",
@@ -104,6 +106,11 @@ impl WslError {
             Self::DistroNotFound(_) => Some(HINT_DISTRO),
             _ => None,
         }
+    }
+
+    /// Whether wsl.exe failed with this (non-localized) error code, e.g. `ERROR_SHARING_VIOLATION`.
+    pub fn has_code(&self, needle: &str) -> bool {
+        matches!(self, Self::Failed { code: Some(code), .. } if code.contains(needle))
     }
 
     pub(crate) fn spawn(action: WslAction, source: io::Error) -> Self {

@@ -199,6 +199,15 @@ pub async fn set_sparse(distro: &DistroName) -> Result<(), WslError> {
         .map(drop)
 }
 
+/// Detaches the stopped distro's VHDX from the WSL VM and compacts it; refused for sparse disks.
+pub async fn compact(distro: &DistroName) -> Result<(), WslError> {
+    let mut cmd = command();
+    cmd.arg("--manage").arg(distro).arg("--compact");
+    run(WslAction::Compact, Some(distro), cmd, SLOW)
+        .await
+        .map(drop)
+}
+
 pub async fn terminate(distro: &DistroName) -> Result<(), WslError> {
     let mut cmd = command();
     cmd.arg("--terminate").arg(distro);

@@ -12,7 +12,10 @@ use wisp_core::{Config, EngineState};
 use wisp_engine::relay::Activity;
 use wisp_platform::EngineHost;
 
-use crate::containers::{ActiveContainers, ContainerError, RestartMemo};
+use crate::{
+    containers::{ActiveContainers, ContainerError, RestartMemo},
+    disk::DiskApi,
+};
 
 const MIN_POLL: Duration = Duration::from_secs(1);
 const MAX_POLL: Duration = Duration::from_secs(30);
@@ -37,6 +40,7 @@ pub struct IdleMonitor<H, C> {
     containers: C,
     config: watch::Receiver<Config>,
     memo: Option<RestartMemo>,
+    disk: Option<Arc<dyn DiskApi>>,
 }
 
 impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
@@ -53,7 +57,14 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             containers,
             config,
             memo,
+            disk: None,
         }
+    }
+
+    /// Trims the engine disk before an idle stop, so a sparse VHDX shrinks while nobody waits.
+    pub fn trim_before_stop(mut self, disk: Arc<dyn DiskApi>) -> Self {
+        self.disk = Some(disk);
+        self
     }
 
     pub async fn run(mut self) {
@@ -133,6 +144,11 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
                 idle_timeout = ?timeout,
                 "no containers and no Docker API use, stopping the idle engine",
             );
+            if let Some(disk) = &self.disk
+                && let Err(e) = disk.trim().await
+            {
+                warn!(error = %e, "cannot trim the engine disk before the idle stop");
+            }
             if let Err(e) = self.engine.stop().await {
                 warn!(error = %e, "the idle engine did not stop cleanly");
             }
@@ -290,6 +306,59 @@ mod tests {
         sleep(Duration::from_secs(5)).await;
         assert_eq!(stopped_after(&h), [IDLE]);
         assert_eq!(h.engine.state(), EngineState::Stopped);
+    }
+
+    struct TrimRecorder {
+        engine: Arc<FakeEngine>,
+        seen: Mutex<Vec<EngineState>>,
+    }
+
+    impl crate::disk::DiskApi for TrimRecorder {
+        fn usage(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::DiskReport> {
+            Box::pin(async { Ok(wisp_core::disk::DiskReport::default()) })
+        }
+
+        fn trim(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::TrimResult> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(self.engine.state());
+                Ok(wisp_core::disk::TrimResult {
+                    discarded_bytes: 0,
+                    elapsed_ms: 0,
+                    allocated_before: 0,
+                    allocated_after: 0,
+                })
+            })
+        }
+
+        fn compact(&self) -> crate::disk::DiskFuture<'_, wisp_core::disk::CompactResult> {
+            Box::pin(async { unreachable!("the idle monitor never compacts") })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_stop_trims_the_disk_while_the_engine_still_runs() {
+        let engine = FakeEngine::running();
+        let recorder = Arc::new(TrimRecorder {
+            engine: engine.clone(),
+            seen: Mutex::default(),
+        });
+        let mut config = Config::default();
+        config.engine.idle_timeout = IDLE;
+        let config = watch::Sender::new(config);
+        tokio::spawn(
+            IdleMonitor::new(
+                engine.clone(),
+                Arc::new(Activity::default()),
+                FakeContainers::default(),
+                config.subscribe(),
+                None,
+            )
+            .trim_before_stop(recorder.clone())
+            .run(),
+        );
+        sleep(IDLE + Duration::from_secs(5)).await;
+        assert_eq!(engine.state(), EngineState::Stopped);
+        assert_eq!(*recorder.seen.lock().unwrap(), [EngineState::Running]);
     }
 
     #[tokio::test(start_paused = true)]

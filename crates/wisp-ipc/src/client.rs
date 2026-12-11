@@ -18,7 +18,11 @@ use tokio::{
     time::timeout,
 };
 use tracing::{debug, warn};
-use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode, resources::EngineStats};
+use wisp_core::{
+    Config, EngineState, ErrorCode, HasErrorCode,
+    disk::{CompactResult, DiskReport, TrimResult},
+    resources::EngineStats,
+};
 
 use crate::{
     codec::{self, CodecError, read_frame, read_message, write_message},
@@ -34,6 +38,8 @@ use crate::{
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ENGINE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Compacting a large VHDX, or trimming one, can take far longer than an engine start.
+pub const DISK_REQUEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const EVENT_BUFFER: usize = 256;
 
@@ -331,6 +337,33 @@ impl Client {
         }
     }
 
+    pub async fn disk_usage(&self) -> Result<DiskReport, ClientError> {
+        match self.request(Method::DiskUsage).await? {
+            Reply::Disk(report) => Ok(*report),
+            _ => Err(ClientError::UnexpectedReply {
+                method: Method::DiskUsage.name(),
+            }),
+        }
+    }
+
+    pub async fn disk_trim(&self) -> Result<TrimResult, ClientError> {
+        match self.request(Method::DiskTrim).await? {
+            Reply::DiskTrim(result) => Ok(result),
+            _ => Err(ClientError::UnexpectedReply {
+                method: Method::DiskTrim.name(),
+            }),
+        }
+    }
+
+    pub async fn disk_compact(&self) -> Result<CompactResult, ClientError> {
+        match self.request(Method::DiskCompact).await? {
+            Reply::DiskCompact(result) => Ok(result),
+            _ => Err(ClientError::UnexpectedReply {
+                method: Method::DiskCompact.name(),
+            }),
+        }
+    }
+
     pub async fn set_config(&self, config: Config) -> Result<(), ClientError> {
         self.expect_ok(Method::SetConfig(Box::new(config))).await
     }
@@ -375,6 +408,8 @@ impl Drop for Client {
 fn default_timeout(method: &Method) -> Duration {
     match method {
         Method::StartEngine | Method::StopEngine | Method::RestartEngine => ENGINE_REQUEST_TIMEOUT,
+        Method::DiskUsage => ENGINE_REQUEST_TIMEOUT,
+        Method::DiskTrim | Method::DiskCompact => DISK_REQUEST_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
 }
@@ -670,6 +705,7 @@ mod tests {
             default_timeout(&Method::StartEngine),
             ENGINE_REQUEST_TIMEOUT,
         );
+        assert_eq!(default_timeout(&Method::DiskCompact), DISK_REQUEST_TIMEOUT,);
     }
 
     #[tokio::test]

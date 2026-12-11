@@ -3,6 +3,7 @@ mod backend;
 mod bundle;
 pub mod cli;
 mod detect;
+mod disk;
 mod distro_name;
 mod error;
 mod host_paths;
@@ -31,6 +32,7 @@ pub use bundle::read_release;
 pub use detect::{
     MIN_WSL_VERSION, VersionReport, WslInfo, WslVersion, detect, parse_version_output,
 };
+pub use disk::{WslDisk, falls_back_to_direct};
 pub use distro_name::{DistroName, ForeignDistro};
 pub use error::{WslAction, WslError};
 pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, SharedHostPaths, WslHostPaths};

@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod config;
 pub mod context;
+pub mod disk;
 pub mod docker_api;
 pub mod doctor;
 pub mod engine;
@@ -41,6 +42,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
             config::run_set(&session, &key, &value).await?;
         }
         Command::Config(ConfigCommand::Path) => config::run_path(&session),
+        Command::Disk(command) => disk::run(&session, command).await?,
         Command::Version(args) => engine::version(&session, args.json).await?,
     }
     Ok(0)

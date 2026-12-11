@@ -233,10 +233,19 @@ fn string_value(path: &str, name: &str) -> io::Result<Option<String>> {
 /// The `BasePath` WSL recorded for the distro registered as `name`, read from HKCU like
 /// `wsl --list` does.
 pub fn distro_base_path(name: &str) -> io::Result<Option<String>> {
+    distro_value(name, "BasePath")
+}
+
+/// The disk file name in `BasePath`, `ext4.vhdx` for every distro WSL 2 imports today.
+pub fn distro_vhd_file_name(name: &str) -> io::Result<Option<String>> {
+    distro_value(name, "VhdFileName")
+}
+
+fn distro_value(name: &str, value: &str) -> io::Result<Option<String>> {
     for id in subkeys(LXSS)? {
         let key = format!("{LXSS}\\{id}");
         if string_value(&key, "DistributionName")?.as_deref() == Some(name) {
-            return string_value(&key, "BasePath");
+            return string_value(&key, value);
         }
     }
     Ok(None)

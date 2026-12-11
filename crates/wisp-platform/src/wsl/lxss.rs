@@ -34,6 +34,19 @@ pub fn base_path(_distro: &DistroName) -> Result<Option<PathBuf>, WslError> {
     Ok(None)
 }
 
+#[cfg(windows)]
+pub fn vhd_file_name(distro: &DistroName) -> Result<Option<String>, WslError> {
+    super::win32::distro_vhd_file_name(distro.as_str()).map_err(|source| WslError::Registry {
+        distro: distro.clone(),
+        source,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn vhd_file_name(_distro: &DistroName) -> Result<Option<String>, WslError> {
+    Ok(None)
+}
+
 /// The distro `wsl.exe` opens without `--distribution`; any distro, not only Wisp's.
 pub fn default_distribution() -> std::io::Result<Option<String>> {
     super::win32::default_distribution()

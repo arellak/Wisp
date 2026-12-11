@@ -69,6 +69,8 @@ Every control message is a JSON object with a `type`.
 | `reclaim` | `"light"` or `"full"` | `reclaim` |
 | `apply_limits` | limits as in `config` | `ok` |
 | `apply_daemon` | `daemon.json` settings as `engine.daemon` | `daemon`: `{"mode": "unchanged" \| "reload" \| "restart", "changed": [keys]}` |
+| `trim` | – | `trim`: `{"path": "/", "trimmed_bytes": u64, "elapsed_ms": u64}` |
+| `fs_usage` | – | `fs_usage`: `{"total_bytes", "used_bytes", "available_bytes"}` of `/` |
 | `shutdown` | `{"timeout_ms": u64}` | `ok`, then `exiting` |
 
 ### agent → wispd
@@ -133,5 +135,7 @@ On `config`:
 6. **Shutdown** (`shutdown`, EOF on the control channel, SIGTERM, SIGINT): SIGTERM to dockerd, which stops the containers; SIGKILL after the timeout. Then SIGTERM to containerd, SIGKILL after 10 s. Then the cgroup cleanup above, `exiting`, and exit code 0.
 
 `apply_daemon` compares the new settings with the applied ones (`daemon::classify`) and lets `dockerd --validate` check the rendered file. When every changed key is reloadable, the agent replaces `daemon.json` as above and sends dockerd SIGHUP. Otherwise it changes nothing and answers `restart`: wispd restarts the engine after the user confirmed, and the new `config` carries the settings. Settings that Wisp or dockerd rejects are answered with `invalid_argument`; for dockerd's verdict the message starts with `dockerd rejects the settings:`.
+
+`trim` issues `FITRIM` on `/`, the distro's `ext4.vhdx`, in a task of its own, so streams and other requests keep flowing; the answer can come after later requests' answers. `trimmed_bytes` is the kernel's count of discarded free space, which after a fresh mount is all of it, not what the host file shrank by ([disk.md](research/disk.md)). `fs_usage` is `statvfs("/")`, with `used_bytes` counting root-reserved blocks as free, like `df`.
 
 `reclaim`, `stats` and `apply_limits` work as described in ADR-012; the policy of when to reclaim belongs to wispd (#39, [config.md](config.md#memory-reclaim)), and the defaults for the limits to wispd (#38). On the stdio control channel (WSL, whose VM runs the user's other distros), `reclaim` `full` is answered with `unsupported`: it would compact the memory of the whole VM. The agent does not reap orphans when it runs as PID 1 itself; under an own VM, start it as `tini -- wisp-agent serve` (`tini` is in the image).

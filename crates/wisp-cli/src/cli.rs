@@ -51,6 +51,9 @@ pub enum Command {
     /// Read or change Wisp's settings
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Show, trim or compact the engine's disk
+    #[command(subcommand)]
+    Disk(DiskCommand),
     /// Show the versions of wisp and wispd
     Version(JsonArgs),
     /// Stop the engine and wispd
@@ -105,6 +108,16 @@ pub enum ContextCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum DiskCommand {
+    /// Show what the engine disk takes on the host, inside the engine and per Docker object type
+    Usage(JsonArgs),
+    /// Hand space freed inside the running engine back to Windows
+    Trim(JsonArgs),
+    /// Shrink the engine disk; a disk that is not sparse yet needs a short engine stop
+    Compact(JsonArgs),
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Print a setting such as engine.idle_timeout, or all settings
     Get {
@@ -156,6 +169,19 @@ mod tests {
         assert!(args.follow);
         assert!(args.since.is_some());
         assert!(Cli::try_parse_from(["wisp", "logs", "--engine", "--daemon"]).is_err());
+    }
+
+    #[test]
+    fn disk_subcommands_parse() {
+        let cli = Cli::try_parse_from(["wisp", "disk", "usage", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Disk(DiskCommand::Usage(JsonArgs { json: true })),
+        ));
+        for action in ["trim", "compact"] {
+            assert!(Cli::try_parse_from(["wisp", "disk", action]).is_ok());
+        }
+        assert!(Cli::try_parse_from(["wisp", "disk"]).is_err());
     }
 
     #[test]

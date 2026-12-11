@@ -106,6 +106,9 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | | `"ok"` (sent by a second `wispd --show`) |
 | `get_stats` | | `{"stats": EngineStats}`; `engine_not_running` while the engine is stopped (since 1.1) |
+| `disk_usage` | | `{"disk": DiskReport}`: the VHDX's file size and allocated size, sparse mode, the drive's free space, ext4 usage and `docker system df` (the last two only while the engine runs), and `warnings` (since 1.2) |
+| `disk_trim` | | `{"disk_trim": {"discarded_bytes", "elapsed_ms", "allocated_before", "allocated_after"}}`; `engine_not_running` while stopped (since 1.2) |
+| `disk_compact` | | `{"disk_compact": {"method": "trim" \| "wsl_compact", "allocated_before", "allocated_after", "sparse"}}`; may start and stop the engine ([disk.md](research/disk.md)) (since 1.2) |
 
 `EngineStats` describes the engine's cgroup `/wisp` ([ADR-012](adr/012-resource-limits-and-reclaim.md)), read from the agent at the time of the request:
 
@@ -154,7 +157,7 @@ A client that reads, changes and writes back the config therefore resets fields 
 
 ### Timeouts
 
-Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEOUT`), 5 min for `start_engine`, `stop_engine` and `restart_engine` (`ENGINE_REQUEST_TIMEOUT`). `Client::request_with_timeout` sets it per call. A request that runs out of time fails with `ipc_timeout`; a late response for it is ignored.
+Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEOUT`), 5 min for `start_engine`, `stop_engine`, `restart_engine` and `disk_usage` (`ENGINE_REQUEST_TIMEOUT`), 1 h for `disk_trim` and `disk_compact` (`DISK_REQUEST_TIMEOUT`). `Client::request_with_timeout` sets it per call. A request that runs out of time fails with `ipc_timeout`; a late response for it is ignored.
 
 ## Topics and events
 

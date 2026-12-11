@@ -1,3 +1,4 @@
+pub mod disk;
 pub mod engine;
 pub mod host_path;
 #[cfg(windows)]

@@ -5,11 +5,14 @@ use tracing::{info, warn};
 use wisp_core::Paths;
 
 use super::{
-    DistroName, WslAnchor,
+    DistroName, WslAnchor, WslDisk,
     bundle::{self, Image},
     cli, detect, lxss,
 };
-use crate::engine::{AgentConnector, Backend, HostError, Launched, Release};
+use crate::{
+    disk::{DiskControl, SparseOutcome},
+    engine::{AgentConnector, Backend, HostError, Launched, Release},
+};
 
 pub const BUNDLE_FILE: &str = "wisp-distro.tar.gz";
 pub const AGENT_PROGRAM: &str = "/usr/local/bin/wisp-agent";
@@ -125,6 +128,42 @@ impl<C: AgentConnector> WslBackend<C> {
         Ok(())
     }
 
+    pub fn disk(&self) -> WslDisk {
+        WslDisk::new(self.config.distro.clone(), self.config.install_dir.clone())
+    }
+
+    /// A disk from before GH-40 is compacted once while the distro is stopped, because sparse
+    /// mode only returns blocks freed after it was set and `wsl --manage --compact` refuses
+    /// sparse disks.
+    async fn upgrade_disk(&self) {
+        let disk = self.disk();
+        match disk.vhdx() {
+            Ok(Some(vhdx)) if !vhdx.sparse => {}
+            Ok(_) => return,
+            Err(e) => {
+                warn!(error = %e, "cannot read the distro disk");
+                return;
+            }
+        }
+        info!("compacting the distro disk once and switching it to sparse");
+        match disk.compact().await {
+            Ok(outcome) => info!(?outcome, "the distro disk is compacted and sparse"),
+            Err(e) => {
+                warn!(error = %e, "cannot compact the distro disk");
+                self.ensure_sparse().await;
+            }
+        }
+    }
+
+    /// Sparse mode lets fstrim and online discard return freed blocks to Windows (GH-35).
+    async fn ensure_sparse(&self) {
+        match self.disk().ensure_sparse().await {
+            Ok(SparseOutcome::AlreadySparse) => {}
+            Ok(outcome) => info!(?outcome, "the distro disk is sparse now"),
+            Err(e) => warn!(error = %e, "cannot switch the distro disk to sparse"),
+        }
+    }
+
     fn bundle_file(&self) -> Result<std::fs::File, HostError> {
         let path = &self.config.bundle;
         std::fs::File::open(path).map_err(|source| match source.kind() {
@@ -183,9 +222,7 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
             })?;
         info!(distro = %distro, dir = %dir.display(), "importing the engine distro");
         cli::import(distro, dir, &self.config.bundle).await?;
-        if let Err(e) = cli::set_sparse(distro).await {
-            warn!(error = %e, "cannot switch the distro disk to sparse");
-        }
+        self.ensure_sparse().await;
         if let Some(image) = self.image().await?
             && let Err(e) = self.record_files(image).await
         {
@@ -238,6 +275,8 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
     }
 
     async fn halt(&self) -> Result<(), HostError> {
-        Ok(cli::terminate(&self.config.distro).await?)
+        cli::terminate(&self.config.distro).await?;
+        self.upgrade_disk().await;
+        Ok(())
     }
 }

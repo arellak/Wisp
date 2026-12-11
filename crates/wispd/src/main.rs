@@ -1,5 +1,6 @@
 mod containers;
 mod daemon;
+mod disk;
 mod docker;
 mod idle;
 mod reclaim;
@@ -32,6 +33,7 @@ use wisp_platform::{
 use crate::{
     containers::{DockerContainers, RestartMemo},
     daemon::{Daemon, publish_engine_states, sync_daemon_settings},
+    disk::{DiskApi, DiskService, TRIM_INTERVAL, spawn_maintenance},
     idle::IdleMonitor,
     resources::{ResourceMonitor, ResourceState},
 };
@@ -156,7 +158,10 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let backend_config = backend_config(paths, args)?;
     let distro = backend_config.distro.clone();
     let backend = WslBackend::new(backend_config, connector);
+    let disk = Arc::new(backend.disk());
     let engine = Arc::new(Supervisor::new(backend, timeouts));
+    let disk = Arc::new(DiskService::new(engine.clone(), disk));
+    let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
     let events = EventBus::new();
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
     let memo = RestartMemo::new(paths.state_dir());
@@ -196,6 +201,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             config.subscribe(),
             Some(memo),
         )
+        .trim_before_stop(disk.clone() as Arc<dyn DiskApi>)
         .run(),
     );
     let activity = relay.activity();
@@ -219,7 +225,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         config_path,
         shutdown.clone(),
         resource_state,
-    );
+    )
+    .with_disk(disk);
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             warn!(error = %e, "cannot listen for Ctrl+C");
@@ -244,6 +251,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     mount_root.abort();
     idle.abort();
     resources.abort();
+    upkeep.abort();
     daemon_sync.abort();
     publisher.abort();
     info!("wispd stopped");

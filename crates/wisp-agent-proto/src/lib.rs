@@ -11,10 +11,10 @@ mod token;
 
 pub use control::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ComponentHealth,
-    ComponentState, CpuStats, DiskStats, EngineSettings, Event, Exit, ExitReason, Health,
+    ComponentState, CpuStats, DiskStats, EngineSettings, Event, Exit, ExitReason, FsUsage, Health,
     HostMessage, Limits, LimitsError, LogLevel, LogLine, LogSource, MemoryStats, Outcome,
     PROBE_PROOF_VERSION, PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode, ReclaimReport,
-    Reply, Request, RequestId, Stats, Versions,
+    Reply, Request, RequestId, Stats, TrimReport, Versions,
 };
 pub use daemon::{ApplyMode, DaemonChange, DaemonConfigError, DaemonSettings, OwnedKey};
 pub use mux::{

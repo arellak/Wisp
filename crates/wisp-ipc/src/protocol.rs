@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wisp_core::{
     Config, EngineState, ErrorCode, HasErrorCode,
+    disk::{CompactResult, DiskReport, TrimResult},
     resources::{EngineStats, OomEvent},
 };
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -132,6 +133,9 @@ methods! {
     Shutdown => "shutdown",
     ShowGui => "show_gui",
     GetStats => "get_stats",
+    DiskUsage => "disk_usage",
+    DiskTrim => "disk_trim",
+    DiskCompact => "disk_compact",
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +148,9 @@ pub enum Reply {
     Stats(Box<EngineStats>),
     /// `None` while the engine is not running.
     EngineVersions(Option<EngineVersions>),
+    Disk(Box<DiskReport>),
+    DiskTrim(TrimResult),
+    DiskCompact(CompactResult),
 }
 
 /// What the running engine reports about itself, without a Docker API request.
@@ -362,6 +369,9 @@ mod tests {
             Method::Shutdown,
             Method::ShowGui,
             Method::GetStats,
+            Method::DiskUsage,
+            Method::DiskTrim,
+            Method::DiskCompact,
         ]
     }
 
@@ -499,6 +509,28 @@ mod tests {
             ServerMessage::Response(Response {
                 id: 5,
                 outcome: Outcome::Result(Reply::EngineVersions(None)),
+            }),
+            ServerMessage::Response(Response {
+                id: 6,
+                outcome: Outcome::Result(Reply::Disk(Box::default())),
+            }),
+            ServerMessage::Response(Response {
+                id: 7,
+                outcome: Outcome::Result(Reply::DiskTrim(TrimResult {
+                    discarded_bytes: 1 << 40,
+                    elapsed_ms: 700,
+                    allocated_before: 3 << 30,
+                    allocated_after: 1 << 30,
+                })),
+            }),
+            ServerMessage::Response(Response {
+                id: 8,
+                outcome: Outcome::Result(Reply::DiskCompact(CompactResult {
+                    method: wisp_core::disk::CompactMethod::WslCompact,
+                    allocated_before: 3 << 30,
+                    allocated_after: 1 << 30,
+                    sparse: true,
+                })),
             }),
             ServerMessage::Event(Event::Log(LogLine {
                 level: LogLevel::Warn,

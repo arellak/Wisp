@@ -1,7 +1,11 @@
 //! `wisp-agent serve`: the control loop that ties the carrier, the supervisor, the cgroups
 //! and the data listeners together.
 
-use std::{fs, io, path::PathBuf, time::Duration};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -19,7 +23,7 @@ use wisp_agent_proto::{
 };
 
 use super::{
-    env,
+    disk, env,
     launcher::{DockerdValidator, EngineLauncher},
     oom::{self, OomTarget},
     sys, vsock,
@@ -40,6 +44,8 @@ use crate::{
 const AGENT_OOM_SCORE_ADJ: i32 = -999;
 const SUPERVISOR_EXTRA_GRACE: Duration = Duration::from_secs(15);
 const FLUSH_GRACE: Duration = Duration::from_secs(5);
+/// The distro's root filesystem is its ext4.vhdx; the engine data lives on it.
+const ROOT_FS: &str = "/";
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -307,12 +313,49 @@ impl Agent {
                 self.respond(id, Ok(Reply::Ok)).await;
                 Some(timeout)
             }
+            HostMessage::Request {
+                id,
+                request: Request::Trim,
+            } => {
+                self.spawn_trim(id);
+                None
+            }
             HostMessage::Request { id, request } => {
                 let result = self.handle(request).await;
                 self.respond(id, result).await;
                 None
             }
         }
+    }
+
+    /// A trim of a large, fresh filesystem takes seconds; the control loop must not wait for it.
+    fn spawn_trim(&self, id: RequestId) {
+        let outbox = self.outbox.clone();
+        let logger = self.logger.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(|| disk::trim(Path::new(ROOT_FS)))
+                .await
+                .map_err(|e| AgentError::new(AgentErrorCode::Internal, e.to_string()))
+                .and_then(|trimmed| {
+                    trimmed.map_err(|e| {
+                        AgentError::new(AgentErrorCode::Io, format!("FITRIM {ROOT_FS}: {e}"))
+                    })
+                });
+            match &result {
+                Ok(report) => logger.info(format!(
+                    "trimmed {ROOT_FS}: {} bytes discarded in {:?}",
+                    report.trimmed_bytes, report.elapsed,
+                )),
+                Err(e) => logger.warn(format!("trim failed: {e}")),
+            }
+            let message = AgentMessage::Response {
+                id,
+                outcome: result.map(Reply::Trim).into(),
+            };
+            if let Err(e) = outbox.control(&message).await {
+                logger.warn(format!("cannot answer the trim request: {e}"));
+            }
+        });
     }
 
     async fn respond(&mut self, id: RequestId, result: Result<Reply, AgentError>) {
@@ -451,7 +494,12 @@ impl Agent {
                 Ok(Reply::Ok)
             }
             Request::ApplyDaemon(settings) => self.apply_daemon(*settings).await,
-            Request::Shutdown { .. } => Ok(Reply::Ok),
+            Request::FsUsage => disk::usage(Path::new(ROOT_FS))
+                .map(Reply::FsUsage)
+                .map_err(|e| {
+                    AgentError::new(AgentErrorCode::Io, format!("statvfs {ROOT_FS}: {e}"))
+                }),
+            Request::Trim | Request::Shutdown { .. } => Ok(Reply::Ok),
         }
     }
 

@@ -1,0 +1,281 @@
+use std::fmt::Write as _;
+
+use wisp_core::{
+    ByteSize,
+    disk::{CompactMethod, CompactResult, DiskReport, DiskWarning, TrimResult, UsageRow},
+};
+
+use crate::{
+    cli::DiskCommand,
+    output::{Painter, Table, Tone, print, print_json},
+    session::Session,
+};
+
+pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> {
+    let painter = Painter::ansi();
+    let client = session.connect_or_launch().await?;
+    match command {
+        DiskCommand::Usage(args) => {
+            let report = client.disk_usage().await?;
+            if args.json {
+                print_json(&report)?;
+            } else {
+                print(&render_usage(&report, painter));
+            }
+        }
+        DiskCommand::Trim(args) => {
+            if !args.json {
+                print(&format!(
+                    "{}\n",
+                    painter.paint(Tone::Dim, "Trimming the engine disk..."),
+                ));
+            }
+            let result = client.disk_trim().await?;
+            if args.json {
+                print_json(&result)?;
+            } else {
+                print(&render_trim(&result, painter));
+            }
+        }
+        DiskCommand::Compact(args) => {
+            if !args.json {
+                print(&format!(
+                    "{}\n",
+                    painter.paint(Tone::Dim, "Compacting the engine disk..."),
+                ));
+            }
+            let result = client.disk_compact().await?;
+            if args.json {
+                print_json(&result)?;
+            } else {
+                print(&render_compact(&result, painter));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn size(bytes: u64) -> String {
+    ByteSize(bytes).to_string()
+}
+
+fn row_text(row: &UsageRow) -> String {
+    format!(
+        "{} ({} active), {}, {} reclaimable",
+        row.total,
+        row.active,
+        size(row.size_bytes),
+        size(row.reclaimable_bytes),
+    )
+}
+
+pub fn render_usage(report: &DiskReport, painter: Painter) -> String {
+    let mut table = Table::default();
+    match &report.vhdx {
+        Some(vhdx) => {
+            table.row("Disk", vhdx.path.display().to_string());
+            let mode = if vhdx.sparse { "sparse" } else { "not sparse" };
+            table.row(
+                "On the host",
+                format!(
+                    "{} allocated, file size {} ({mode})",
+                    size(vhdx.allocated_bytes),
+                    size(vhdx.logical_bytes),
+                ),
+            );
+        }
+        None => {
+            table.row("Disk", "not installed yet");
+        }
+    }
+    if let Some(host) = &report.host {
+        table.row(
+            &format!("Drive {}", host.path.display()),
+            format!(
+                "{} free of {}",
+                size(host.free_bytes),
+                size(host.total_bytes),
+            ),
+        );
+    }
+    match &report.filesystem {
+        Some(fs) => {
+            table.row(
+                "In the engine",
+                format!(
+                    "{} used, {} free",
+                    size(fs.used_bytes),
+                    size(fs.available_bytes),
+                ),
+            );
+        }
+        None => {
+            table.row("In the engine", "start the engine to see its usage");
+        }
+    }
+    if let Some(docker) = &report.docker {
+        table
+            .row("Images", row_text(&docker.images))
+            .row("Containers", row_text(&docker.containers))
+            .row("Volumes", row_text(&docker.volumes))
+            .row("Build cache", row_text(&docker.build_cache));
+    }
+    let mut out = table.render(painter);
+    for warning in &report.warnings {
+        let _ = writeln!(
+            out,
+            "{} {}",
+            painter.paint(Tone::Warn, "warning:"),
+            warning_text(warning),
+        );
+    }
+    out
+}
+
+fn warning_text(warning: &DiskWarning) -> String {
+    match warning {
+        DiskWarning::LowHostSpace {
+            free_bytes,
+            threshold_bytes,
+        } => format!(
+            "only {} free on the drive (Wisp warns below {}). Remove what you do not need, e.g. `docker system prune`.",
+            size(*free_bytes),
+            size(*threshold_bytes),
+        ),
+        DiskWarning::NotSparse => {
+            "the disk is not sparse, so space freed in the engine stays allocated on the host. Run `wisp disk compact`.".to_owned()
+        }
+        DiskWarning::Slack { bytes } => format!(
+            "the disk holds {} more than the engine uses. Run `wisp disk compact`.",
+            size(*bytes),
+        ),
+    }
+}
+
+pub fn render_trim(result: &TrimResult, painter: Painter) -> String {
+    format!(
+        "{} {} released; the disk now takes {} on the host.\n",
+        painter.paint(Tone::Good, "Trimmed."),
+        size(result.released_bytes()),
+        size(result.allocated_after),
+    )
+}
+
+pub fn render_compact(result: &CompactResult, painter: Painter) -> String {
+    let how = match result.method {
+        CompactMethod::Trim => "trimmed the sparse disk",
+        CompactMethod::WslCompact => "compacted with wsl --manage --compact",
+    };
+    let mut out = format!(
+        "{} {} released ({how}); the disk now takes {} on the host.\n",
+        painter.paint(Tone::Good, "Compacted."),
+        size(result.released_bytes()),
+        size(result.allocated_after),
+    );
+    if !result.sparse {
+        let _ = writeln!(
+            out,
+            "{} the disk is still not sparse; see `wisp logs` for why.",
+            painter.paint(Tone::Warn, "warning:"),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use wisp_core::disk::{DockerUsage, FilesystemUsage, HostDrive, VhdxUsage};
+
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    fn report() -> DiskReport {
+        let mut report = DiskReport {
+            vhdx: Some(VhdxUsage {
+                path: PathBuf::from(r"C:\Users\me\AppData\Local\Wisp\distro\ext4.vhdx"),
+                logical_bytes: 12 * GIB,
+                allocated_bytes: 3 * GIB,
+                sparse: true,
+            }),
+            host: Some(HostDrive {
+                path: PathBuf::from(r"C:\"),
+                free_bytes: 4 * GIB,
+                total_bytes: 500 * GIB,
+            }),
+            filesystem: Some(FilesystemUsage {
+                total_bytes: 1 << 40,
+                used_bytes: 2 * GIB + GIB / 2,
+                available_bytes: 900 * GIB,
+            }),
+            docker: Some(DockerUsage {
+                images: UsageRow {
+                    total: 5,
+                    active: 2,
+                    size_bytes: 2 * GIB,
+                    reclaimable_bytes: GIB,
+                },
+                ..DockerUsage::default()
+            }),
+            warnings: Vec::new(),
+        };
+        report.assess();
+        report
+    }
+
+    #[test]
+    fn usage_shows_host_engine_and_docker_sizes() {
+        let text = render_usage(&report(), Painter::plain());
+        assert!(
+            text.contains("3GiB allocated, file size 12GiB (sparse)"),
+            "{text}"
+        );
+        assert!(text.contains(r"Drive C:\"), "{text}");
+        assert!(text.contains("2560MiB used, 900GiB free"), "{text}");
+        assert!(
+            text.contains("5 (2 active), 2GiB, 1GiB reclaimable"),
+            "{text}"
+        );
+        assert!(
+            text.contains("warning: only 4GiB free on the drive (Wisp warns below 10GiB)"),
+            "{text}",
+        );
+    }
+
+    #[test]
+    fn a_stopped_engine_points_to_start() {
+        let mut report = report();
+        report.filesystem = None;
+        report.docker = None;
+        let text = render_usage(&report, Painter::plain());
+        assert!(text.contains("start the engine to see its usage"), "{text}");
+        assert!(!text.contains("Images"), "{text}");
+    }
+
+    #[test]
+    fn results_name_the_released_space() {
+        let trim = TrimResult {
+            discarded_bytes: 1 << 40,
+            elapsed_ms: 800,
+            allocated_before: 3 * GIB,
+            allocated_after: GIB,
+        };
+        assert_eq!(
+            render_trim(&trim, Painter::plain()),
+            "Trimmed. 2GiB released; the disk now takes 1GiB on the host.\n",
+        );
+        let compact = CompactResult {
+            method: CompactMethod::WslCompact,
+            allocated_before: 8 * GIB,
+            allocated_after: GIB,
+            sparse: false,
+        };
+        let text = render_compact(&compact, Painter::plain());
+        assert!(
+            text.starts_with("Compacted. 7GiB released (compacted with wsl --manage --compact)")
+        );
+        assert!(text.contains("still not sparse"), "{text}");
+    }
+}

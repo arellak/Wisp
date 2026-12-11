@@ -164,6 +164,11 @@ pub enum Request {
     /// `daemon.json` and sends dockerd SIGHUP when every changed key is reloadable; otherwise
     /// it changes nothing and answers `restart`.
     ApplyDaemon(Box<DaemonSettings>),
+    /// `FITRIM` on the filesystem that holds the engine data, so a sparse VHDX hands the freed
+    /// blocks back to the host. Requests and streams keep flowing while it runs.
+    Trim,
+    /// Size and free space of the filesystem that holds the engine data.
+    FsUsage,
     /// Stop dockerd (it stops containers), then containerd, then exit. The reply comes first;
     /// processes still running after `timeout` are killed.
     Shutdown {
@@ -196,6 +201,8 @@ pub enum Reply {
     Stats(Stats),
     Reclaim(ReclaimReport),
     Daemon(DaemonChange),
+    Trim(TrimReport),
+    FsUsage(FsUsage),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +363,23 @@ pub struct DiskStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrimReport {
+    pub path: String,
+    /// What the kernel reports: every free range it passed down, which after a fresh mount is
+    /// all free space. The host file shrinks by much less.
+    pub trimmed_bytes: u64,
+    #[serde(rename = "elapsed_ms", with = "millis")]
+    pub elapsed: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsUsage {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exit {
     pub reason: ExitReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -502,6 +526,8 @@ mod tests {
             Request::Reclaim(ReclaimMode::Full),
             Request::ApplyLimits(Limits::default()),
             Request::ApplyDaemon(Box::default()),
+            Request::Trim,
+            Request::FsUsage,
             Request::Shutdown {
                 timeout: Duration::from_secs(20),
             },
@@ -526,6 +552,22 @@ mod tests {
                 memory: MemoryStats::default(),
                 cpu: CpuStats::default(),
                 disk: None,
+            })),
+        });
+        round_trip(&AgentMessage::Response {
+            id: 5,
+            outcome: Outcome::Result(Reply::Trim(TrimReport {
+                path: "/".to_owned(),
+                trimmed_bytes: 1 << 40,
+                elapsed: Duration::from_millis(850),
+            })),
+        });
+        round_trip(&AgentMessage::Response {
+            id: 6,
+            outcome: Outcome::Result(Reply::FsUsage(FsUsage {
+                total_bytes: 1 << 40,
+                used_bytes: 1 << 30,
+                available_bytes: (1 << 40) - (1 << 31),
             })),
         });
         round_trip(&AgentMessage::Event(Event::Log(LogLine {
