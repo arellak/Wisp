@@ -50,13 +50,14 @@ impl WixToolset {
 
     pub fn build(
         &self,
+        arch: crate::arch::Arch,
         sources: &[PathBuf],
         defines: &[(&str, String)],
         intermediate: &Path,
         out: &Path,
     ) -> anyhow::Result<()> {
         let mut cmd = self.command();
-        cmd.args(["build", "-arch", "x64", "-pdbtype", "none"]);
+        cmd.args(["build", "-arch", arch.label(), "-pdbtype", "none"]);
         for extension in &self.extensions {
             cmd.arg("-ext").arg(extension);
         }

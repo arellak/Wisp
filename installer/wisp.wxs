@@ -14,7 +14,7 @@
            Language="1033"
            Compressed="yes"
            InstallerVersion="500">
-    <SummaryInformation Description="Wisp $(var.Version) (x64)" Manufacturer="arellak" />
+    <SummaryInformation Description="Wisp $(var.Version) ($(sys.BUILDARCH))" Manufacturer="arellak" />
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Wisp is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -75,19 +75,19 @@
     -->
     <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[BINDIR]wisp.exe&quot; shutdown" Before="WispShutdown"
                  Sequence="execute" Condition="Installed OR WIX_UPGRADE_DETECTED" />
-    <CustomAction Id="WispShutdown" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="WispShutdown" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
 
     <SetProperty Id="WispPlugins" Value="&quot;[BINDIR]wisp.exe&quot; context plugins" Before="WispPlugins" Sequence="execute" />
-    <CustomAction Id="WispPlugins" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="WispPlugins" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
 
     <SetProperty Id="WispUseContext" Value="&quot;[BINDIR]wisp.exe&quot; context use wisp" Before="WispUseContext" Sequence="execute" />
-    <CustomAction Id="WispUseContext" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="WispUseContext" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
 
     <SetProperty Id="WispAutostartOn" Value="&quot;[BINDIR]wisp.exe&quot; autostart on" Before="WispAutostartOn" Sequence="execute" />
-    <CustomAction Id="WispAutostartOn" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="WispAutostartOn" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
 
     <SetProperty Id="WispAutostartOff" Value="&quot;[BINDIR]wisp.exe&quot; autostart off" Before="WispAutostartOff" Sequence="execute" />
-    <CustomAction Id="WispAutostartOff" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="WispAutostartOff" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
 
     <InstallExecuteSequence>
       <Custom Action="WispShutdown" Before="InstallValidate" Condition="Installed OR WIX_UPGRADE_DETECTED" />

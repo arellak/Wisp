@@ -28,7 +28,10 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(clap::Args)]
 pub struct BuildDistroArgs {
-    /// Use this prebuilt x86_64-unknown-linux-musl wisp-agent instead of cross-building it
+    /// Release architecture. ARM64 outputs default to dist/arm64.
+    #[arg(long, value_enum, default_value = "x64")]
+    arch: crate::arch::Arch,
+    /// Use a prebuilt static musl wisp-agent for the selected architecture
     #[arg(long, value_name = "PATH")]
     agent: Option<PathBuf>,
     /// Output directory [default: <workspace>/dist]
@@ -39,11 +42,11 @@ pub struct BuildDistroArgs {
     verify_reproducible: bool,
 }
 
-pub fn default_tarball() -> anyhow::Result<PathBuf> {
+pub fn default_tarball(arch: crate::arch::Arch) -> anyhow::Result<PathBuf> {
     let root = workspace_root();
     let versions = Versions::load(&root.join("distro").join("versions.toml"))?;
-    Ok(root
-        .join("dist")
+    Ok(arch
+        .dir(root.join("dist"))
         .join(format!("wisp-distro-{}.tar.gz", versions.distro.version)))
 }
 
@@ -56,13 +59,14 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
     .context("cannot install the Ctrl+C handler")?;
 
     let root = workspace_root();
-    let versions = Versions::load(&root.join("distro").join("versions.toml"))?;
+    args.arch.require_native()?;
+    let versions = Versions::for_arch(&root, args.arch)?;
     let version = &versions.distro.version;
     let out_dir = match args.out {
         Some(dir) => std::path::absolute(dir)?,
-        None => root.join("dist"),
+        None => args.arch.dir(root.join("dist")),
     };
-    let cache = root.join(".cache");
+    let cache = args.arch.dir(root.join(".cache"));
     println!(
         "wisp distro {version}: Alpine {}, Moby {}",
         versions.alpine.version, versions.moby.version,
@@ -81,14 +85,14 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
             let path = std::path::absolute(path)?;
             let binary = fs::read(&path)
                 .with_context(|| format!("cannot read --agent {}", path.display()))?;
-            agent::check_static_x86_64(&binary)
+            agent::check_static(args.arch, &binary)
                 .with_context(|| format!("--agent {} cannot be used", path.display()))?;
             step(&format!("use prebuilt wisp-agent {}", path.display()));
             path
         }
         None => {
             step("cross-build wisp-agent");
-            agent::cross_build()?
+            agent::cross_build(args.arch)?
         }
     };
     check_interrupted()?;

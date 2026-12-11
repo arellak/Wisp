@@ -17,6 +17,9 @@ use versions::CliVersions;
 
 #[derive(clap::Args)]
 pub struct FetchCliArgs {
+    /// Release architecture. ARM64 outputs default to dist/arm64.
+    #[arg(long, value_enum, default_value = "x64")]
+    arch: crate::arch::Arch,
     /// Output directory [default: <workspace>/dist]
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
@@ -26,8 +29,9 @@ pub struct FetchCliArgs {
 }
 
 impl FetchCliArgs {
-    pub fn into_dir(out: PathBuf) -> Self {
+    pub fn into_dir(out: PathBuf, arch: crate::arch::Arch) -> Self {
         Self {
+            arch,
             out: Some(out),
             no_verify: false,
         }
@@ -42,12 +46,12 @@ struct Placed {
 
 pub fn run(args: FetchCliArgs) -> anyhow::Result<()> {
     let root = workspace_root();
-    let versions = CliVersions::load(&root.join("cli").join("versions.toml"))?;
+    let versions = CliVersions::for_arch(&root, args.arch)?;
     let out_dir = match args.out {
         Some(dir) => std::path::absolute(dir)?,
-        None => root.join("dist"),
+        None => args.arch.dir(root.join("dist")),
     };
-    let downloads = root.join(".cache").join("downloads");
+    let downloads = args.arch.dir(root.join(".cache")).join("downloads");
     let bin = out_dir.join("bin");
     let plugins = out_dir.join("cli-plugins");
     for dir in [&bin, &plugins] {
@@ -91,6 +95,7 @@ pub fn run(args: FetchCliArgs) -> anyhow::Result<()> {
 
     println!();
     for item in &placed {
+        args.arch.check_exe(&item.path)?;
         println!(
             "{:<20} {:<10} {}",
             item.name,
@@ -100,6 +105,10 @@ pub fn run(args: FetchCliArgs) -> anyhow::Result<()> {
     }
 
     if args.no_verify {
+        return Ok(());
+    }
+    if !args.arch.native() {
+        println!("skipping execution of non-native CLI binaries");
         return Ok(());
     }
     if !cfg!(windows) {

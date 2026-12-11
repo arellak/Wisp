@@ -266,6 +266,8 @@ mod tests {
         assert_eq!(UPGRADE_CODE, "F6014E95-4B76-4B52-B9A5-13D17EDCAE39");
         assert!(main.contains("UpgradeCode=\"$(var.UpgradeCode)\""));
         assert!(main.contains("Scope=\"perUser\""));
+        assert!(main.contains("Wix4UtilCA_$(sys.BUILDARCHSHORT)"));
+        assert!(!main.contains("Wix4UtilCA_X64"));
         assert!(main.contains("<ComponentGroupRef Id=\"WispFiles\" />"));
         for id in InstallDir::ALL.map(InstallDir::directory_id) {
             assert!(

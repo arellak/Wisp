@@ -1,0 +1,5 @@
+# ARM64 artifacts use the same tool versions and licenses as versions.toml.
+docker = { url = "https://download.docker.com/win/static/stable/aarch64/docker-cli_29.10.2.zip", sha256 = "bd4b8072bf2d3e1193b7060561b86779a5e30c053b7c4c5aa5d6537811b720bb" }
+compose = { url = "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-windows-aarch64.exe", sha256 = "b20430bda14878cee26410c1aadd6e0282a44c26f81bad540d7c8c101b4b9139" }
+buildx = { url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.windows-arm64.exe", sha256 = "2edf4093a6eefc56c140a00b781c332e0654591e5952d7f13a8dd8353a9a57e1" }
+wincred = { url = "https://github.com/docker/docker-credential-helpers/releases/download/v0.9.14/docker-credential-wincred-v0.9.14.windows-arm64.exe", sha256 = "2cb36ade553a7810e7aceea8021c3d92da5bad6f8fd54c46da37ffc535d0e5e3" }

@@ -1,4 +1,5 @@
 mod agent_acceptance;
+mod arch;
 mod check;
 mod distro;
 mod download;
@@ -30,6 +31,7 @@ enum Command {
     /// Run wisp-agent in a throwaway wisp-test-agent distro and check GH-23's acceptance criteria
     AgentAcceptance(agent_acceptance::AgentAcceptanceArgs),
     /// Build the per-user MSI into dist/ and validate it without installing it
+    #[command(alias = "dist")]
     Package(package::PackageArgs),
 }
 

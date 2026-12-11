@@ -50,14 +50,6 @@ pub struct DepKind {
     pub kind: Option<String>,
 }
 
-/// The binaries Wisp ships and the target each is built for.
-pub const SHIPPED: [(&str, &str); 4] = [
-    ("wispd", "x86_64-pc-windows-msvc"),
-    ("wisp-cli", "x86_64-pc-windows-msvc"),
-    ("wisp-gui", "x86_64-pc-windows-msvc"),
-    ("wisp-agent", "x86_64-unknown-linux-musl"),
-];
-
 const MAX_LICENSE_BYTES: u64 = 512 * 1024;
 
 pub fn metadata(target: Option<&str>) -> anyhow::Result<Metadata> {
@@ -71,12 +63,11 @@ pub fn metadata(target: Option<&str>) -> anyhow::Result<Metadata> {
 }
 
 /// The registry crates the shipped binaries link, with the license files each crate ships.
-pub fn shipped_crates() -> anyhow::Result<Vec<Crate>> {
+pub fn shipped_crates(arch: crate::arch::Arch) -> anyhow::Result<Vec<Crate>> {
     let mut found: BTreeMap<(String, String), Crate> = BTreeMap::new();
     let mut by_target: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (package, target) in SHIPPED {
-        by_target.entry(target).or_default().push(package);
-    }
+    by_target.insert(arch.windows(), super::PACKAGES.to_vec());
+    by_target.insert(arch.linux(), vec!["wisp-agent"]);
     for (target, roots) in by_target {
         let metadata = metadata(Some(target))?;
         for package in runtime_dependencies(&metadata, &roots)? {
