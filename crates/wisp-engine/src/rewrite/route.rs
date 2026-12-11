@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ApiRoute {
@@ -8,12 +10,15 @@ pub enum ApiRoute {
 }
 
 impl ApiRoute {
+    /// Matches like dockerd's router: on the percent-decoded path, after an optional
+    /// `/v[0-9.]+` version prefix.
     pub fn parse(method: &str, target: &str) -> Option<Self> {
         if method != "POST" {
             return None;
         }
-        let path = target.split_once('?').map_or(target, |(path, _)| path);
-        match strip_api_version(path) {
+        let raw = target.split_once('?').map_or(target, |(path, _)| path);
+        let path = percent_decode(raw)?;
+        match strip_api_version(&path) {
             "/containers/create" => Some(Self::ContainerCreate),
             "/volumes/create" => Some(Self::VolumeCreate),
             "/services/create" => Some(Self::ServiceCreate),
@@ -31,14 +36,33 @@ fn strip_api_version(path: &str) -> &str {
         return path;
     };
     let end = rest.find('/').unwrap_or(rest.len());
-    let is_version = rest[..end]
-        .split_once('.')
-        .is_some_and(|(major, minor)| is_digits(major) && is_digits(minor));
+    let version = &rest[..end];
+    let is_version =
+        !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     if is_version { &rest[end..] } else { path }
 }
 
-fn is_digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+/// `None` for a malformed escape or a result that is not UTF-8; Go's server rejects both.
+fn percent_decode(path: &str) -> Option<Cow<'_, str>> {
+    if !path.contains('%') {
+        return Some(Cow::Borrowed(path));
+    }
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3)?;
+            let high = char::from(hex[0]).to_digit(16)?;
+            let low = char::from(hex[1]).to_digit(16)?;
+            decoded.push(u8::try_from(high * 16 + low).ok()?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded).ok().map(Cow::Owned)
 }
 
 #[cfg(test)]
@@ -73,6 +97,8 @@ mod tests {
             ("post", "/containers/create", None),
             ("POST", "/containers/create/", None),
             ("POST", "/vx.y/containers/create", None),
+            ("POST", "/v/containers/create", None),
+            ("POST", "/v1.4a/containers/create", None),
             ("POST", "/v1.43/containers/abc/start", None),
             ("POST", "/services//update", None),
             ("POST", "/services/a/b/update", None),
@@ -84,6 +110,33 @@ mod tests {
                 expected,
                 "{method} {target}",
             );
+        }
+    }
+
+    #[test]
+    fn three_part_versions_and_percent_encoded_paths_match() {
+        let rows = [
+            (
+                "/v1.44.0/containers/create",
+                Some(ApiRoute::ContainerCreate),
+            ),
+            ("/v1/containers/create", Some(ApiRoute::ContainerCreate)),
+            ("/containers/%63reate", Some(ApiRoute::ContainerCreate)),
+            (
+                "/v1.44/%76olumes/create?x=%2F",
+                Some(ApiRoute::VolumeCreate),
+            ),
+            (
+                "/%761.44/containers/create",
+                Some(ApiRoute::ContainerCreate),
+            ),
+            ("/services/a%2Fb/update", None),
+            ("/containers/%6", None),
+            ("/containers/%zzreate", None),
+            ("/containers/%ffreate", None),
+        ];
+        for (target, expected) in rows {
+            assert_eq!(ApiRoute::parse("POST", target), expected, "{target}");
         }
     }
 }

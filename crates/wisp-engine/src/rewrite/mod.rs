@@ -4,7 +4,7 @@ mod route;
 
 use serde_json::Value;
 
-pub use error::{DockerErrorBody, REWRITE_ERROR_STATUS, RewriteError};
+pub use error::{DockerErrorBody, MountType, REWRITE_ERROR_STATUS, RewriteError};
 pub use paths::{
     PathRewriter, rewrite_container_create, rewrite_mount, rewrite_service_spec,
     rewrite_volume_create, translate_bind,

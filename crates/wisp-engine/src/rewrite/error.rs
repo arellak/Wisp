@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::Serialize;
 use wisp_core::{ErrorCode, HasErrorCode};
 use wisp_platform::PathError;
@@ -10,11 +12,50 @@ pub enum RewriteError {
     Bind { spec: String, reason: PathError },
     #[error("invalid mount config for type \"{mount_type}\": {reason}")]
     Mount {
-        mount_type: String,
+        mount_type: MountType,
         reason: PathError,
     },
     #[error("invalid volume option device '{device}': {reason}")]
     VolumeDevice { device: String, reason: PathError },
+}
+
+/// The `Type` of a Docker API mount; the values are matched case-sensitively, like dockerd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MountType {
+    Bind,
+    Volume,
+    Tmpfs,
+    Npipe,
+    Cluster,
+}
+
+impl MountType {
+    pub fn from_api(value: &str) -> Option<Self> {
+        match value {
+            "bind" => Some(Self::Bind),
+            "volume" => Some(Self::Volume),
+            "tmpfs" => Some(Self::Tmpfs),
+            "npipe" => Some(Self::Npipe),
+            "cluster" => Some(Self::Cluster),
+            _ => None,
+        }
+    }
+
+    pub fn as_api(self) -> &'static str {
+        match self {
+            Self::Bind => "bind",
+            Self::Volume => "volume",
+            Self::Tmpfs => "tmpfs",
+            Self::Npipe => "npipe",
+            Self::Cluster => "cluster",
+        }
+    }
+}
+
+impl fmt::Display for MountType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_api())
+    }
 }
 
 impl RewriteError {
@@ -69,7 +110,7 @@ mod tests {
         ));
 
         let err = RewriteError::Mount {
-            mount_type: "npipe".to_owned(),
+            mount_type: MountType::Npipe,
             reason: PathError::NamedPipe,
         };
         assert!(

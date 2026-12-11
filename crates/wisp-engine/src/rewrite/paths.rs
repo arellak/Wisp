@@ -1,10 +1,10 @@
 use std::borrow::Cow;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use wisp_platform::host_path::is_msys_path_list;
 use wisp_platform::{HostPaths, PathError};
 
-use super::{ApiRoute, Outcome, RequestRewriter, RewriteError};
+use super::{ApiRoute, MountType, Outcome, RequestRewriter, RewriteError};
 
 #[derive(Debug, Clone)]
 pub struct PathRewriter<P> {
@@ -67,79 +67,87 @@ pub fn rewrite_container_create(
     paths: &dyn HostPaths,
     body: &mut Value,
 ) -> Result<Outcome, RewriteError> {
-    let Some(host_config) = body.get_mut("HostConfig").and_then(Value::as_object_mut) else {
+    let Some(body) = body.as_object_mut() else {
         return Ok(Outcome::Unchanged);
     };
     let mut changed = false;
-    if let Some(binds) = host_config.get_mut("Binds").and_then(Value::as_array_mut) {
-        for bind in binds {
-            let Some(spec) = bind.as_str() else {
-                continue;
-            };
-            let translated = match translate_bind(paths, spec) {
-                Ok(Cow::Borrowed(_)) => continue,
-                Ok(Cow::Owned(translated)) => translated,
-                Err(reason) => {
-                    return Err(RewriteError::Bind {
-                        spec: spec.to_owned(),
-                        reason,
-                    });
-                }
-            };
-            *bind = Value::String(translated);
-            changed = true;
+    for host_config in fields_mut(body, "HostConfig").filter_map(Value::as_object_mut) {
+        for binds in fields_mut(host_config, "Binds").filter_map(Value::as_array_mut) {
+            changed |= rewrite_binds(paths, binds)?;
+        }
+        for mounts in fields_mut(host_config, "Mounts") {
+            changed |= rewrite_mount_list(paths, mounts)?;
         }
     }
-    if let Some(mounts) = host_config.get_mut("Mounts") {
-        changed |= rewrite_mount_list(paths, mounts)?;
-    }
     Ok(Outcome::from_changed(changed))
+}
+
+fn rewrite_binds(paths: &dyn HostPaths, binds: &mut [Value]) -> Result<bool, RewriteError> {
+    let mut changed = false;
+    for bind in binds {
+        let Some(spec) = bind.as_str() else {
+            continue;
+        };
+        let translated = match translate_bind(paths, spec) {
+            Ok(Cow::Borrowed(_)) => continue,
+            Ok(Cow::Owned(translated)) => translated,
+            Err(reason) => {
+                return Err(RewriteError::Bind {
+                    spec: spec.to_owned(),
+                    reason,
+                });
+            }
+        };
+        *bind = Value::String(translated);
+        changed = true;
+    }
+    Ok(changed)
 }
 
 pub fn rewrite_mount(paths: &dyn HostPaths, mount: &mut Value) -> Result<Outcome, RewriteError> {
     let Some(mount) = mount.as_object_mut() else {
         return Ok(Outcome::Unchanged);
     };
-    let mount_type = mount
-        .get("Type")
+    let mount_type = field(mount, "Type")
         .and_then(Value::as_str)
-        .unwrap_or_default();
-    let changed = match mount_type {
-        "bind" => {
-            let Some(slot) = mount.get_mut("Source") else {
-                return Ok(Outcome::Unchanged);
-            };
-            let Some(source) = slot.as_str().filter(|s| !s.is_empty()) else {
-                return Ok(Outcome::Unchanged);
-            };
-            let translated =
-                paths
-                    .translate_host_path(source)
-                    .map_err(|reason| RewriteError::Mount {
-                        mount_type: "bind".to_owned(),
-                        reason,
-                    })?;
-            replace_string(slot, translated)
+        .and_then(MountType::from_api);
+    let mut changed = false;
+    match mount_type {
+        Some(MountType::Bind) => {
+            for slot in fields_mut(mount, "Source") {
+                let Some(source) = slot.as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let translated =
+                    paths
+                        .translate_host_path(source)
+                        .map_err(|reason| RewriteError::Mount {
+                            mount_type: MountType::Bind,
+                            reason,
+                        })?;
+                changed |= replace_string(slot, translated);
+            }
         }
-        "volume" => {
-            let Some(driver_config) = mount
-                .get_mut("VolumeOptions")
-                .and_then(|options| options.get_mut("DriverConfig"))
-                .and_then(Value::as_object_mut)
-            else {
-                return Ok(Outcome::Unchanged);
-            };
-            let local = is_local_driver(driver_config.get("Name"));
-            rewrite_bind_device(paths, local, driver_config.get_mut("Options"))?
+        Some(MountType::Volume) => {
+            for options in fields_mut(mount, "VolumeOptions").filter_map(Value::as_object_mut) {
+                for driver_config in
+                    fields_mut(options, "DriverConfig").filter_map(Value::as_object_mut)
+                {
+                    let local = is_local_driver(field(driver_config, "Name"));
+                    for driver_options in fields_mut(driver_config, "Options") {
+                        changed |= rewrite_bind_device(paths, local, driver_options)?;
+                    }
+                }
+            }
         }
-        "npipe" => {
+        Some(MountType::Npipe) => {
             return Err(RewriteError::Mount {
-                mount_type: "npipe".to_owned(),
+                mount_type: MountType::Npipe,
                 reason: PathError::NamedPipe,
             });
         }
-        _ => false,
-    };
+        Some(MountType::Tmpfs | MountType::Cluster) | None => {}
+    }
     Ok(Outcome::from_changed(changed))
 }
 
@@ -150,8 +158,11 @@ pub fn rewrite_volume_create(
     let Some(body) = body.as_object_mut() else {
         return Ok(Outcome::Unchanged);
     };
-    let local = is_local_driver(body.get("Driver"));
-    let changed = rewrite_bind_device(paths, local, body.get_mut("DriverOpts"))?;
+    let local = is_local_driver(field(body, "Driver"));
+    let mut changed = false;
+    for options in fields_mut(body, "DriverOpts") {
+        changed |= rewrite_bind_device(paths, local, options)?;
+    }
     Ok(Outcome::from_changed(changed))
 }
 
@@ -159,14 +170,18 @@ pub fn rewrite_service_spec(
     paths: &dyn HostPaths,
     body: &mut Value,
 ) -> Result<Outcome, RewriteError> {
-    let Some(mounts) = body
-        .get_mut("TaskTemplate")
-        .and_then(|task| task.get_mut("ContainerSpec"))
-        .and_then(|spec| spec.get_mut("Mounts"))
-    else {
+    let Some(body) = body.as_object_mut() else {
         return Ok(Outcome::Unchanged);
     };
-    Ok(Outcome::from_changed(rewrite_mount_list(paths, mounts)?))
+    let mut changed = false;
+    for task in fields_mut(body, "TaskTemplate").filter_map(Value::as_object_mut) {
+        for spec in fields_mut(task, "ContainerSpec").filter_map(Value::as_object_mut) {
+            for mounts in fields_mut(spec, "Mounts") {
+                changed |= rewrite_mount_list(paths, mounts)?;
+            }
+        }
+    }
+    Ok(Outcome::from_changed(changed))
 }
 
 fn rewrite_mount_list(paths: &dyn HostPaths, mounts: &mut Value) -> Result<bool, RewriteError> {
@@ -180,15 +195,16 @@ fn rewrite_mount_list(paths: &dyn HostPaths, mounts: &mut Value) -> Result<bool,
     Ok(changed)
 }
 
+/// `options` is a Go `map[string]string`, so its keys stay case-sensitive.
 fn rewrite_bind_device(
     paths: &dyn HostPaths,
     local_driver: bool,
-    options: Option<&mut Value>,
+    options: &mut Value,
 ) -> Result<bool, RewriteError> {
     if !local_driver {
         return Ok(false);
     }
-    let Some(options) = options.and_then(Value::as_object_mut) else {
+    let Some(options) = options.as_object_mut() else {
         return Ok(false);
     };
     let binds = options
@@ -212,6 +228,47 @@ fn rewrite_bind_device(
                 reason,
             })?;
     Ok(replace_string(slot, translated))
+}
+
+/// Go's decoder matches struct fields case-insensitively; every matching key is rewritten so
+/// whichever one dockerd keeps is translated.
+fn fields_mut<'a>(
+    object: &'a mut Map<String, Value>,
+    name: &'a str,
+) -> impl Iterator<Item = &'a mut Value> + 'a {
+    object
+        .iter_mut()
+        .filter(move |(key, _)| field_name_matches(key, name))
+        .map(|(_, value)| value)
+}
+
+/// The last matching key wins in Go's decoder.
+fn field<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    object
+        .iter()
+        .filter(|(key, _)| field_name_matches(key, name))
+        .map(|(_, value)| value)
+        .next_back()
+}
+
+/// Simple case folding like Go's `bytes.EqualFold`, so `ſ` matches `s` and `K` (Kelvin) `k`.
+fn field_name_matches(key: &str, name: &str) -> bool {
+    key.chars()
+        .map(simple_fold)
+        .eq(name.chars().map(simple_fold))
+}
+
+fn simple_fold(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    let single = match (upper.next(), upper.next()) {
+        (Some(u), None) => u,
+        _ => c,
+    };
+    let mut lower = single.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => single,
+    }
 }
 
 fn replace_string(slot: &mut Value, value: String) -> bool {
@@ -746,5 +803,70 @@ mod tests {
                 br#"{"Image":"a","HostConfig":{"Binds":["/mnt/c/x:/x"]},"Labels":{}}"#.to_vec(),
             )),
         );
+    }
+
+    #[test]
+    fn json_keys_match_case_insensitively_like_go() {
+        let rewriter = PathRewriter::new(WslHostPaths::default());
+        let mut body: Value = serde_json::from_str(
+            r#"{"hostconfig":{"binds":["C:\\x:/x"],"MOUNTS":[{"type":"bind","source":"C:\\m","Target":"/m"}]}}"#,
+        )
+        .unwrap();
+        let outcome = rewriter.rewrite(ApiRoute::ContainerCreate, &mut body);
+        assert_eq!(outcome, Ok(Outcome::Changed));
+        assert_eq!(
+            body.to_string(),
+            r#"{"hostconfig":{"binds":["/mnt/c/x:/x"],"MOUNTS":[{"type":"bind","source":"/mnt/c/m","Target":"/m"}]}}"#,
+        );
+
+        let mut body: Value = serde_json::from_str(
+            r#"{"HostConfig":{"Binds":["C:\\a:/a"]},"hostConfig":{"binds":["D:\\b:/b"]}}"#,
+        )
+        .unwrap();
+        rewriter
+            .rewrite(ApiRoute::ContainerCreate, &mut body)
+            .unwrap();
+        assert_eq!(body["HostConfig"]["Binds"][0], "/mnt/c/a:/a");
+        assert_eq!(body["hostConfig"]["binds"][0], "/mnt/d/b:/b");
+
+        let mut body: Value = serde_json::from_str(
+            r#"{"taskTemplate":{"containerspec":{"mounts":[{"Type":"volume","volumeoptions":{"driverconfig":{"name":"local","options":{"o":"bind","device":"C:\\v"}}}}]}}}"#,
+        )
+        .unwrap();
+        let outcome = rewriter.rewrite(ApiRoute::ServiceCreate, &mut body);
+        assert_eq!(outcome, Ok(Outcome::Changed));
+        assert_eq!(
+            body["taskTemplate"]["containerspec"]["mounts"][0]["volumeoptions"]["driverconfig"]["options"]
+                ["device"],
+            "/mnt/c/v",
+        );
+
+        let mut body: Value = serde_json::from_str(
+            r#"{"driver":"local","driveropts":{"o":"bind","device":"C:\\d"}}"#,
+        )
+        .unwrap();
+        rewriter.rewrite(ApiRoute::VolumeCreate, &mut body).unwrap();
+        assert_eq!(body["driveropts"]["device"], "/mnt/c/d");
+    }
+
+    #[test]
+    fn map_keys_and_mount_type_values_stay_case_sensitive() {
+        let paths = WslHostPaths::default();
+        let mut body: Value =
+            serde_json::from_str(r#"{"DriverOpts":{"O":"bind","Device":"C:\\d"}}"#).unwrap();
+        assert_eq!(
+            rewrite_volume_create(&paths, &mut body),
+            Ok(Outcome::Unchanged),
+        );
+        let mut mount: Value = serde_json::from_str(r#"{"Type":"BIND","Source":"C:\\m"}"#).unwrap();
+        assert_eq!(rewrite_mount(&paths, &mut mount), Ok(Outcome::Unchanged));
+    }
+
+    #[test]
+    fn field_names_fold_like_go() {
+        assert!(field_name_matches("HOSTCONFIG", "HostConfig"));
+        assert!(field_name_matches("\u{17f}ource", "Source"));
+        assert!(!field_name_matches("Sources", "Source"));
+        assert!(!field_name_matches("Bindz", "Binds"));
     }
 }

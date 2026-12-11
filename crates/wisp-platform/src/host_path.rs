@@ -2,12 +2,34 @@ use std::fmt;
 
 use wisp_core::{ErrorCode, HasErrorCode};
 
-const MSYS_ROOTS: &[&[&str]] = &[
-    &["program files", "git"],
-    &["program files (x86)", "git"],
-    &["msys64"],
-    &["cygwin64"],
-    &["cygwin"],
+struct MsysRoot {
+    path: &'static [&'static str],
+    /// Top-level directories below the root that hold user files rather than converted Linux
+    /// paths. Git for Windows has none; MSYS2 and Cygwin keep their homes there (GH-27).
+    user_dirs: &'static [&'static str],
+}
+
+const MSYS_ROOTS: &[MsysRoot] = &[
+    MsysRoot {
+        path: &["program files", "git"],
+        user_dirs: &[],
+    },
+    MsysRoot {
+        path: &["program files (x86)", "git"],
+        user_dirs: &[],
+    },
+    MsysRoot {
+        path: &["msys64"],
+        user_dirs: &["home"],
+    },
+    MsysRoot {
+        path: &["cygwin64"],
+        user_dirs: &["home"],
+    },
+    MsysRoot {
+        path: &["cygwin"],
+        user_dirs: &["home"],
+    },
 ];
 
 const LINUX_TOP_LEVEL_DIRS: &[&str] = &[
@@ -293,11 +315,18 @@ fn drive_components<'a>(
 
 fn is_under_msys_root(components: &[&str]) -> bool {
     MSYS_ROOTS.iter().any(|root| {
-        root.len() <= components.len()
+        let under_root = root.path.len() <= components.len()
             && root
+                .path
                 .iter()
                 .zip(components)
-                .all(|(r, c)| r.eq_ignore_ascii_case(c))
+                .all(|(r, c)| r.eq_ignore_ascii_case(c));
+        under_root
+            && !components.get(root.path.len()).is_some_and(|top| {
+                root.user_dirs
+                    .iter()
+                    .any(|dir| dir.eq_ignore_ascii_case(top))
+            })
     })
 }
 
@@ -436,12 +465,53 @@ mod tests {
             Err(PathError::MsysRootPath { .. }),
         ));
         assert!(matches!(
+            HostPath::parse(r"D:\msys64\usr\bin"),
+            Ok(HostPath {
+                kind: HostPathKind::Drive { .. },
+                ..
+            }),
+        ));
+        assert!(matches!(
             HostPath::parse(r"D:\Program Files\Git\app"),
             Ok(HostPath {
                 kind: HostPathKind::Drive { .. },
                 ..
             }),
         ));
+    }
+
+    #[test]
+    fn msys2_and_cygwin_homes_are_drive_paths() {
+        for raw in [
+            "C:/msys64/home/me/proj",
+            r"C:\msys64\HOME\me",
+            "c:/cygwin64/home/me/proj",
+            r"C:\cygwin\home",
+        ] {
+            assert!(
+                matches!(
+                    HostPath::parse(raw),
+                    Ok(HostPath {
+                        kind: HostPathKind::Drive { .. },
+                        ..
+                    }),
+                ),
+                "{raw}",
+            );
+        }
+        for raw in [
+            "C:/msys64",
+            "C:/msys64/usr/bin",
+            "C:/msys64/var/run/docker.sock",
+            r"C:\cygwin64\tmp\x",
+            "C:/msys64/app",
+            "C:/Program Files/Git/home/me",
+        ] {
+            assert!(
+                matches!(HostPath::parse(raw), Err(PathError::MsysRootPath { .. }),),
+                "{raw}",
+            );
+        }
     }
 
     #[test]

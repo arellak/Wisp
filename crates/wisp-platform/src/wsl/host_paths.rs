@@ -273,7 +273,7 @@ mod tests {
                 MsysRootPath,
             ),
             ("T63", r"c:\program files\git\app", MsysRootPath),
-            ("T64", r"C:\msys64\home\me", MsysRootPath),
+            ("T64", r"C:\msys64\home\me", Path("/mnt/c/msys64/home/me")),
             (
                 "T65",
                 r"C:\Program Files\Gitea\data",
