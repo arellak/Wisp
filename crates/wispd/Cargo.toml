@@ -16,6 +16,7 @@ anyhow.workspace = true
 clap.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
+wisp-agent-proto.workspace = true
 wisp-core.workspace = true
 wisp-engine.workspace = true
 wisp-ipc.workspace = true

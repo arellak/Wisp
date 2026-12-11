@@ -419,6 +419,26 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let docker = Docker::new(&pipe);
     let docker_ref = &docker;
     tokio::task::block_in_place(|| build_big_image(docker_ref));
+
+    let debug = || {
+        tokio::task::block_in_place(|| docker_ref.run(&["info", "--format", "{{.Debug}}"]))
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(debug(), "false");
+    let mut config = client.get_config().await.unwrap();
+    config.docker.daemon.debug = Some(true);
+    client.set_config(config).await.unwrap();
+    let applied = Instant::now();
+    while debug() != "true" {
+        assert!(
+            applied.elapsed() < Duration::from_secs(20),
+            "a reloadable daemon.json change reaches the running engine",
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    eprintln!("debug=true applied live after {:?}", applied.elapsed());
+
     for transport in [EngineTransport::Hvsocket, EngineTransport::Stdio] {
         let mut config = client.get_config().await.unwrap();
         if config.engine.transport != transport {

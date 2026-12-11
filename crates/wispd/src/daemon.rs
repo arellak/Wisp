@@ -4,7 +4,11 @@ use tokio::{
     sync::{Notify, watch},
     task::JoinHandle,
 };
-use tracing::info;
+use tracing::{info, warn};
+use wisp_agent_proto::{
+    Reply as AgentReply, Request,
+    daemon::{self, ApplyMode, DaemonSettings},
+};
 use wisp_core::{Config, EngineState, ErrorCode};
 use wisp_ipc::{ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo};
 use wisp_platform::{EngineHost, HostError};
@@ -31,14 +35,47 @@ impl<H: EngineHost> Daemon<H> {
         }
     }
 
-    fn set_config(&self, config: Config) -> Result<(), ErrorPayload> {
+    async fn set_config(&self, config: Config) -> Result<(), ErrorPayload> {
         config
             .validate()
             .and_then(|()| config.save(&self.config_path))
             .map_err(|e| ErrorPayload::from_error(&e))?;
-        self.config.send_replace(config);
+        let daemon = config.docker.daemon.clone();
+        let old = self.config.send_replace(config);
         info!(path = %self.config_path.display(), "config saved");
+        self.apply_daemon(&old.docker.daemon, daemon).await;
         Ok(())
+    }
+
+    /// Reloadable `daemon.json` changes reach a running engine at once (SIGHUP); the others
+    /// wait for the next start, because a restart stops the user's containers (GH-31).
+    async fn apply_daemon(&self, old: &DaemonSettings, new: DaemonSettings) {
+        let change = match daemon::classify(old, &new) {
+            Ok(change) => change,
+            Err(e) => {
+                warn!(error = %e, "cannot compare the daemon.json settings");
+                return;
+            }
+        };
+        match change.mode {
+            ApplyMode::Unchanged => {}
+            ApplyMode::Restart => info!(
+                keys = ?change.changed,
+                "the daemon.json change applies at the next engine start",
+            ),
+            ApplyMode::Reload => {
+                let Some(control) = self.engine.control() else {
+                    return;
+                };
+                match control.request(Request::ApplyDaemon(Box::new(new))).await {
+                    Ok(AgentReply::Daemon(applied)) => {
+                        info!(keys = ?applied.changed, mode = ?applied.mode, "daemon.json applied");
+                    }
+                    Ok(other) => warn!(reply = ?other, "unexpected reply to apply_daemon"),
+                    Err(e) => warn!(error = %e, "cannot apply the daemon.json change"),
+                }
+            }
+        }
     }
 
     async fn restart_engine(&self) -> Result<(), HostError> {
@@ -61,7 +98,7 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::StopEngine => engine_reply(self.engine.stop().await),
             Method::RestartEngine => engine_reply(self.restart_engine().await),
             Method::GetConfig => Ok(Reply::Config(Box::new(self.config.borrow().clone()))),
-            Method::SetConfig(config) => self.set_config(*config).map(|()| Reply::Ok),
+            Method::SetConfig(config) => self.set_config(*config).await.map(|()| Reply::Ok),
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
             Method::Shutdown => {
                 info!("shutdown requested over IPC");
@@ -94,7 +131,10 @@ mod tests {
 
     use wisp_core::HasErrorCode;
     use wisp_ipc::Topic;
-    use wisp_platform::{engine::Transport, wsl::WslError};
+    use wisp_platform::{
+        engine::{AgentControl, RequestFuture, Transport},
+        wsl::WslError,
+    };
 
     use super::*;
 
@@ -102,6 +142,22 @@ mod tests {
         state: watch::Sender<EngineState>,
         wsl_missing: bool,
         calls: Mutex<Vec<&'static str>>,
+        control: Arc<StubControl>,
+    }
+
+    #[derive(Default)]
+    struct StubControl(Mutex<Vec<Request>>);
+
+    impl AgentControl for StubControl {
+        fn request(&self, request: Request) -> RequestFuture<'_> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(request);
+                Ok(AgentReply::Daemon(daemon::DaemonChange {
+                    mode: ApplyMode::Reload,
+                    changed: vec!["debug".to_owned()],
+                }))
+            })
+        }
     }
 
     impl StubEngine {
@@ -110,6 +166,7 @@ mod tests {
                 state: watch::Sender::new(EngineState::Stopped),
                 wsl_missing,
                 calls: Mutex::default(),
+                control: Arc::default(),
             })
         }
 
@@ -150,6 +207,11 @@ mod tests {
 
         fn transport(&self) -> Option<Arc<dyn Transport>> {
             None
+        }
+
+        fn control(&self) -> Option<Arc<dyn AgentControl>> {
+            (*self.state.borrow() == EngineState::Running)
+                .then(|| self.control.clone() as Arc<dyn AgentControl>)
         }
     }
 
@@ -199,6 +261,50 @@ mod tests {
         );
         let saved = Config::load(&dir.path().join("config.toml")).unwrap();
         assert_eq!(saved.config, config);
+    }
+
+    #[tokio::test]
+    async fn reloadable_daemon_changes_reach_a_running_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        let mut config = Config::default();
+        config.docker.daemon.debug = Some(true);
+        daemon
+            .handle(Method::SetConfig(Box::new(config.clone())))
+            .await
+            .unwrap();
+        assert!(
+            engine.control.0.lock().unwrap().is_empty(),
+            "a stopped engine reads the change at its next start",
+        );
+
+        engine.start().await.unwrap();
+        config.docker.daemon.debug = Some(false);
+        daemon
+            .handle(Method::SetConfig(Box::new(config.clone())))
+            .await
+            .unwrap();
+        config.docker.daemon.dns = Some(vec!["1.1.1.1".parse().unwrap()]);
+        daemon
+            .handle(Method::SetConfig(Box::new(config.clone())))
+            .await
+            .unwrap();
+        config.general.notifications = false;
+        daemon
+            .handle(Method::SetConfig(Box::new(config)))
+            .await
+            .unwrap();
+        let sent = engine.control.0.lock().unwrap().clone();
+        assert_eq!(
+            sent.len(),
+            1,
+            "only the reloadable change is applied live: {sent:?}"
+        );
+        assert!(matches!(
+            &sent[0],
+            Request::ApplyDaemon(settings) if settings.debug == Some(false),
+        ));
     }
 
     #[tokio::test]

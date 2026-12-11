@@ -5988,6 +5988,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "wisp-agent-proto",
  "wisp-core",
  "wisp-engine",
  "wisp-ipc",

@@ -23,7 +23,10 @@ use mux::Mux;
 pub use mux::StdioMuxTransport;
 use wire::{Inbox, Outbox};
 
-use super::{AgentConnector, AgentError, AgentInfo, AgentIo, AgentLink, Transport, TransportError};
+use super::{
+    AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, RequestFuture,
+    Transport, TransportError,
+};
 
 const VSOCK_PORT_BASE: u32 = 0x1000_0000;
 const VSOCK_PORT_SPAN: u32 = 0x7000_0000;
@@ -341,6 +344,31 @@ impl AgentLink for CarrierLink {
 
     fn transport(&self) -> Option<Arc<dyn Transport>> {
         self.running.as_ref().map(|r| r.transport.clone())
+    }
+
+    fn control(&self) -> Option<Arc<dyn AgentControl>> {
+        self.running.as_ref().map(|r| {
+            Arc::new(CarrierControl {
+                calls: r.calls.clone(),
+            }) as Arc<dyn AgentControl>
+        })
+    }
+}
+
+struct CarrierControl {
+    calls: mpsc::Sender<Call>,
+}
+
+impl AgentControl for CarrierControl {
+    fn request(&self, request: Request) -> RequestFuture<'_> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.calls
+                .send(Call { request, reply })
+                .await
+                .map_err(|_| AgentError::Closed)?;
+            answer.await.unwrap_or(Err(AgentError::Closed))
+        })
     }
 }
 

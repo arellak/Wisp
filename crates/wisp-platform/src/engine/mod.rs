@@ -9,7 +9,10 @@ use std::{future::Future, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 use wisp_core::{EngineState, ErrorCode, HasErrorCode};
 
-pub use agent::{AgentConnector, AgentError, AgentInfo, AgentIo, AgentLink, AgentPhase};
+pub use agent::{
+    AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, AgentPhase,
+    RequestFuture,
+};
 pub use carrier::{AgentSettings, CarrierConnector, CarrierLink, StdioMuxTransport};
 pub use release::Release;
 pub use supervisor::{Anchor, AnchorExit, Backend, Installed, Launched, Supervisor, Timeouts};
@@ -34,6 +37,11 @@ pub trait EngineHost: Send + Sync + 'static {
 
     /// Opens Docker API connections while the engine runs.
     fn transport(&self) -> Option<Arc<dyn Transport>>;
+
+    /// Talks to the agent while the engine runs.
+    fn control(&self) -> Option<Arc<dyn AgentControl>> {
+        None
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

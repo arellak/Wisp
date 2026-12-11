@@ -1,9 +1,10 @@
-use std::{fmt, future::Future, sync::Arc, time::Duration};
+use std::{fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
 };
+use wisp_agent_proto::{Reply, Request};
 use wisp_core::{ErrorCode, HasErrorCode};
 
 use super::{Transport, TransportError};
@@ -46,6 +47,18 @@ pub trait AgentLink: Send + 'static {
     fn transport(&self) -> Option<Arc<dyn Transport>> {
         None
     }
+
+    /// Requests to the running agent, once it is ready.
+    fn control(&self) -> Option<Arc<dyn AgentControl>> {
+        None
+    }
+}
+
+pub type RequestFuture<'a> = Pin<Box<dyn Future<Output = Result<Reply, AgentError>> + Send + 'a>>;
+
+/// Sends control requests (docs/agent-protocol.md) to a running agent.
+pub trait AgentControl: Send + Sync + 'static {
+    fn request(&self, request: Request) -> RequestFuture<'_>;
 }
 
 pub trait AgentConnector: Send + Sync + 'static {

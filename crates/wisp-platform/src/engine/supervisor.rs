@@ -16,7 +16,9 @@ use tokio::{
 use tracing::{info, warn};
 use wisp_core::{EngineState, ErrorCode};
 
-use super::{AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Transport};
+use super::{
+    AgentControl, AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Transport,
+};
 
 const ANCHOR_EXIT_GRACE: Duration = Duration::from_secs(5);
 
@@ -100,7 +102,14 @@ impl Default for Timeouts {
 }
 
 type StopReply = oneshot::Sender<Result<(), AgentError>>;
-type SharedTransport = Arc<watch::Sender<Option<Arc<dyn Transport>>>>;
+/// What a running engine offers: the Docker API data path and the agent's control requests.
+#[derive(Clone, Default)]
+struct Connected {
+    transport: Option<Arc<dyn Transport>>,
+    control: Option<Arc<dyn AgentControl>>,
+}
+
+type SharedTransport = Arc<watch::Sender<Connected>>;
 
 struct RunningEngine {
     stop: oneshot::Sender<StopReply>,
@@ -145,7 +154,7 @@ impl Drop for Unfinished<'_> {
             operation = self.operation,
             "an engine operation was cancelled"
         );
-        self.transport.send_replace(None);
+        self.transport.send_replace(Connected::default());
         self.state.send_replace(EngineState::Failed {
             code: ErrorCode::EngineFailed,
             message: format!("the engine {} was cancelled", self.operation),
@@ -172,7 +181,7 @@ impl<B: Backend> Supervisor<B> {
             backend,
             timeouts,
             state: Arc::new(watch::Sender::new(EngineState::Stopped)),
-            transport: Arc::new(watch::Sender::new(None)),
+            transport: Arc::new(watch::Sender::new(Connected::default())),
             engine: Mutex::new(None),
             preflight_passed: AtomicBool::new(false),
             guest_dirty: AtomicBool::new(false),
@@ -254,7 +263,10 @@ impl<B: Backend> Supervisor<B> {
             }
             return Err(e);
         }
-        self.transport.send_replace(launched.link.transport());
+        self.transport.send_replace(Connected {
+            transport: launched.link.transport(),
+            control: launched.link.control(),
+        });
         self.set(EngineState::Running);
         let (stop, stop_requests) = oneshot::channel();
         let task = tokio::spawn(supervise(
@@ -297,13 +309,13 @@ async fn supervise<L: AgentLink, A: Anchor>(
 ) {
     tokio::select! {
         exit = launched.anchor.exited() => {
-            transport.send_replace(None);
+            transport.send_replace(Connected::default());
             let error = HostError::AnchorExited(exit);
             warn!(error = %error, "engine stopped unexpectedly");
             state.send_replace(error.to_state());
         }
         Ok(reply) = stop_requests => {
-            transport.send_replace(None);
+            transport.send_replace(Connected::default());
             let result = shut_down(&mut launched, shutdown_timeout).await;
             let _ = reply.send(result);
         }
@@ -341,7 +353,11 @@ impl<B: Backend> EngineHost for Supervisor<B> {
     }
 
     fn transport(&self) -> Option<Arc<dyn Transport>> {
-        self.transport.borrow().clone()
+        self.transport.borrow().transport.clone()
+    }
+
+    fn control(&self) -> Option<Arc<dyn AgentControl>> {
+        self.transport.borrow().control.clone()
     }
 
     async fn refresh(&self) -> EngineState {
@@ -390,7 +406,7 @@ impl<B: Backend> EngineHost for Supervisor<B> {
 
     async fn stop(&self) -> Result<(), HostError> {
         let mut engine = self.engine.lock().await;
-        self.transport.send_replace(None);
+        self.transport.send_replace(Connected::default());
         let running = engine.take().filter(RunningEngine::is_alive);
         if running.is_none() && !self.guest_dirty.load(Ordering::Relaxed) {
             if matches!(self.state(), EngineState::Failed { .. }) {
