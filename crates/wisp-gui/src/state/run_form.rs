@@ -184,18 +184,29 @@ fn port_flag(port: &PortSpec) -> String {
     flag
 }
 
-/// For PowerShell: single quotes keep `$`, `"`, backticks and backslashes literal, and a `'`
-/// inside is doubled.
+/// Characters PowerShell reads as a single quote: `'` and the typographic `‘ ’ ‚ ‛`.
+const SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+
+/// For PowerShell: single quotes keep `$`, `"`, backticks and backslashes literal, and each
+/// single quote inside is doubled.
 fn quote(arg: &str) -> String {
     let plain = !arg.is_empty()
         && arg
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '=' | '-'));
     if plain {
-        arg.to_owned()
-    } else {
-        format!("'{}'", arg.replace('\'', "''"))
+        return arg.to_owned();
     }
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('\'');
+    for c in arg.chars() {
+        if SINGLE_QUOTES.contains(&c) {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// The `docker run` command that creates the same container as [`RunSpec`].
@@ -260,7 +271,7 @@ mod tests {
             spec.binds,
             [
                 "web-data:/data",
-                "C:\\Users\\me\\site:/usr/share/nginx/html:ro"
+                "C:\\Users\\me\\site:/usr/share/nginx/html:ro",
             ],
         );
         assert_eq!(spec.volumes, ["/cache"]);
@@ -273,6 +284,41 @@ mod tests {
         );
     }
 
+    /// The arguments PowerShell's parser reads from `command`, or `None` without `pwsh`. Nothing
+    /// is executed: the script only parses the command and lists its elements.
+    fn powershell_arguments(command: &str) -> Option<Vec<String>> {
+        const SCRIPT: &str = "$tokens = $null; $errors = $null; \
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput(\
+            $env:WISP_TEST_COMMAND, [ref]$tokens, [ref]$errors); \
+            $statements = $ast.EndBlock.Statements; \
+            $elements = @($statements[0].PipelineElements[0].CommandElements | \
+            ForEach-Object { if ($_.ParameterName) { '-' + $_.ParameterName } else { $_.Value } }); \
+            @{ errors = $errors.Count; statements = $statements.Count; \
+            elements = $elements } | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii";
+        let output = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("WISP_TEST_COMMAND", command)
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("pwsh: {error}"),
+        };
+        assert!(output.status.success(), "{output:?}");
+        let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(parsed["errors"], 0, "{command}");
+        assert_eq!(parsed["statements"], 1, "{command}");
+        Some(
+            parsed["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect(),
+        )
+    }
+
+    /// GH-97 TC-2.
     #[test]
     fn special_characters_survive_powershell() {
         let spec = parse(&RunForm {
@@ -286,6 +332,28 @@ mod tests {
             "docker run -d -e 'PW=pa$word' -e 'MSG=say \"hi\"' -e 'TICK=a`b' -e 'QUOTE=it''s' \
              -v 'C:\\dir:/data' nginx:1.27",
         );
+
+        let env: Vec<String> = SINGLE_QUOTES
+            .iter()
+            .map(|q| format!("X=a{q}; Start-Process calc; #"))
+            .chain(["Y=\u{2018}\u{2019}\u{201a}\u{201b}'".to_owned()])
+            .collect();
+        let spec = parse(&RunForm {
+            env: env.join("\n"),
+            ..form()
+        })
+        .unwrap();
+        let command = command(&spec);
+        assert!(command.contains("-e 'X=a\u{2019}\u{2019}; Start-Process calc; #'"));
+        if let Some(arguments) = powershell_arguments(&command) {
+            let expected: Vec<String> = ["docker", "run", "-d"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(env.iter().flat_map(|e| ["-e".to_owned(), e.clone()]))
+                .chain(["nginx:1.27".to_owned()])
+                .collect();
+            assert_eq!(arguments, expected);
+        }
     }
 
     #[test]
@@ -305,23 +373,23 @@ mod tests {
         assert_eq!(with(|f| f.image.clear()), RunFormError::NoImage);
         assert!(matches!(
             with(|f| f.name = "-x".to_owned()),
-            RunFormError::Name(_)
+            RunFormError::Name(_),
         ));
         assert!(matches!(
             with(|f| f.name = "a".to_owned()),
-            RunFormError::Name(_)
+            RunFormError::Name(_),
         ));
         assert!(matches!(
             with(|f| f.ports = "80:http".to_owned()),
-            RunFormError::Port(_)
+            RunFormError::Port(_),
         ));
         assert!(matches!(
             with(|f| f.ports = "0".to_owned()),
-            RunFormError::Port(_)
+            RunFormError::Port(_),
         ));
         assert!(matches!(
             with(|f| f.ports = "80/icmp".to_owned()),
-            RunFormError::Port(_)
+            RunFormError::Port(_),
         ));
         assert!(matches!(
             with(|f| f.ports = "8000-8010:80-90".to_owned()),
@@ -329,19 +397,19 @@ mod tests {
         ));
         assert!(matches!(
             with(|f| f.ports = "x.y:1:2".to_owned()),
-            RunFormError::Port(_)
+            RunFormError::Port(_),
         ));
         assert!(matches!(
             with(|f| f.env = "NOVALUE".to_owned()),
-            RunFormError::Env(_)
+            RunFormError::Env(_),
         ));
         assert!(matches!(
             with(|f| f.env = "=x".to_owned()),
-            RunFormError::Env(_)
+            RunFormError::Env(_),
         ));
         assert!(matches!(
             with(|f| f.volumes = "data".to_owned()),
-            RunFormError::Volume(_)
+            RunFormError::Volume(_),
         ));
         assert!(matches!(
             with(|f| f.volumes = "data:relative".to_owned()),

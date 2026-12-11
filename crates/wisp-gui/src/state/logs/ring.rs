@@ -4,6 +4,9 @@ use super::entry::LogEntry;
 
 /// Columns of the timestamp prefix: `2026-12-11T10:00:02.513Z `.
 pub const TIMESTAMP_COLUMNS: u32 = 25;
+/// The most memory a buffer's lines take, as [`LogEntry::bytes`] counts it (ADR-009: the GUI
+/// stays under 60 MB). Ordinary lines reach the line capacity long before this.
+pub const MAX_BYTES: usize = 8 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pushed {
@@ -21,12 +24,15 @@ struct Search {
     current: Option<u64>,
 }
 
-/// The newest `capacity` log lines, with a case-insensitive search over them. Lines get
-/// increasing sequence numbers, so matches survive the eviction of older lines.
+/// The newest log lines, at most `capacity` of them and `max_bytes` in all, with a
+/// case-insensitive search over them. Lines get increasing sequence numbers, so matches survive
+/// the eviction of older lines.
 #[derive(Debug)]
 pub struct LogBuffer {
     entries: VecDeque<LogEntry>,
     capacity: usize,
+    bytes: usize,
+    max_bytes: usize,
     first: u64,
     search: Search,
 }
@@ -57,9 +63,15 @@ pub fn find_all(text: &str, needle: &[char]) -> Vec<(u32, u32)> {
 
 impl LogBuffer {
     pub fn new(capacity: usize) -> Self {
+        Self::with_max_bytes(capacity, MAX_BYTES)
+    }
+
+    pub fn with_max_bytes(capacity: usize, max_bytes: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             capacity: capacity.max(1),
+            bytes: 0,
+            max_bytes,
             first: 0,
             search: Search::default(),
         }
@@ -67,6 +79,11 @@ impl LogBuffer {
 
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    /// The memory the lines take, as [`LogEntry::bytes`] counts it.
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     pub fn len(&self) -> usize {
@@ -85,6 +102,7 @@ impl LogBuffer {
         let removed = self.entries.len();
         self.first += removed as u64;
         self.entries.clear();
+        self.bytes = 0;
         self.search.matches.clear();
         self.search.current = None;
         removed
@@ -95,16 +113,28 @@ impl LogBuffer {
             && !find_all(&entry.line.text, &self.search.needle).is_empty()
     }
 
+    fn over_budget(&self) -> bool {
+        self.entries.len() > self.capacity
+            || (self.bytes > self.max_bytes && self.entries.len() > 1)
+    }
+
     pub fn push(&mut self, batch: impl IntoIterator<Item = LogEntry>) -> Pushed {
         let before = self.entries.len();
         for (seq, entry) in (self.first + before as u64..).zip(batch) {
             if self.matches(&entry) {
                 self.search.matches.push_back(seq);
             }
+            self.bytes += entry.bytes();
             self.entries.push_back(entry);
         }
-        let overflow = self.entries.len().saturating_sub(self.capacity);
-        self.entries.drain(..overflow);
+        let mut overflow = 0;
+        while self.over_budget() {
+            let Some(evicted) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= evicted.bytes();
+            overflow += 1;
+        }
         self.first += overflow as u64;
         while self
             .search
@@ -217,7 +247,7 @@ impl LogBuffer {
                 "{:width$}{}",
                 "",
                 entry.line.text,
-                width = TIMESTAMP_COLUMNS as usize
+                width = TIMESTAMP_COLUMNS as usize,
             ),
             _ => entry.line.text.to_string(),
         }
@@ -241,7 +271,10 @@ impl LogBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::timestamp::Timestamp;
+    use crate::state::{
+        logs::{CONTAINER_CAPACITY, LineSplitter, LogSource, ansi::Span},
+        timestamp::Timestamp,
+    };
 
     fn lines(texts: &[&str]) -> Vec<LogEntry> {
         texts.iter().map(|text| LogEntry::plain(text)).collect()
@@ -293,6 +326,60 @@ mod tests {
         assert_eq!(&*buffer.get(0).unwrap().line.text, "line 90 0");
     }
 
+    /// GH-97 TC-1: 10,000 rows of a 12 KB line that changes its color at every character.
+    #[test]
+    fn colorful_long_lines_stay_within_the_byte_budget() {
+        let mut splitter = LineSplitter::default();
+        let mut parsed = Vec::new();
+        let raw = format!("{}\n", "\u{1b}[31ma\u{1b}[32mb".repeat(1_000));
+        splitter.push(LogSource::Stdout, raw.as_bytes(), &mut parsed);
+        let line = parsed.pop().unwrap();
+        let unbounded = 10_000 * line.bytes();
+        assert!(unbounded > 16 << 20, "{unbounded}");
+
+        let mut buffer = LogBuffer::new(CONTAINER_CAPACITY);
+        for _ in 0..100 {
+            buffer.push(std::iter::repeat_n(line.clone(), 100));
+        }
+        let measured: usize = (0..buffer.len())
+            .map(|row| buffer.get(row).unwrap())
+            .map(|e| {
+                size_of::<LogEntry>() + e.line.text.len() + e.line.spans.len() * size_of::<Span>()
+            })
+            .sum();
+        assert_eq!(measured, buffer.bytes());
+        assert!(measured <= MAX_BYTES, "{measured}");
+        assert!(measured <= 16 << 20, "TC-1 budget: {measured}");
+        assert!(buffer.len() > 1_000, "{} rows", buffer.len());
+    }
+
+    #[test]
+    fn lines_are_evicted_by_bytes_too() {
+        let mut buffer = LogBuffer::with_max_bytes(100, 3 * LogEntry::plain("aaaa").bytes());
+        buffer.push(lines(&["aaaa", "bbbb", "cccc"]));
+        assert_eq!(buffer.len(), 3);
+        assert_eq!(
+            buffer.push(lines(&["dddddddd"])),
+            Pushed {
+                removed: 2,
+                added: 1,
+            },
+        );
+        assert_eq!(texts(&buffer), ["cccc", "dddddddd"]);
+        assert_eq!(
+            buffer.bytes(),
+            LogEntry::plain("cccc").bytes() + LogEntry::plain("dddddddd").bytes(),
+        );
+        buffer.push(lines(&[&"x".repeat(1_000)]));
+        assert_eq!(
+            buffer.len(),
+            1,
+            "the newest line stays even when it alone is too big"
+        );
+        buffer.clear();
+        assert_eq!(buffer.bytes(), 0);
+    }
+
     #[test]
     fn search_is_case_insensitive_and_follows_new_and_evicted_lines() {
         let mut buffer = LogBuffer::new(4);
@@ -312,19 +399,19 @@ mod tests {
         buffer.push(lines(&["more errors: error", "x"]));
         assert_eq!(
             texts(&buffer),
-            ["ok", "error two", "more errors: error", "x"]
+            ["ok", "error two", "more errors: error", "x"],
         );
         assert_eq!(buffer.match_count(), 2, "the evicted match is gone");
         assert_eq!(buffer.hits(2), [(5, 5), (13, 5)]);
         assert_eq!(
             buffer.current_row(),
             Some(1),
-            "the current match moved up a row"
+            "the current match moved up a row",
         );
         assert_eq!(
             buffer.step(false),
             Some(2),
-            "back from the oldest wraps to the newest"
+            "back from the oldest wraps to the newest",
         );
 
         buffer.push(lines(&["a", "b", "c"]));

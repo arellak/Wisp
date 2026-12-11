@@ -128,7 +128,7 @@ impl UsageHistory {
                 detail: format!(
                     "of {} {cpus}, {} processes",
                     last.online_cpus.max(1),
-                    last.pids
+                    last.pids,
                 ),
                 line: self.line(cpu_max, |p| p.cpu),
                 second_line: String::new(),
@@ -149,12 +149,12 @@ impl UsageHistory {
                 value: format!(
                     "\u{2193} {}  \u{2191} {}",
                     per_second(now.rx),
-                    per_second(now.tx)
+                    per_second(now.tx),
                 ),
                 detail: format!(
                     "received {}, sent {}",
                     total(last.net_rx),
-                    total(last.net_tx)
+                    total(last.net_tx),
                 ),
                 line: self.line(net_max, |p| p.rx),
                 second_line: self.line(net_max, |p| p.tx),
@@ -164,12 +164,12 @@ impl UsageHistory {
                 value: format!(
                     "read {}  write {}",
                     per_second(now.read),
-                    per_second(now.write)
+                    per_second(now.write),
                 ),
                 detail: format!(
                     "read {}, written {}",
                     total(last.block_read),
-                    total(last.block_write)
+                    total(last.block_write),
                 ),
                 line: self.line(disk_max, |p| p.read),
                 second_line: self.line(disk_max, |p| p.write),
@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(
             cpu_percent(&first),
             0.0,
-            "the first sample has no previous one"
+            "the first sample has no previous one",
         );
     }
 
@@ -228,7 +228,7 @@ mod tests {
         assert!(
             tiles[2].value.starts_with("\u{2193} 2.00kB/s"),
             "{}",
-            tiles[2].value
+            tiles[2].value,
         );
         assert_eq!(tiles[2].line, "M58 100.0 L59 0.0");
     }

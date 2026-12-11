@@ -1,6 +1,7 @@
 use std::{collections::VecDeque, fmt, future::pending, mem, sync::Arc, time::Duration};
 
 use futures_util::{Stream, StreamExt};
+use serde_json::Value;
 use tokio::{
     sync::{mpsc::UnboundedReceiver, watch},
     time::Instant,
@@ -138,6 +139,11 @@ impl ContainerSignal {
     }
 }
 
+/// Log memory held back while the UI is busy. With the ring buffer's
+/// [`MAX_BYTES`](crate::state::logs::ring::MAX_BYTES) and two batches in flight, a container's
+/// log stays under 8 + 2 + 2 × 2 = 14 MiB.
+pub const PENDING_BYTES: usize = 2 << 20;
+
 #[derive(Debug, Clone, Copy)]
 pub struct DetailOptions {
     /// Log lines reach the UI at most this often (#43: 20 Hz looks the same as 60 Hz).
@@ -145,6 +151,8 @@ pub struct DetailOptions {
     /// Lines read from the end of the log when the view opens; also the most lines held back
     /// while the UI is busy.
     pub tail: usize,
+    /// The most memory the held-back lines take, as [`LogEntry::bytes`] counts it.
+    pub pending_bytes: usize,
     /// Batches sent but not yet applied before the service holds lines back.
     pub max_in_flight: usize,
 }
@@ -154,6 +162,7 @@ impl Default for DetailOptions {
         Self {
             frame: Duration::from_millis(50),
             tail: CONTAINER_CAPACITY,
+            pending_bytes: PENDING_BYTES,
             max_in_flight: 2,
         }
     }
@@ -164,15 +173,30 @@ struct Session {
     id: String,
     since: LogSince,
     stats_wanted: bool,
+    /// As the last inspect or event said; a stopped container gets no stats stream.
+    container_running: bool,
     logs: Option<LogStream>,
     stats: Option<StatsStream>,
     splitter: LineSplitter,
     pending: VecDeque<LogEntry>,
+    pending_bytes: usize,
     dropped: usize,
     newest: Option<Timestamp>,
     /// After a resume, lines up to here were shown already.
     shown_until: Option<Timestamp>,
     flush_at: Option<Instant>,
+}
+
+impl Session {
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_bytes = 0;
+    }
+
+    fn take_pending(&mut self) -> Vec<LogEntry> {
+        self.pending_bytes = 0;
+        self.pending.drain(..).collect()
+    }
 }
 
 enum Wake {
@@ -308,10 +332,12 @@ impl<A: DockerDetail> Service<A> {
                     id,
                     since,
                     stats_wanted: stats,
+                    container_running: true,
                     logs: None,
                     stats: None,
                     splitter: LineSplitter::default(),
                     pending: VecDeque::new(),
+                    pending_bytes: 0,
                     dropped: 0,
                     newest: None,
                     shown_until: None,
@@ -331,7 +357,7 @@ impl<A: DockerDetail> Service<A> {
                     s.number = number;
                     s.since = since;
                     s.logs = None;
-                    s.pending.clear();
+                    s.clear_pending();
                     s.newest = None;
                     s.flush_at = None;
                     if running {
@@ -346,8 +372,8 @@ impl<A: DockerDetail> Service<A> {
                     s.stats_wanted = wanted;
                     if !wanted {
                         s.stats = None;
-                    } else if running && s.stats.is_none() {
-                        s.stats = Some(self.api.stats(&s.id));
+                    } else if running {
+                        self.start_stats(s);
                     }
                 }
             }
@@ -365,7 +391,11 @@ impl<A: DockerDetail> Service<A> {
         if !resume || s.logs.is_none() {
             self.start_logs(s, resume).await;
         }
-        if s.stats_wanted && s.stats.is_none() {
+        self.start_stats(s);
+    }
+
+    fn start_stats(&self, s: &mut Session) {
+        if s.stats_wanted && s.container_running && s.stats.is_none() {
             s.stats = Some(self.api.stats(&s.id));
         }
     }
@@ -377,13 +407,21 @@ impl<A: DockerDetail> Service<A> {
         self.send(DetailUpdate::EngineStopped { session: s.number });
     }
 
-    async fn inspect(&self, s: &Session) {
+    async fn inspect(&self, s: &mut Session) {
         let result = self
             .api
             .inspect_container(&s.id)
             .await
             .map(Box::new)
             .map_err(|error| error_message(&error));
+        if let Ok(inspect) = &result
+            && let Some(running) = inspect
+                .json
+                .pointer("/State/Running")
+                .and_then(Value::as_bool)
+        {
+            s.container_running = running;
+        }
         self.send(DetailUpdate::Inspected {
             session: s.number,
             result,
@@ -426,9 +464,14 @@ impl<A: DockerDetail> Service<A> {
             SignalKind::Started => {
                 s.logs = None;
                 s.stats = None;
+                s.container_running = true;
                 self.start(s, true).await;
             }
-            SignalKind::Stopped => self.inspect(s).await,
+            SignalKind::Stopped => {
+                s.stats = None;
+                s.container_running = false;
+                self.inspect(s).await;
+            }
             SignalKind::Removed => {
                 s.logs = None;
                 s.stats = None;
@@ -479,9 +522,15 @@ impl<A: DockerDetail> Service<A> {
             if line.at.is_some() {
                 s.newest = line.at;
             }
+            s.pending_bytes += line.bytes();
             s.pending.push_back(line);
-            if s.pending.len() > self.options.tail {
-                s.pending.pop_front();
+            while s.pending.len() > self.options.tail
+                || (s.pending_bytes > self.options.pending_bytes && s.pending.len() > 1)
+            {
+                let Some(old) = s.pending.pop_front() else {
+                    break;
+                };
+                s.pending_bytes -= old.bytes();
                 s.dropped += 1;
             }
         }
@@ -503,7 +552,7 @@ impl<A: DockerDetail> Service<A> {
         s.flush_at = None;
         self.send(DetailUpdate::Logs {
             session: s.number,
-            lines: s.pending.drain(..).collect(),
+            lines: s.take_pending(),
             dropped: mem::take(&mut s.dropped),
             in_flight: self.in_flight.clone(),
         });

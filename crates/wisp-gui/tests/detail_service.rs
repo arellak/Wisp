@@ -24,7 +24,10 @@ use wisp_gui::{
             detail_service::{self, SignalKind},
         },
     },
-    state::{logs::LogSource, timestamp::Timestamp},
+    state::{
+        logs::{CONTAINER_CAPACITY, LogBuffer, LogEntry, LogSource, ansi::Span, ring::MAX_BYTES},
+        timestamp::Timestamp,
+    },
 };
 
 type Sender<T> = mpsc::UnboundedSender<Result<T, ApiError>>;
@@ -32,6 +35,7 @@ type Sender<T> = mpsc::UnboundedSender<Result<T, ApiError>>;
 #[derive(Default)]
 struct World {
     calls: Vec<String>,
+    stopped: bool,
     queries: Vec<LogQuery>,
     logs: Vec<Sender<LogChunk>>,
     stats: Vec<Sender<StatsSample>>,
@@ -104,8 +108,9 @@ impl EngineClock for FakeDetail {
 impl DockerDetail for FakeDetail {
     async fn inspect_container(&self, id: &str) -> Result<ContainerInspect, ApiError> {
         self.0.borrow_mut().calls.push(format!("inspect {id}"));
+        let running = !self.0.borrow().stopped;
         Ok(ContainerInspect {
-            json: json!({"Id": id}),
+            json: json!({"Id": id, "State": {"Running": running}}),
             env: vec!["A=b".to_owned()],
             mounts: Vec::new(),
             ports: Vec::new(),
@@ -203,6 +208,30 @@ impl Harness {
         })
         .await;
     }
+
+    async fn signal(&self, kind: SignalKind) {
+        self.signals
+            .send(ContainerSignal {
+                id: "web".to_owned(),
+                kind,
+            })
+            .unwrap();
+        sleep(Duration::from_millis(1)).await;
+    }
+}
+
+fn bytes(entry: &LogEntry) -> usize {
+    size_of::<LogEntry>() + entry.line.text.len() + entry.line.spans.len() * size_of::<Span>()
+}
+
+fn batch_bytes(updates: &[DetailUpdate]) -> Vec<usize> {
+    updates
+        .iter()
+        .filter_map(|u| match u {
+            DetailUpdate::Logs { lines, .. } => Some(lines.iter().map(bytes).sum()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[tokio::test(start_paused = true)]
@@ -405,7 +434,7 @@ async fn a_busy_ui_gets_batches_and_bounded_backlog() {
             assert!(
                 lines.len() <= 100,
                 "the backlog is cut to the tail: {}",
-                lines.len()
+                lines.len(),
             );
             assert_eq!(lines.last().map(String::as_str), Some("line 999"));
             let dropped: usize = updates
@@ -416,6 +445,100 @@ async fn a_busy_ui_gets_batches_and_bounded_backlog() {
                 })
                 .sum();
             assert!(dropped > 0);
+        })
+        .await;
+}
+
+/// GH-97 TC-3.
+#[tokio::test(start_paused = true)]
+async fn the_stats_stream_closes_when_the_container_stops() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true, DetailOptions::default());
+            h.open(LogSince::All).await;
+            h.send(DetailCommand::Stats(true)).await;
+            assert_eq!(h.api.open_stats(), 1);
+            h.api.calls();
+
+            h.api.0.borrow_mut().stopped = true;
+            h.signal(SignalKind::Stopped).await;
+            assert_eq!(h.api.open_stats(), 0, "no zeros from a stopped container");
+            assert_eq!(h.api.calls(), ["inspect web"]);
+
+            h.send(DetailCommand::Stats(false)).await;
+            h.send(DetailCommand::Stats(true)).await;
+            assert_eq!(h.api.open_stats(), 0, "the tab shown again opens no stream");
+            h.running.send_replace(false);
+            sleep(Duration::from_millis(1)).await;
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(h.api.open_stats(), 0, "nor does the engine coming back");
+            h.api.calls();
+
+            h.api.0.borrow_mut().stopped = false;
+            h.signal(SignalKind::Started).await;
+            assert_eq!(h.api.open_stats(), 1);
+            assert_eq!(h.api.calls(), ["inspect web", "logs web", "stats web"]);
+        })
+        .await;
+}
+
+/// GH-97 TC-1: 10,000 rows of a 12 KB line that changes its color at every character, while the
+/// UI first stalls and then keeps up. Ring, held-back lines and batches in flight stay small.
+#[tokio::test(start_paused = true)]
+async fn a_flood_of_colorful_lines_stays_within_the_byte_budget() {
+    const BUDGET: usize = 16 << 20;
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true, DetailOptions::default());
+            h.open(LogSince::All).await;
+            let line = "\u{1b}[31ma\u{1b}[32mb".repeat(1_000);
+            let mut ring = LogBuffer::new(CONTAINER_CAPACITY);
+            let (mut ring_peak, mut in_flight_peak, mut largest_batch) = (0, 0, 0);
+            let mut dropped = 0;
+            for chunk in 0..105 {
+                if chunk < 100 {
+                    let rows: String = (0..100)
+                        .map(|i| format!("{} {line}\n", chunk * 100 + i))
+                        .collect();
+                    h.api.write(&rows);
+                }
+                sleep(Duration::from_millis(20)).await;
+                let held = h.recorder.0.lock().unwrap();
+                let batches = batch_bytes(&held);
+                in_flight_peak = in_flight_peak.max(batches.iter().sum());
+                largest_batch = largest_batch.max(batches.into_iter().max().unwrap_or(0));
+                drop(held);
+                if chunk >= 50 {
+                    for update in h.recorder.take() {
+                        if let DetailUpdate::Logs {
+                            lines,
+                            dropped: lost,
+                            ..
+                        } = update
+                        {
+                            dropped += lost;
+                            ring.push(lines);
+                        }
+                    }
+                    let measured: usize = (0..ring.len())
+                        .map(|row| bytes(ring.get(row).unwrap()))
+                        .sum();
+                    ring_peak = ring_peak.max(measured);
+                }
+            }
+            assert!(dropped > 0, "the stalled UI lost lines");
+            assert!(ring_peak <= MAX_BYTES, "ring: {ring_peak}");
+            assert!(
+                largest_batch <= DetailOptions::default().pending_bytes,
+                "held back: {largest_batch}",
+            );
+            let total = ring_peak + in_flight_peak + largest_batch;
+            assert!(total <= BUDGET, "ring + in flight + held back: {total}");
+            let newest = ring.get(ring.len() - 1).unwrap();
+            assert!(newest.line.text.starts_with("9999 "));
         })
         .await;
 }

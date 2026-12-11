@@ -19,7 +19,7 @@ impl Timestamp {
         let year: i64 = number(date.next()?, 4)?;
         let month: u32 = number(date.next()?, 2)?;
         let day: u32 = number(date.next()?, 2)?;
-        if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
             return None;
         }
         let (time, offset) = split_offset(rest)?;
@@ -100,6 +100,15 @@ fn number<T: std::str::FromStr>(text: &str, digits: usize) -> Option<T> {
         .flatten()
 }
 
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// Splits `10:00:02.5+01:00` into the clock and the offset in seconds east of UTC.
 fn split_offset(rest: &str) -> Option<(&str, i64)> {
     if let Some(time) = rest.strip_suffix(['Z', 'z']) {
@@ -167,6 +176,8 @@ mod tests {
                 .display_millis(),
             "2024-03-01T00:29:59.000Z",
         );
+        assert!(Timestamp::parse("2000-02-29T00:00:00Z").is_some());
+        assert!(Timestamp::parse("2026-12-31T00:00:00Z").is_some());
     }
 
     #[test]
@@ -180,6 +191,12 @@ mod tests {
             "2026-12-11T10:00:00.Z",
             "2026-12-11T10:00:00.1x2Z",
             "26-12-11T10:00:00Z",
+            "2026-02-31T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-12-00T00:00:00Z",
+            "2026-12-32T00:00:00Z",
         ] {
             assert_eq!(Timestamp::parse(text), None, "{text}");
         }

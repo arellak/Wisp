@@ -214,8 +214,8 @@ mod tests {
                 "npipe:////./pipe/wisp_engine",
                 "exec",
                 "-it",
-                "0123abcd"
-            ]
+                "0123abcd",
+            ],
         );
     }
 

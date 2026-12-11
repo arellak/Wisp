@@ -1,8 +1,7 @@
-use super::ansi::{AnsiParser, ParsedLine};
+use super::ansi::{AnsiParser, ParsedLine, Span};
 use crate::state::timestamp::Timestamp;
 
-/// Characters kept per line. Docker splits lines at 16 KiB; longer ones are cut here so the ring
-/// buffer's memory stays bounded by its line count.
+/// Characters kept per line. Docker splits lines at 16 KiB; longer ones are cut here.
 pub const MAX_COLUMNS: usize = 2_000;
 const MAX_PENDING_BYTES: usize = 64 * 1024;
 
@@ -24,6 +23,11 @@ impl LogEntry {
             at: None,
             line: ParsedLine::plain(text),
         }
+    }
+
+    /// The memory the entry takes in a buffer: itself, its text and its spans.
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>() + self.line.text.len() + size_of_val::<[Span]>(&self.line.spans)
     }
 }
 

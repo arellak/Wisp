@@ -64,7 +64,7 @@ impl BollardApi {
             Ok(inspect) => {
                 let state = inspect.state.unwrap_or_default();
                 Some(OomCheck {
-                    finished_at: state.finished_at,
+                    finished_at: state.finished_at.as_deref().and_then(Timestamp::parse),
                     oom_killed: state.oom_killed.unwrap_or_default(),
                 })
             }
@@ -112,8 +112,13 @@ impl DockerApi for BollardApi {
         } else {
             Listing::Full
         };
+        let now = if listing == Listing::Full && !self.oom_checks.is_empty() {
+            self.engine_time().await.ok().map(Timestamp::from_system)
+        } else {
+            None
+        };
         self.oom_checks
-            .resolve(&mut containers, listing, |id| self.oom_check(id))
+            .resolve(&mut containers, listing, now, |id| self.oom_check(id))
             .await;
         Ok(containers)
     }

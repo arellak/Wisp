@@ -414,7 +414,9 @@ fn inspected(app: &AppWindow, detail: &mut ContainerDetail, inspect: &ContainerI
             })
             .collect(),
     );
-    with_inspect(app, |rows| rows.set(inspect.json.clone()));
+    let mut json = inspect.json.clone();
+    env::mask_inspect(&mut json);
+    with_inspect(app, |rows| rows.set(json));
 }
 
 fn update_session(update: &DetailUpdate) -> u64 {

@@ -191,7 +191,7 @@ fn container_detail_view() {
     assert_eq!(
         app.invoke_container_log_find(false),
         497,
-        "wraps to the newest match"
+        "wraps to the newest match",
     );
     let hits = app.get_container_logs().row_data(497).unwrap().hits;
     assert_eq!(hits.row_count(), 1);
@@ -257,7 +257,7 @@ fn container_detail_view() {
     }
     eprintln!(
         "100k lines in 1k batches with frames: {:?}",
-        started.elapsed()
+        started.elapsed(),
     );
     assert_eq!(
         app.get_container_logs().row_count(),
@@ -309,11 +309,11 @@ fn container_detail_view() {
     let opened = app.get_container_detail();
     assert_eq!(
         opened.mounts.row_data(0).unwrap().source,
-        r"C:\Users\me\site"
+        r"C:\Users\me\site",
     );
     assert_eq!(
         opened.ports.row_data(0).unwrap().url,
-        "http://localhost:8080"
+        "http://localhost:8080",
     );
     shot("detail-mounts");
 
@@ -321,7 +321,7 @@ fn container_detail_view() {
     app.invoke_container_tab_changed(4);
     assert_eq!(
         recorded.take(),
-        [Request::Detail(DetailCommand::Stats(true))]
+        [Request::Detail(DetailCommand::Stats(true))],
     );
     for second in 1..=30 {
         detail(
@@ -371,17 +371,17 @@ fn container_detail_view() {
     app.invoke_open_terminal();
     assert!(
         recorded.take().is_empty(),
-        "no exec while the engine is stopped"
+        "no exec while the engine is stopped",
     );
     detail(&app, &context, DetailUpdate::EngineStopped { session: 2 });
     store::apply(&app, &context, Update::Resources(vec![Change::Clear]));
     assert_eq!(
         app.get_container_detail().status,
-        DetailStatus::EngineStopped
+        DetailStatus::EngineStopped,
     );
     assert!(
         !app.get_container_detail().removed,
-        "a cleared list is not a removal"
+        "a cleared list is not a removal",
     );
     shot("detail-engine-stopped");
 
@@ -392,7 +392,7 @@ fn container_detail_view() {
     assert_eq!(
         app.get_container_logs().row_count(),
         0,
-        "closing frees the lines"
+        "closing frees the lines",
     );
     app.hide().unwrap();
 }

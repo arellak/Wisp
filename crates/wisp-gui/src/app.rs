@@ -300,7 +300,7 @@ fn spawn_services(
                     ipc::run(options, receiver, ipc_sink),
                     feed,
                     actions,
-                    details
+                    details,
                 );
             });
         })?;

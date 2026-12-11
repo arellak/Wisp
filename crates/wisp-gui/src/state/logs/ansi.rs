@@ -2,6 +2,9 @@ const ESC: char = '\u{1b}';
 const BEL: char = '\u{7}';
 const TAB_WIDTH: u32 = 8;
 const ELLIPSIS: char = '\u{2026}';
+/// Styled runs kept per line. Later runs merge into the last one, so a line that changes its
+/// color at every character costs 5 KiB of spans, not 40 KiB.
+pub const MAX_SPANS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
@@ -78,13 +81,20 @@ impl Builder {
     }
 
     fn close_run(&mut self) {
-        if self.columns > self.run_start && !self.run_style.is_plain() {
-            self.spans.push(Span {
-                start: self.run_start,
-                len: self.columns - self.run_start,
-                style: self.run_style,
-            });
+        if self.columns <= self.run_start || self.run_style.is_plain() {
+            return;
         }
+        if self.spans.len() >= MAX_SPANS
+            && let Some(last) = self.spans.last_mut()
+        {
+            last.len = self.columns - last.start;
+            return;
+        }
+        self.spans.push(Span {
+            start: self.run_start,
+            len: self.columns - self.run_start,
+            style: self.run_style,
+        });
     }
 
     fn finish(mut self) -> ParsedLine {
@@ -318,6 +328,18 @@ mod tests {
     fn long_lines_are_cut_with_an_ellipsis() {
         let line = AnsiParser::default().parse(&"x".repeat(50), 10);
         assert_eq!(&*line.text, "xxxxxxxxxx\u{2026}");
+    }
+
+    #[test]
+    fn spans_beyond_the_cap_merge_into_the_last() {
+        let raw = "\u{1b}[31ma\u{1b}[32mb".repeat(MAX_SPANS);
+        let line = AnsiParser::default().parse(&raw, usize::MAX);
+        assert_eq!(line.text.len(), 2 * MAX_SPANS);
+        assert_eq!(line.spans.len(), MAX_SPANS);
+        let last = line.spans[MAX_SPANS - 1];
+        assert_eq!(last.start, u32::try_from(MAX_SPANS - 1).unwrap());
+        assert_eq!(last.end(), u32::try_from(2 * MAX_SPANS).unwrap());
+        assert!(line.spans.windows(2).all(|w| w[0].end() <= w[1].start));
     }
 
     #[test]
