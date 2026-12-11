@@ -1,5 +1,5 @@
 //! Hyper-V sockets from Windows into the engine VM (ADR-011): VM discovery through the
-//! HostComputeService registry key, the token probe, and data connections with the preamble.
+//! HostComputeService registry key, the challenge probe, and data connections with the preamble.
 
 #![allow(unsafe_code)]
 
@@ -11,7 +11,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
     task::JoinSet,
     time::{Instant, timeout, timeout_at},
@@ -31,7 +31,7 @@ use windows::{
     },
     core::{GUID, PWSTR, w},
 };
-use wisp_agent_proto::{Preamble, PreambleKind, ProbeAck, Token};
+use wisp_agent_proto::{PROBE_NONCE_LEN, Preamble, PreambleKind, ProbeAck, ProbeNonce, Token};
 
 use crate::engine::{ConnectFuture, EngineStream, Transport, TransportError, TransportKind};
 
@@ -61,8 +61,8 @@ pub struct HvSocketTransport {
 }
 
 impl HvSocketTransport {
-    /// Dials every compute system with a probe; the one whose agent knows `token` (and reports
-    /// `boot_id`) is the engine VM.
+    /// Dials every compute system with a probe nonce; the one whose agent proves it knows
+    /// `token` (and reports `boot_id`) is the engine VM. The token itself goes only to that VM.
     pub async fn discover(
         port: u32,
         token: Token,
@@ -128,7 +128,7 @@ async fn find_vm(
 ) -> Result<u128, TransportError> {
     let candidates = compute_systems().map_err(|e| {
         TransportError::Discovery(format!(
-            "cannot read the HostComputeService registry key: {e}"
+            "cannot read the HostComputeService registry key: {e}",
         ))
     })?;
     if candidates.is_empty() {
@@ -174,10 +174,24 @@ async fn find_vm(
 
 async fn probe(vm: u128, port: u32, token: &Token, boot_id: Option<&str>) -> io::Result<()> {
     let mut stream = connect_async(vm, port, PROBE_CONNECT_TIMEOUT_MS).await?;
-    stream
-        .write_all(&Preamble::new(PreambleKind::Probe, token).encode())
-        .await?;
-    let ack = timeout(PROBE_ANSWER_TIMEOUT, async {
+    let nonce = random_nonce()?;
+    challenge(&mut stream, token, &nonce, boot_id, PROBE_ANSWER_TIMEOUT).await
+}
+
+/// Sends the nonce and checks the agent's proof: whatever listens on the port learns nothing
+/// about the token.
+async fn challenge<S>(
+    stream: &mut S,
+    token: &Token,
+    nonce: &ProbeNonce,
+    boot_id: Option<&str>,
+    limit: Duration,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    stream.write_all(&Preamble::probe(nonce).encode()).await?;
+    let ack = timeout(limit, async {
         let mut header = [0; ProbeAck::HEADER_LEN];
         stream.read_exact(&mut header).await?;
         let len = ProbeAck::body_len(&header).map_err(io::Error::other)?;
@@ -187,12 +201,13 @@ async fn probe(vm: u128, port: u32, token: &Token, boot_id: Option<&str>) -> io:
     })
     .await
     .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-    match (boot_id, ack.boot_id.as_deref()) {
-        (Some(expected), Some(found)) if expected != found => Err(io::Error::other(format!(
-            "an agent with another boot id ({found}) answered",
-        ))),
-        _ => Ok(()),
-    }
+    ack.verify(token, nonce, boot_id).map_err(io::Error::other)
+}
+
+fn random_nonce() -> io::Result<ProbeNonce> {
+    let mut bytes = [0; PROBE_NONCE_LEN];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(ProbeNonce::from_bytes(bytes))
 }
 
 async fn connect_async(vm: u128, port: u32, timeout_ms: u32) -> io::Result<TcpStream> {
@@ -344,6 +359,9 @@ fn format_guid(value: u128) -> String {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::duplex;
+    use wisp_agent_proto::{PREAMBLE_LEN, ProbeError, ProtocolVersion, TOKEN_LEN};
+
     use super::*;
 
     #[test]
@@ -351,7 +369,7 @@ mod tests {
         let id = service_id(0x4000_1234);
         assert_eq!(
             id,
-            GUID::from_u128(0x4000_1234_facb_11e6_bd58_6400_6a79_86d3)
+            GUID::from_u128(0x4000_1234_facb_11e6_bd58_6400_6a79_86d3),
         );
         assert_eq!(id.data1, 0x4000_1234);
         assert_eq!(id.data2, 0xfacb);
@@ -370,6 +388,109 @@ mod tests {
         for text in ["", "not-a-guid", "DA06B9D2000040008000012345678 9AB"] {
             assert_eq!(parse_guid(text), None, "{text}");
         }
+    }
+
+    const TOKEN: Token = Token::from_bytes([0x3c; TOKEN_LEN]);
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    /// Runs [`challenge`] against a fake listener that answers with `answer(nonce)`. Returns
+    /// the result and every byte the host sent.
+    async fn challenge_fake(
+        answer: impl FnOnce(ProbeNonce) -> ProbeAck + Send + 'static,
+        boot_id: Option<&str>,
+    ) -> (io::Result<()>, Vec<u8>) {
+        let (mut host, mut agent) = duplex(4096);
+        let fake = tokio::spawn(async move {
+            let mut bytes = [0; PREAMBLE_LEN];
+            agent.read_exact(&mut bytes).await.unwrap();
+            let nonce = Preamble::decode(&bytes).unwrap().nonce().unwrap();
+            agent
+                .write_all(&answer(nonce).encode().unwrap())
+                .await
+                .unwrap();
+            let mut rest = Vec::new();
+            agent.shutdown().await.unwrap();
+            agent.read_to_end(&mut rest).await.unwrap();
+            [&bytes[..], &rest].concat()
+        });
+        let nonce = random_nonce().unwrap();
+        let result = challenge(&mut host, &TOKEN, &nonce, boot_id, LIMIT).await;
+        drop(host);
+        (result, fake.await.unwrap())
+    }
+
+    fn probe_error(result: io::Result<()>) -> ProbeError {
+        let error = result.unwrap_err();
+        error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<ProbeError>())
+            .unwrap_or_else(|| panic!("not a probe error: {error}"))
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn the_engine_vm_proves_the_token_without_receiving_it() {
+        let (result, sent) = challenge_fake(
+            |nonce| ProbeAck::answer(&TOKEN, &nonce, "0.1.0", Some("boot".to_owned())),
+            Some("boot"),
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(sent.len(), PREAMBLE_LEN);
+        assert!(
+            !sent.windows(TOKEN_LEN).any(|w| w == TOKEN.as_bytes()),
+            "the probe must not carry the token",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listener_without_the_token_is_not_the_engine_vm() {
+        let other = Token::from_bytes([0x3d; TOKEN_LEN]);
+        let (result, _) = challenge_fake(
+            move |nonce| ProbeAck::answer(&other, &nonce, "0.1.0", Some("boot".to_owned())),
+            Some("boot"),
+        )
+        .await;
+        assert_eq!(probe_error(result), ProbeError::WrongProof);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_proof_or_boot_id_does_not_pass() {
+        let (result, _) = challenge_fake(
+            |_| ProbeAck {
+                protocol_version: ProtocolVersion { major: 1, minor: 0 },
+                agent_version: "0.1.0".to_owned(),
+                boot_id: Some("boot".to_owned()),
+                proof: None,
+            },
+            Some("boot"),
+        )
+        .await;
+        assert!(matches!(probe_error(result), ProbeError::MissingProof(_)));
+
+        let (result, _) = challenge_fake(
+            |nonce| ProbeAck::answer(&TOKEN, &nonce, "0.1.0", None),
+            Some("boot"),
+        )
+        .await;
+        assert_eq!(probe_error(result), ProbeError::OtherBoot { found: None });
+
+        let (result, _) = challenge_fake(
+            |nonce| ProbeAck::answer(&TOKEN, &nonce, "0.1.0", Some("old".to_owned())),
+            Some("boot"),
+        )
+        .await;
+        assert_eq!(
+            probe_error(result),
+            ProbeError::OtherBoot {
+                found: Some("old".to_owned()),
+            },
+        );
+    }
+
+    #[test]
+    fn nonces_are_fresh() {
+        assert_ne!(random_nonce().unwrap(), random_nonce().unwrap());
     }
 
     #[test]

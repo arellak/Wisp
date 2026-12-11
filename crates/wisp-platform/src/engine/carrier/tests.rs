@@ -63,8 +63,15 @@ fn running_health() -> Health {
 }
 
 fn hello(major: u16) -> AgentMessage {
+    hello_version(ProtocolVersion {
+        major,
+        minor: PROTOCOL_VERSION.minor,
+    })
+}
+
+fn hello_version(protocol_version: ProtocolVersion) -> AgentMessage {
     AgentMessage::Hello(AgentHello {
-        protocol_version: ProtocolVersion { major, minor: 0 },
+        protocol_version,
         agent_version: "0.1.0".to_owned(),
         boot_id: Some("boot".to_owned()),
     })
@@ -231,7 +238,7 @@ async fn an_incompatible_agent_is_refused() {
     });
     let (outbox, _writer) = wire::spawn_writer(agent_out);
     outbox
-        .send(Frame::control(&hello(2)).unwrap())
+        .send(Frame::control(&hello_version(ProtocolVersion { major: 2, minor: 0 })).unwrap())
         .await
         .unwrap();
     match link.handshake(Instant::now() + LIMIT).await {
@@ -283,6 +290,45 @@ async fn hvsocket_without_a_listener_fails_the_start() {
         link.wait_ready(Instant::now() + LIMIT).await,
         Err(AgentError::Transport(TransportError::Discovery(_))),
     ));
+}
+
+#[tokio::test]
+async fn an_agent_without_probe_proofs_is_never_probed() {
+    let old = ProtocolVersion { major: 1, minor: 0 };
+    for (transport, falls_back) in [
+        (EngineTransport::Hvsocket, false),
+        (EngineTransport::Auto, true),
+    ] {
+        let settings = AgentSettings {
+            transport,
+            ..stdio_settings()
+        };
+        let (mut link, mut agent) = start(settings, hello_version(old)).await;
+        let HostMessage::Config(config) = agent.message().await else {
+            panic!("expected config");
+        };
+        agent
+            .send(&AgentMessage::Ready(Ready {
+                vsock_port: config.vsock_port,
+                health: running_health(),
+            }))
+            .await;
+        let result = link.wait_ready(Instant::now() + LIMIT).await;
+        if falls_back {
+            result.unwrap();
+            assert_eq!(
+                link.transport().unwrap().kind(),
+                super::super::TransportKind::StdioMux,
+            );
+        } else {
+            match result {
+                Err(AgentError::Transport(TransportError::Discovery(message))) => {
+                    assert!(message.contains("protocol 1.0"), "{message}");
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
 }
 
 #[tokio::test]

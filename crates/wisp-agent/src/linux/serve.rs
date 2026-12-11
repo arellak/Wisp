@@ -13,7 +13,7 @@ use tokio::{
 use wisp_agent_proto::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ApplyMode, ComponentState,
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
-    PROTOCOL_VERSION, ProbeAck, Ready, Reply, Request, RequestId, Stats, Target, Token, Versions,
+    PROTOCOL_VERSION, Ready, Reply, Request, RequestId, Stats, Target, Token, Versions,
     daemon::{DATA_ROOT, DOCKER_SOCKET},
 };
 
@@ -29,6 +29,7 @@ use crate::{
     cgroup::{CgroupError, Cgroups, own_cgroup},
     control_auth::{SecretError, SecretSource},
     daemon_file::DaemonFile,
+    data_preamble::ProbeIdentity,
     log::Logger,
     streams::{Connector, Streams},
     supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
@@ -361,14 +362,11 @@ impl Agent {
         engine.daemon = config.engine.daemon.clone();
 
         if let Some(port) = config.vsock_port {
-            let ack = ProbeAck {
-                protocol_version: PROTOCOL_VERSION,
+            let identity = ProbeIdentity {
                 agent_version: VERSION.to_owned(),
                 boot_id: self.boot_id.clone(),
-            }
-            .encode()
-            .map_err(|e| AgentError::new(AgentErrorCode::Internal, e.to_string()))?;
-            match vsock::listen(port, config.token.clone(), ack, self.logger.clone()) {
+            };
+            match vsock::listen(port, config.token.clone(), identity, self.logger.clone()) {
                 Ok(task) => {
                     engine.vsock = Some(task);
                     engine.vsock_port = Some(port);

@@ -14,8 +14,8 @@ use tokio::{
 use tracing::{debug, error, info, trace, warn};
 use wisp_agent_proto::{
     AgentConfig, AgentHello, AgentMessage, EngineSettings, Event, Frame, FrameKind, Health,
-    HostMessage, Limits, LogLevel, LogLine, PROTOCOL_VERSION, Ready, Reply, Request, RequestId,
-    TOKEN_LEN, Token,
+    HostMessage, Limits, LogLevel, LogLine, PROBE_PROOF_VERSION, PROTOCOL_VERSION, Ready, Reply,
+    Request, RequestId, TOKEN_LEN, Token,
 };
 use wisp_core::{ByteSize, Config, config::EngineTransport};
 
@@ -149,6 +149,13 @@ async fn choose_transport(
         return Ok(stdio());
     }
     let found = match ready.vsock_port {
+        Some(_) if !started.hello.protocol_version.supports(PROBE_PROOF_VERSION) => {
+            Err(TransportError::Discovery(format!(
+                "wisp-agent {} speaks protocol {}, but discovery needs {PROBE_PROOF_VERSION}, \
+                 where the agent proves the token before wispd sends it",
+                started.hello.agent_version, started.hello.protocol_version,
+            )))
+        }
         Some(port) => {
             hv_socket(
                 port,

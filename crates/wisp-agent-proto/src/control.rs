@@ -12,9 +12,12 @@ use crate::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
+/// The first version whose agent answers a probe with a proof of the token instead of
+/// expecting the token itself (GH-24).
+pub const PROBE_PROOF_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
     pub major: u16,
     pub minor: u16,
@@ -23,6 +26,11 @@ pub struct ProtocolVersion {
 impl ProtocolVersion {
     pub fn is_compatible_with(self, other: Self) -> bool {
         self.major == other.major
+    }
+
+    /// Same major and at least `feature`'s minor.
+    pub fn supports(self, feature: Self) -> bool {
+        self.is_compatible_with(feature) && self >= feature
     }
 }
 

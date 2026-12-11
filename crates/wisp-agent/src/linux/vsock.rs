@@ -3,30 +3,30 @@
 use std::{io, sync::Arc, time::Duration};
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional_with_sizes},
+    io::copy_bidirectional_with_sizes,
     net::UnixStream,
     task::{JoinHandle, JoinSet},
-    time::{sleep, timeout},
+    time::sleep,
 };
 use tokio_vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockAddr, VsockListener, VsockStream};
-use wisp_agent_proto::{PREAMBLE_LEN, Preamble, PreambleKind, Token, daemon::DOCKER_SOCKET};
+use wisp_agent_proto::{Token, daemon::DOCKER_SOCKET};
 
 use crate::{
     control_auth::{CONTROL_AUTH_TIMEOUT, authenticate},
+    data_preamble::{self, Accepted, PREAMBLE_TIMEOUT, ProbeIdentity},
     log::Logger,
 };
 
-const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(2);
 const COPY_BUFFER: usize = 256 * 1024;
 
 pub fn listen(
     port: u32,
     token: Token,
-    probe_ack: Vec<u8>,
+    identity: ProbeIdentity,
     logger: Logger,
 ) -> io::Result<JoinHandle<()>> {
     let listener = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, port))?;
-    let shared = Arc::new((token, probe_ack));
+    let shared = Arc::new((token, identity));
     Ok(tokio::spawn(async move {
         loop {
             match listener.accept().await {
@@ -48,36 +48,16 @@ pub fn listen(
     }))
 }
 
-async fn serve_connection(mut stream: VsockStream, shared: Arc<(Token, Vec<u8>)>) {
-    let (token, probe_ack) = &*shared;
-    let mut preamble = [0; PREAMBLE_LEN];
-    if !matches!(
-        timeout(PREAMBLE_TIMEOUT, stream.read_exact(&mut preamble)).await,
-        Ok(Ok(_)),
-    ) {
+async fn serve_connection(mut stream: VsockStream, shared: Arc<(Token, ProbeIdentity)>) {
+    let (token, identity) = &*shared;
+    let accepted = data_preamble::accept(&mut stream, token, identity, PREAMBLE_TIMEOUT).await;
+    if !matches!(accepted, Ok(Accepted::Data)) {
         return;
     }
-    let Ok(preamble) = Preamble::decode(&preamble) else {
+    let Ok(mut docker) = UnixStream::connect(DOCKER_SOCKET).await else {
         return;
     };
-    if !token.ct_eq(&preamble.token) {
-        return;
-    }
-    match preamble.kind {
-        PreambleKind::Probe => {
-            let _ = stream.write_all(probe_ack).await;
-            let _ = AsyncWriteExt::shutdown(&mut stream).await;
-        }
-        PreambleKind::Control => {}
-        PreambleKind::Data => {
-            let Ok(mut docker) = UnixStream::connect(DOCKER_SOCKET).await else {
-                return;
-            };
-            let _ =
-                copy_bidirectional_with_sizes(&mut stream, &mut docker, COPY_BUFFER, COPY_BUFFER)
-                    .await;
-        }
-    }
+    let _ = copy_bidirectional_with_sizes(&mut stream, &mut docker, COPY_BUFFER, COPY_BUFFER).await;
 }
 
 /// For `--control vsock:<port>`: the first host connection that presents the control secret

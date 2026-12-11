@@ -4,6 +4,7 @@
 pub mod control;
 pub mod daemon;
 mod duration;
+mod hmac;
 pub mod mux;
 pub mod preamble;
 mod token;
@@ -12,8 +13,8 @@ pub use control::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ComponentHealth,
     ComponentState, CpuStats, DiskStats, EngineSettings, Event, Exit, ExitReason, Health,
     HostMessage, Limits, LimitsError, LogLevel, LogLine, LogSource, MemoryStats, Outcome,
-    PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode, ReclaimReport, Reply, Request,
-    RequestId, Stats, Versions,
+    PROBE_PROOF_VERSION, PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode, ReclaimReport,
+    Reply, Request, RequestId, Stats, Versions,
 };
 pub use daemon::{ApplyMode, DaemonChange, DaemonConfigError, DaemonSettings, OwnedKey};
 pub use mux::{
@@ -21,6 +22,7 @@ pub use mux::{
     MAX_DATA_LEN, MAX_PAYLOAD_LEN, MuxError, ResetCode, StreamId, Target, check_magic,
 };
 pub use preamble::{
-    PREAMBLE_LEN, PREAMBLE_MAGIC, PROBE_ACK_MAGIC, Preamble, PreambleError, PreambleKind, ProbeAck,
+    PREAMBLE_LEN, PREAMBLE_MAGIC, PROBE_ACK_MAGIC, PROBE_NONCE_LEN, Preamble, PreambleError,
+    PreambleKind, ProbeAck, ProbeError, ProbeNonce, ProbeProof,
 };
 pub use token::{ParseTokenError, TOKEN_LEN, Token};

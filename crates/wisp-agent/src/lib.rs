@@ -6,6 +6,7 @@ pub mod carrier;
 pub mod cgroup;
 pub mod control_auth;
 pub mod daemon_file;
+pub mod data_preamble;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod log;
