@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 wisp-agent-proto = { path = "crates/wisp-agent-proto" }
 wisp-core = { path = "crates/wisp-core" }
+wisp-doctor = { path = "crates/wisp-doctor" }
 wisp-engine = { path = "crates/wisp-engine" }
 wisp-ipc = { path = "crates/wisp-ipc" }
 wisp-migrate = { path = "crates/wisp-migrate" }

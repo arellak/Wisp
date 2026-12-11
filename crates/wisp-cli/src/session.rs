@@ -1,5 +1,7 @@
 use anyhow::Context as _;
-use wisp_core::{ErrorCode, HasErrorCode, Paths};
+use wisp_core::{HasErrorCode, Paths};
+use wisp_doctor::Target;
+pub use wisp_doctor::hint_for_code;
 use wisp_ipc::{
     Client, ClientError, Connected, DEFAULT_DOCKER_PIPE, DaemonLauncher, Endpoint, LaunchError,
     PeerInfo, launcher::LAUNCH_WAIT,
@@ -55,6 +57,16 @@ impl Session {
         }
     }
 
+    pub fn doctor_target(&self) -> Target {
+        Target {
+            endpoint: self.endpoint.clone(),
+            docker_pipe: self.docker_pipe.clone(),
+            distro: self.distro.clone(),
+            paths: self.paths.clone(),
+            client: CLIENT_NAME,
+        }
+    }
+
     pub async fn connect_or_launch(&self) -> Result<Client, LaunchError> {
         let launcher = DaemonLauncher::next_to_current_exe(self.endpoint_name.clone());
         let (client, connected) = wisp_ipc::connect_or_launch(
@@ -82,28 +94,6 @@ pub fn hint(error: &anyhow::Error) -> Option<&'static str> {
     match error.downcast_ref::<LaunchError>()? {
         LaunchError::NoDaemon => Some("Reinstall Wisp, or start wispd yourself."),
         other => hint_for_code(other.code()),
-    }
-}
-
-pub fn hint_for_code(code: ErrorCode) -> Option<&'static str> {
-    match code {
-        ErrorCode::IpcUnavailable => Some("Run `wisp start` to start wispd."),
-        ErrorCode::IpcVersionMismatch => {
-            Some("wisp and wispd come from different Wisp versions; reinstall Wisp.")
-        }
-        ErrorCode::IpcTimeout => Some("wispd is busy or hangs; see `wisp logs --daemon`."),
-        ErrorCode::PermissionDenied => Some(
-            "The control pipe belongs to another account. Sign out other sessions that run Wisp.",
-        ),
-        ErrorCode::EngineFailed | ErrorCode::EngineStartTimeout | ErrorCode::AgentProtocol => {
-            Some("See `wisp logs --engine`, and run `wisp doctor`.")
-        }
-        ErrorCode::WslMissing
-        | ErrorCode::WslTooOld
-        | ErrorCode::VirtualizationDisabled
-        | ErrorCode::DistroMissing
-        | ErrorCode::Conflict => Some("Run `wisp doctor` for details."),
-        _ => None,
     }
 }
 

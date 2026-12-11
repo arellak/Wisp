@@ -7,6 +7,7 @@ use wisp_core::{
 };
 use wisp_gui::app::{self, Options};
 use wisp_ipc::{GuiPage, docker_pipe::DEFAULT_DOCKER_PIPE};
+use wisp_platform::wsl::DistroName;
 
 #[derive(Parser)]
 #[command(version, about = "Wisp desktop app")]
@@ -17,6 +18,9 @@ struct Args {
     /// Read Docker resources from \\.\pipe\<name> instead of wisp_engine
     #[arg(long, env = "WISP_DOCKER_PIPE", default_value = DEFAULT_DOCKER_PIPE, hide = true)]
     docker_pipe: String,
+    /// The WSL distro wispd manages, for the health checks
+    #[arg(long, env = "WISP_DISTRO", hide = true)]
+    distro: Option<String>,
     /// Do not start wispd when it is not running
     #[arg(long)]
     no_start_daemon: bool,
@@ -29,6 +33,10 @@ struct Args {
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let paths = Paths::from_env()?;
+    let distro = match &args.distro {
+        Some(name) => DistroName::new(name)?,
+        None => DistroName::default(),
+    };
     let _log = logging::init(LogOptions {
         app: LogApp::Gui,
         dir: Some(paths.logs_dir()),
@@ -41,6 +49,7 @@ fn main() -> anyhow::Result<()> {
         docker_pipe: args.docker_pipe,
         start_daemon: !args.no_start_daemon,
         page: args.page,
+        distro,
     })?;
     Ok(())
 }

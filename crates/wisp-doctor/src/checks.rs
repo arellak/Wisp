@@ -5,11 +5,13 @@ use wisp_core::EngineState;
 use wisp_engine::context::{WISP_CONTEXT, WISP_ENGINE_HOST};
 use wisp_platform::{probe::PipeState, wsl::WslError};
 
-use super::facts::{
-    DaemonFacts, DockerCliFacts, DockerConfigFacts, DockerDesktopFacts, Facts, PingFacts,
-    PipeFacts, Problem, Registration,
+use crate::{
+    context::{ContextReport, Source},
+    facts::{
+        DaemonFacts, DockerCliFacts, DockerConfigFacts, DockerDesktopFacts, Facts, PingFacts,
+        PipeFacts, Problem, Registration,
+    },
 };
-use crate::context::{ContextReport, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]

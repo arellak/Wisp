@@ -1,0 +1,50 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+
+export component ActionRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    in property <string> action;
+    in property <string> icon;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.title;
+    accessible-description: root.description;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.description;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            text: root.action;
+            icon: root.icon;
+            kind: root.kind;
+            enabled: root.enabled;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}

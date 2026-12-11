@@ -101,6 +101,7 @@ export component AppWindow inherits Window {
     callback copy-container-inspect();
     callback container-inspect-toggled(row: int);
     callback theme-dark-changed(dark: bool);
+    callback page-changed(page: Page);
 
     changed dark-theme => {
         root.theme-dark-changed(root.dark-theme);
@@ -112,6 +113,7 @@ export component AppWindow inherits Window {
         if root.page != Page.compose && ComposeState.detail.open {
             ComposeState.close-project();
         }
+        root.page-changed(root.page);
     }
 
     property <bool> confirm-stop;

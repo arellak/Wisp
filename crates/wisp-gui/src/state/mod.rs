@@ -15,6 +15,7 @@ pub mod resources;
 pub mod run_form;
 pub mod store;
 pub mod timestamp;
+pub mod troubleshoot;
 pub mod volumes;
 pub mod window;
 

@@ -3,8 +3,11 @@ pub mod clipboard;
 pub mod compose;
 pub mod daemon;
 pub mod docker;
+pub mod folder;
 pub mod ipc;
 pub mod terminal;
+pub mod troubleshoot;
 
 pub use daemon::DaemonLauncher;
 pub use ipc::{Command, EngineAction, IpcOptions, Sink, Update};
+pub use troubleshoot::{TroubleshootCommand, TroubleshootUpdate};

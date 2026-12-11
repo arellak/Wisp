@@ -43,6 +43,8 @@ tokio = { workspace = true, features = [
 ] }
 tracing.workspace = true
 wisp-core.workspace = true
+wisp-doctor.workspace = true
+wisp-engine.workspace = true
 wisp-ipc.workspace = true
 wisp-platform.workspace = true
 
@@ -51,6 +53,7 @@ slint-build = "~1.19"
 
 [dev-dependencies]
 tempfile.workspace = true
+wisp-doctor = { workspace = true, features = ["fixtures"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

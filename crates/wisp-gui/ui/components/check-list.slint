@@ -1,0 +1,77 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { CheckFix, CheckRow } from "../globals/troubleshoot.slint";
+import { Button } from "button.slint";
+import { StatusBadge } from "status-badge.slint";
+
+component CheckItem inherits HorizontalLayout {
+    in property <CheckRow> item;
+    callback fix(fix: CheckFix);
+
+    spacing: Theme.space-m;
+    padding-top: Theme.space-xs;
+    padding-bottom: Theme.space-xs;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.title + ": " + root.item.status;
+    accessible-description: root.item.summary;
+
+    VerticalLayout {
+        width: 72px;
+        alignment: start;
+        StatusBadge {
+            text: root.item.status;
+            tone: root.item.tone;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.item.title;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.item.summary;
+            color: Theme.fg;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+        if root.item.hint != "": Text {
+            text: root.item.hint;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    if root.item.fix != CheckFix.none: VerticalLayout {
+        alignment: start;
+        Button {
+            text: root.item.fix-label;
+            kind: ButtonKind.secondary;
+            clicked => {
+                root.fix(root.item.fix);
+            }
+        }
+    }
+}
+
+export component CheckList inherits VerticalLayout {
+    in property <[CheckRow]> rows;
+    callback fix(fix: CheckFix);
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Health checks";
+
+    for row in root.rows: CheckItem {
+        item: row;
+        fix(fix) => {
+            root.fix(fix);
+        }
+    }
+}

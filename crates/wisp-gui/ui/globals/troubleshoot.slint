@@ -1,0 +1,42 @@
+import { StatusTone } from "../theme.slint";
+
+export enum CheckFix { none, use-context, start-daemon, restart-engine }
+
+export struct CheckRow {
+    title: string,
+    status: string,
+    tone: StatusTone,
+    summary: string,
+    hint: string,
+    fix: CheckFix,
+    fix-label: string,
+}
+
+export struct DoctorState {
+    running: bool,
+    ran: bool,
+    summary: string,
+    tone: StatusTone,
+}
+
+export struct BundleState {
+    running: bool,
+    path: string,
+    entries: string,
+    error: string,
+}
+
+export enum Folder { logs, diagnostics }
+
+export global TroubleshootData {
+    in property <DoctorState> doctor;
+    in property <[CheckRow]> checks;
+    in property <BundleState> bundle;
+    callback run-checks();
+    callback fix(fix: CheckFix);
+    callback restart-engine();
+    callback restart-daemon();
+    callback reset-settings();
+    callback create-bundle();
+    callback open-folder(folder: Folder);
+}

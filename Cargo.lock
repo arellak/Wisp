@@ -6129,6 +6129,7 @@ dependencies = [
  "tracing",
  "wisp-agent-proto",
  "wisp-core",
+ "wisp-doctor",
  "wisp-engine",
  "wisp-ipc",
  "wisp-migrate",
@@ -6150,6 +6151,24 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "wisp-agent-proto",
+]
+
+[[package]]
+name = "wisp-doctor"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "wisp-core",
+ "wisp-engine",
+ "wisp-ipc",
+ "wisp-platform",
+ "zip",
 ]
 
 [[package]]
@@ -6185,6 +6204,8 @@ dependencies = [
  "tokio",
  "tracing",
  "wisp-core",
+ "wisp-doctor",
+ "wisp-engine",
  "wisp-ipc",
  "wisp-platform",
 ]

@@ -6,21 +6,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode};
+use wisp_core::{Config, EngineState, HasErrorCode, Paths};
 use wisp_engine::context::{self, ConfigFile};
+use wisp_ipc::{Client, ClientError, Endpoint, PeerInfo};
 use wisp_platform::{
     probe::{self, PipeState, ProcessEntry},
     wsl::{self, DistroName, WslError, cli},
 };
 
-use super::{
+use crate::{
     checks::is_docker_desktop_process,
+    docker_api,
     facts::{
         DaemonFacts, DistroFacts, DockerCliFacts, DockerConfigFacts, DockerDesktopFacts, Facts,
         PingFacts, PipeFacts, Problem, Registration,
     },
 };
-use crate::{docker_api, session::Session};
 
 #[cfg(windows)]
 const EXE_SUFFIX: &str = ".exe";
@@ -28,7 +29,30 @@ const EXE_SUFFIX: &str = ".exe";
 const EXE_SUFFIX: &str = "";
 const DEFAULT_ENGINE_PIPE: &str = "docker_engine";
 
-pub async fn gather(session: &Session) -> Facts {
+/// The Wisp installation to check: the CLI and the GUI point it at a test instance with their
+/// hidden flags.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub endpoint: Endpoint,
+    pub docker_pipe: String,
+    pub distro: DistroName,
+    pub paths: Paths,
+    /// The client name wispd sees in the handshake.
+    pub client: &'static str,
+}
+
+impl Target {
+    /// `None` when wispd is not running.
+    pub async fn connect(&self) -> Result<Option<Client>, ClientError> {
+        match Client::connect(&self.endpoint, PeerInfo::new(self.client)).await {
+            Ok(client) => Ok(Some(client)),
+            Err(ClientError::Unavailable { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+pub async fn gather(session: &Target) -> Facts {
     let install_dir = session.paths.distro_dir();
     let (wsl_info, registration, daemon) = tokio::join!(
         wsl::detect(),
@@ -67,8 +91,7 @@ pub async fn gather(session: &Session) -> Facts {
         daemon,
         engine_pipe,
         ping,
-        context: crate::context::report()
-            .map_err(|e| Problem::new(ErrorCode::Internal, format!("{e:#}"))),
+        context: crate::context::report().map_err(|e| Problem::new(e.code(), e.to_string())),
         docker_config: docker_config(),
         default_pipe: pipe(DEFAULT_ENGINE_PIPE, &processes),
         docker_desktop: docker_desktop(&processes),
@@ -97,7 +120,7 @@ async fn registration(distro: &DistroName, install_dir: &Path) -> Result<Registr
     }
 }
 
-async fn daemon(session: &Session) -> DaemonFacts {
+async fn daemon(session: &Target) -> DaemonFacts {
     let client = match session.connect().await {
         Ok(Some(client)) => client,
         Ok(None) => return DaemonFacts::NotRunning,
@@ -149,7 +172,7 @@ pub fn find_on_path(path_var: Option<&std::ffi::OsStr>, file: &str) -> Vec<PathB
         .collect()
 }
 
-fn docker_cli(session: &Session) -> DockerCliFacts {
+fn docker_cli(session: &Target) -> DockerCliFacts {
     let path = std::env::var_os("PATH");
     DockerCliFacts {
         on_path: find_on_path(path.as_deref(), &format!("docker{EXE_SUFFIX}")),

@@ -1,4 +1,4 @@
-//! What `wisp doctor` found on the machine, as plain data. [`super::checks`] turns it into
+//! What `wisp doctor` found on the machine, as plain data. [`crate::checks`] turns it into
 //! findings; tests build it by hand instead of probing the host.
 
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use wisp_platform::{
     wsl::{WslError, WslInfo},
 };
 
-use crate::{context::ContextReport, docker_api::Ping};
+use crate::{context::ContextReport, docker_api::Ping, hints::hint_for_code};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -44,7 +44,7 @@ impl From<&ClientError> for Problem {
         Self {
             code: error.code(),
             message: error.to_string(),
-            hint: crate::session::hint_for_code(error.code()).map(str::to_owned),
+            hint: hint_for_code(error.code()).map(str::to_owned),
         }
     }
 }

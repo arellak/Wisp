@@ -47,6 +47,9 @@ pub enum Command {
     Logs(LogsArgs),
     /// Check WSL, wispd, the engine and the docker setup
     Doctor(JsonArgs),
+    /// Write a diagnostics zip with logs, settings and versions, secrets redacted
+    #[command(alias = "diagnose")]
+    Diag(JsonArgs),
     /// Show or switch the docker context
     #[command(subcommand)]
     Context(ContextCommand),
@@ -268,6 +271,17 @@ mod tests {
             assert!(Cli::try_parse_from(["wisp", "autostart", action]).is_ok());
         }
         assert!(Cli::try_parse_from(["wisp", "autostart"]).is_err());
+    }
+
+    #[test]
+    fn diag_has_a_long_alias() {
+        for name in ["diag", "diagnose"] {
+            let cli = Cli::try_parse_from(["wisp", name, "--json"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Command::Diag(JsonArgs { json: true })
+            ));
+        }
     }
 
     #[test]

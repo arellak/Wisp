@@ -1,61 +1,226 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme, StatusTone } from "../theme.slint";
-import { EngineStatus, KeyValue, LogLine } from "../types.slint";
+import { ButtonKind, EngineStatus, KeyValue, LogLine } from "../types.slint";
+import { Folder, TroubleshootData } from "../globals/troubleshoot.slint";
+import { ActionRow } from "../components/action-row.slint";
 import { Button } from "../components/button.slint";
 import { Card } from "../components/card.slint";
+import { CheckList } from "../components/check-list.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { EmptyState } from "../components/empty-state.slint";
 import { Icons } from "../components/icon.slint";
 import { KeyValueList } from "../components/key-value-list.slint";
 import { LogView } from "../components/log-view.slint";
+import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
+import { Spinner } from "../components/spinner.slint";
 import { StatusBadge } from "../components/status-badge.slint";
 
-export component TroubleshootPage inherits VerticalLayout {
+export component TroubleshootPage inherits Rectangle {
     in property <EngineStatus> engine;
     in property <[KeyValue]> diagnostics;
     in property <[LogLine]> log-lines;
     callback retry-connection();
 
-    padding: Theme.space-xl;
-    spacing: Theme.space-l;
+    property <bool> confirm-restart;
+    property <bool> confirm-daemon;
+    property <bool> confirm-reset;
+
     accessible-role: AccessibleRole.main;
     accessible-label: "Troubleshoot";
 
-    PageHeader {
-        title: "Troubleshoot";
-        subtitle: "Connection details and daemon logs";
-        Button {
-            text: "Reconnect";
-            icon: Icons.refresh;
-            clicked => {
-                root.retry-connection();
-            }
-        }
-    }
-    Card {
-        title: "Connection";
-        HorizontalLayout {
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.space-xl;
+            spacing: Theme.space-l;
             alignment: start;
-            StatusBadge {
-                text: root.engine.daemon-online ? "wispd connected" : "wispd not connected";
-                tone: root.engine.daemon-online ? StatusTone.success : root.engine.tone;
+
+            PageHeader {
+                title: "Troubleshoot";
+                subtitle: "Health checks, logs and repairs";
+                Button {
+                    text: "Reconnect";
+                    icon: Icons.refresh;
+                    clicked => {
+                        root.retry-connection();
+                    }
+                }
+                Button {
+                    text: "Run checks";
+                    icon: Icons.check;
+                    kind: ButtonKind.primary;
+                    enabled: !TroubleshootData.doctor.running;
+                    clicked => {
+                        TroubleshootData.run-checks();
+                    }
+                }
+            }
+            Card {
+                title: "Health checks";
+                if TroubleshootData.doctor.running: Spinner {
+                    label: "Checking WSL, wispd, the engine and the docker setup";
+                }
+                if !TroubleshootData.doctor.running && TroubleshootData.doctor.ran: HorizontalLayout {
+                    alignment: start;
+                    StatusBadge {
+                        text: TroubleshootData.doctor.summary;
+                        tone: TroubleshootData.doctor.tone;
+                    }
+                }
+                CheckList {
+                    rows: TroubleshootData.checks;
+                    fix(fix) => {
+                        TroubleshootData.fix(fix);
+                    }
+                }
+            }
+            Card {
+                title: "Actions";
+                ActionRow {
+                    title: "Restart the engine";
+                    description: "Stops and starts the engine distro. Running containers stop.";
+                    action: "Restart engine";
+                    icon: Icons.refresh;
+                    enabled: root.engine.can-stop;
+                    clicked => {
+                        root.confirm-restart = true;
+                    }
+                }
+                ActionRow {
+                    title: "Restart wispd";
+                    description: "Stops the engine and the daemon, then starts the daemon again.";
+                    action: "Restart wispd";
+                    icon: Icons.refresh;
+                    enabled: root.engine.daemon-online;
+                    clicked => {
+                        root.confirm-daemon = true;
+                    }
+                }
+                ActionRow {
+                    title: "Reset settings";
+                    description: "Writes the default config.toml. Images, containers and volumes stay.";
+                    action: "Reset settings";
+                    kind: ButtonKind.danger;
+                    enabled: root.engine.daemon-online;
+                    clicked => {
+                        root.confirm-reset = true;
+                    }
+                }
+                ActionRow {
+                    title: "Diagnostics bundle";
+                    description: "A zip with logs, settings, versions and the health checks, secrets redacted.";
+                    action: "Create bundle";
+                    icon: Icons.download;
+                    enabled: !TroubleshootData.bundle.running;
+                    clicked => {
+                        TroubleshootData.create-bundle();
+                    }
+                }
+                if TroubleshootData.bundle.running: Spinner {
+                    label: "Collecting diagnostics";
+                }
+                if TroubleshootData.bundle.path != "": HorizontalLayout {
+                    spacing: Theme.space-s;
+                    Notice {
+                        horizontal-stretch: 1;
+                        text: "Saved " + TroubleshootData.bundle.path + " (" + TroubleshootData.bundle.entries + ")";
+                        tone: StatusTone.info;
+                    }
+                    Button {
+                        text: "Show";
+                        icon: Icons.external;
+                        clicked => {
+                            TroubleshootData.open-folder(Folder.diagnostics);
+                        }
+                    }
+                }
+                if TroubleshootData.bundle.error != "": Notice {
+                    text: TroubleshootData.bundle.error;
+                    tone: StatusTone.danger;
+                }
+            }
+            Card {
+                title: "Connection";
+                HorizontalLayout {
+                    alignment: start;
+                    StatusBadge {
+                        text: root.engine.daemon-online ? "wispd connected" : "wispd not connected";
+                        tone: root.engine.daemon-online ? StatusTone.success : root.engine.tone;
+                    }
+                }
+                KeyValueList {
+                    items: root.diagnostics;
+                }
+            }
+            Card {
+                title: "Daemon and engine log";
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: "Open log folder";
+                        icon: Icons.external;
+                        clicked => {
+                            TroubleshootData.open-folder(Folder.logs);
+                        }
+                    }
+                }
+                if root.log-lines.length == 0: EmptyState {
+                    icon: Icons.troubleshoot;
+                    title: "No log lines";
+                    message: "Daemon and engine log lines appear here while the window is open.";
+                }
+                if root.log-lines.length > 0: LogView {
+                    label: "Daemon log";
+                    lines: root.log-lines;
+                    height: 280px;
+                }
             }
         }
-        KeyValueList {
-            items: root.diagnostics;
+    }
+
+    if root.confirm-restart: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Restart the engine?";
+        message: "Running containers stop; those with a restart policy start again.";
+        confirm-text: "Restart engine";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            root.confirm-restart = false;
+            TroubleshootData.restart-engine();
+        }
+        cancelled => {
+            root.confirm-restart = false;
         }
     }
-    Card {
-        title: "Daemon log";
-        vertical-stretch: 1;
-        if root.log-lines.length == 0: EmptyState {
-            icon: Icons.troubleshoot;
-            title: "No log lines";
-            message: "Daemon log lines appear here while the window is open.";
+    if root.confirm-daemon: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Restart wispd?";
+        message: "wispd stops the engine and exits, and the app starts it again. Running containers stop.";
+        confirm-text: "Restart wispd";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            root.confirm-daemon = false;
+            TroubleshootData.restart-daemon();
         }
-        if root.log-lines.length > 0: LogView {
-            label: "Daemon log";
-            lines: root.log-lines;
-            min-height: 200px;
+        cancelled => {
+            root.confirm-daemon = false;
+        }
+    }
+    if root.confirm-reset: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Reset all settings?";
+        message: "config.toml gets the defaults: memory and CPU limits, idle shutdown, theme and engine options. The engine picks them up at its next start.";
+        confirm-text: "Reset settings";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            root.confirm-reset = false;
+            TroubleshootData.reset-settings();
+        }
+        cancelled => {
+            root.confirm-reset = false;
         }
     }
 }

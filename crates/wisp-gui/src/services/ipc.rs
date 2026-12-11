@@ -10,7 +10,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 use wisp_core::{
-    EngineState,
+    Config, EngineState,
     config::WindowGeometry,
     resources::{EngineStats, OomEvent},
 };
@@ -23,6 +23,7 @@ use crate::{
         compose::ComposeUpdate,
         daemon::DaemonLauncher,
         docker::{ActionUpdate, DetailUpdate},
+        troubleshoot::TroubleshootUpdate,
     },
     state::{
         Connection, Offline, OfflineReason,
@@ -34,11 +35,14 @@ use crate::{
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
 const LAUNCH_POLL: Duration = Duration::from_millis(200);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+const RESTART_PAUSE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineAction {
     Start,
     Stop,
+    Restart,
 }
 
 impl EngineAction {
@@ -46,6 +50,7 @@ impl EngineAction {
         match self {
             Self::Start => "Could not start the engine",
             Self::Stop => "Could not stop the engine",
+            Self::Restart => "Could not restart the engine",
         }
     }
 }
@@ -56,6 +61,10 @@ pub enum Command {
     Engine(EngineAction),
     /// Hand space freed in the engine back to Windows (#40), best effort.
     TrimDisk,
+    /// Shut wispd down and start it again.
+    RestartDaemon,
+    /// Write the default config, keeping the window geometry.
+    ResetSettings,
     SaveWindow {
         geometry: WindowGeometry,
         done: SyncSender<()>,
@@ -78,6 +87,8 @@ pub enum Update {
     Compose(ComposeUpdate),
     Stats(Box<EngineStats>),
     Oom(OomEvent),
+    Config(Box<Config>),
+    Troubleshoot(TroubleshootUpdate),
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -92,6 +103,7 @@ pub struct IpcOptions {
 enum SessionEnd {
     Exit,
     Disconnected(Option<ClientError>),
+    Restart,
 }
 
 enum Wake {
@@ -110,6 +122,12 @@ pub async fn run(options: IpcOptions, mut commands: UnboundedReceiver<Command>, 
         let error = match connect(&options, launch).await {
             Ok(client) => match session(client, &mut commands, &sink).await {
                 SessionEnd::Exit => return,
+                SessionEnd::Restart => {
+                    info!("restarting wispd");
+                    launch = options.launcher.is_some();
+                    announce = true;
+                    continue;
+                }
                 SessionEnd::Disconnected(error) => {
                     info!("the connection to wispd ended");
                     error
@@ -235,6 +253,10 @@ async fn session(
                 },
                 Some(Command::Engine(action)) => spawn_action(client.clone(), action, sink.clone()),
                 Some(Command::TrimDisk) => spawn_trim(client.clone()),
+                Some(Command::RestartDaemon) => {
+                    return restart_daemon(&client, &mut states, sink).await;
+                }
+                Some(Command::ResetSettings) => spawn_reset(client.clone(), sink.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
                         warn!(error = %error, "cannot save the window geometry");
@@ -269,6 +291,49 @@ async fn next_event(subscription: &mut Option<Subscription>) -> Option<Event> {
     }
 }
 
+async fn restart_daemon(client: &Client, states: &mut Subscription, sink: &Sink) -> SessionEnd {
+    if let Err(error) = client.shutdown().await {
+        warn!(error = %error, "cannot shut wispd down");
+        sink(Update::Action(ActionUpdate::Failed {
+            title: "Could not restart wispd".to_owned(),
+            message: error.to_string(),
+        }));
+        return SessionEnd::Disconnected(Some(error));
+    }
+    sink(Update::Connection(Connection::Connecting));
+    let closed = async { while states.recv().await.is_some() {} };
+    if timeout(SHUTDOWN_WAIT, closed).await.is_err() {
+        warn!("wispd did not close the connection after shutdown");
+    }
+    sleep(RESTART_PAUSE).await;
+    SessionEnd::Restart
+}
+
+fn spawn_reset(client: Arc<Client>, sink: Sink) {
+    tokio::spawn(async move {
+        let reset = async {
+            let current = client.get_config().await?;
+            let mut config = Config::default();
+            config.ui.window = current.ui.window;
+            client.set_config(config.clone()).await?;
+            Ok::<_, ClientError>(config)
+        };
+        match reset.await {
+            Ok(config) => {
+                sink(Update::Config(Box::new(config)));
+                sink(Update::Action(ActionUpdate::Succeeded {
+                    title: "Settings reset".to_owned(),
+                    message: "config.toml has the defaults now.".to_owned(),
+                }));
+            }
+            Err(error) => sink(Update::Action(ActionUpdate::Failed {
+                title: "Could not reset the settings".to_owned(),
+                message: error.to_string(),
+            })),
+        }
+    });
+}
+
 /// The effective limits, for the settings that leave them at their defaults.
 fn spawn_stats(client: Arc<Client>, sink: Sink) {
     tokio::spawn(async move {
@@ -297,6 +362,7 @@ fn spawn_action(client: Arc<Client>, action: EngineAction, sink: Sink) {
         let result = match action {
             EngineAction::Start => client.start_engine().await,
             EngineAction::Stop => client.stop_engine().await,
+            EngineAction::Restart => client.restart_engine().await,
         };
         if let Err(error) = result {
             warn!(?action, error = %error, "engine action failed");
@@ -341,6 +407,13 @@ async fn wait_offline(
                     message: "wispd is not running".to_owned(),
                 }),
                 Some(Command::TrimDisk) => debug!("wispd is not running, not trimming the disk"),
+                Some(Command::RestartDaemon) => return Wake::Manual,
+                Some(Command::ResetSettings) => {
+                    sink(Update::Action(ActionUpdate::Failed {
+                        title: "wispd is not running".to_owned(),
+                        message: "Reconnect to start it, then try again.".to_owned(),
+                    }));
+                }
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = window::save_geometry_to_file(&options.config_file, geometry) {
                         warn!(error = %error, "cannot save the window geometry");

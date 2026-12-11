@@ -15,18 +15,21 @@ use tokio::sync::{
 };
 use tracing::{debug, warn};
 use wisp_core::{Config, EngineState, Paths, config::WindowGeometry};
+use wisp_doctor::Target;
 use wisp_ipc::{Endpoint, EndpointError, GuiPage};
+use wisp_platform::wsl::DistroName;
 
 use crate::{
     services::{
-        Command, DaemonLauncher, EngineAction, IpcOptions, Sink, Update,
+        Command, DaemonLauncher, EngineAction, IpcOptions, Sink, TroubleshootCommand, Update,
         compose::{self, ComposeCli, ComposeCommand, ComposeOptions, TokioRunner},
         docker::{
             self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
             DetailOptions, FeedOptions, Hooks, Request,
         },
-        ipc,
+        folder, ipc,
         terminal::TerminalLauncher,
+        troubleshoot,
     },
     state::{
         LogModel, StoreContext,
@@ -34,7 +37,7 @@ use crate::{
         navigation, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
     },
-    ui::AppWindow,
+    ui::{AppWindow, CheckFix, Folder, Page, TroubleshootData},
 };
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -57,6 +60,7 @@ pub struct Options {
     pub docker_pipe: String,
     pub start_daemon: bool,
     pub page: Option<GuiPage>,
+    pub distro: DistroName,
 }
 
 pub fn run(options: Options) -> Result<(), GuiError> {
@@ -77,8 +81,17 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         config_file: config_file.clone(),
         logs_dir: options.paths.logs_dir(),
         downloads_dir: downloads_dir(&options.paths.logs_dir()),
+        diag_dir: options.paths.diag_dir(),
+    };
+    let target = Target {
+        endpoint: endpoint.clone(),
+        docker_pipe: options.docker_pipe.clone(),
+        distro: options.distro.clone(),
+        paths: options.paths.clone(),
+        client: "wisp-gui",
     };
 
+    let (troubleshoot_sender, troubleshoot_commands) = unbounded_channel();
     let (request_sender, requests) = unbounded_channel();
     let (detail_sender, detail_commands) = unbounded_channel();
     let (compose_sender, compose_commands) = unbounded_channel();
@@ -92,6 +105,10 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             warn!("the services thread has stopped");
         }
     });
+    let folders = Folders {
+        logs: context.logs_dir.clone(),
+        diagnostics: context.diag_dir.clone(),
+    };
     let app = build_window(&config, &context, &send)?;
     if let Some(page) = options.page {
         app.set_page(navigation::ui_page(page));
@@ -121,12 +138,22 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             requests,
             detail: detail_commands,
             compose: compose_commands,
+            troubleshoot: troubleshoot_commands,
         },
         terminal,
         compose,
+        target,
         ui_sink(&app, context),
     )?;
     wire_callbacks(&app, &commands);
+    wire_pages(
+        &app,
+        &Senders {
+            commands: commands.clone(),
+            troubleshoot: troubleshoot_sender,
+        },
+        folders,
+    );
 
     app.run()?;
 
@@ -225,6 +252,7 @@ struct Channels {
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     compose: UnboundedReceiver<ComposeCommand>,
+    troubleshoot: UnboundedReceiver<TroubleshootCommand>,
 }
 
 /// Runs the wispd client, the Docker feed, the action service, the container detail service and
@@ -236,6 +264,7 @@ fn spawn_services(
     channels: Channels,
     terminal: TerminalLauncher,
     compose: ComposeCli,
+    target: Target,
     sink: Sink,
 ) -> Result<UnboundedSender<Command>, GuiError> {
     let (commands, receiver) = unbounded_channel();
@@ -277,6 +306,7 @@ fn spawn_services(
         requests,
         detail,
         compose: compose_commands,
+        troubleshoot: troubleshoot_commands,
     } = channels;
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
@@ -311,6 +341,7 @@ fn spawn_services(
                     running.clone(),
                     sink.clone(),
                 );
+                let troubleshoot = troubleshoot::run(target, troubleshoot_commands, sink.clone());
                 let feed = async move {
                     if let Some(api) = api {
                         docker::feed::run(api, FeedOptions::default(), running, feed_sink).await;
@@ -322,6 +353,7 @@ fn spawn_services(
                     actions,
                     details,
                     compose,
+                    troubleshoot,
                 );
             });
         })?;
@@ -363,6 +395,81 @@ fn wire_callbacks(app: &AppWindow, commands: &UnboundedSender<Command>) {
     app.on_retry_connection(send(|| Command::Reconnect));
     app.on_start_engine(send(|| Command::Engine(EngineAction::Start)));
     app.on_stop_engine(send(|| Command::Engine(EngineAction::Stop)));
+}
+
+struct Senders {
+    commands: UnboundedSender<Command>,
+    troubleshoot: UnboundedSender<TroubleshootCommand>,
+}
+
+impl Senders {
+    fn command(&self, command: Command) {
+        if self.commands.send(command).is_err() {
+            warn!("the IPC thread has stopped");
+        }
+    }
+
+    fn troubleshoot(&self, command: TroubleshootCommand) {
+        if self.troubleshoot.send(command).is_err() {
+            warn!("the troubleshoot service has stopped");
+        }
+    }
+}
+
+struct Folders {
+    logs: PathBuf,
+    diagnostics: PathBuf,
+}
+
+/// The health checks run on the first visit to Troubleshoot.
+fn page_shown(app: &AppWindow, senders: &Senders, page: Page) {
+    let doctor = app.global::<TroubleshootData>().get_doctor();
+    if page == Page::Troubleshoot && !doctor.ran && !doctor.running {
+        senders.troubleshoot(TroubleshootCommand::RunChecks);
+    }
+}
+
+fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
+    let senders = Rc::new(Senders {
+        commands: senders.commands.clone(),
+        troubleshoot: senders.troubleshoot.clone(),
+    });
+    page_shown(app, &senders, app.get_page());
+    let on = senders.clone();
+    let window = app.as_weak();
+    app.on_page_changed(move |page| {
+        if let Some(app) = window.upgrade() {
+            page_shown(&app, &on, page);
+        }
+    });
+
+    let troubleshoot = app.global::<TroubleshootData>();
+    let on = senders.clone();
+    troubleshoot.on_run_checks(move || on.troubleshoot(TroubleshootCommand::RunChecks));
+    let on = senders.clone();
+    troubleshoot.on_create_bundle(move || on.troubleshoot(TroubleshootCommand::CreateBundle));
+    let on = senders.clone();
+    troubleshoot.on_restart_engine(move || on.command(Command::Engine(EngineAction::Restart)));
+    let on = senders.clone();
+    troubleshoot.on_restart_daemon(move || on.command(Command::RestartDaemon));
+    let on = senders.clone();
+    troubleshoot.on_reset_settings(move || on.command(Command::ResetSettings));
+    let on = senders.clone();
+    troubleshoot.on_fix(move |fix| match fix {
+        CheckFix::UseContext => on.troubleshoot(TroubleshootCommand::UseWispContext),
+        CheckFix::StartDaemon => on.command(Command::Reconnect),
+        CheckFix::RestartEngine => on.command(Command::Engine(EngineAction::Restart)),
+        CheckFix::None => {}
+    });
+    troubleshoot.on_open_folder(move |which| {
+        let dir = match which {
+            Folder::Logs => &folders.logs,
+            Folder::Diagnostics => &folders.diagnostics,
+        };
+        if let Err(error) = folder::open(dir) {
+            warn!(error = %error, dir = %dir.display(), "cannot open the folder");
+        }
+    });
 }
 
 fn save_window(commands: &UnboundedSender<Command>, geometry: WindowGeometry) {

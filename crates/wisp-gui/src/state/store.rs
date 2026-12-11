@@ -20,7 +20,7 @@ use crate::{
         navigation, networks,
         pull::{PullPhase, PullView},
         resources::{Change, FeedStatus, Resources, format},
-        volumes,
+        troubleshoot, volumes,
     },
     ui::{
         self, AppWindow, FeedPhase, KeyValue, ResourceFeed, StatusTone, ThemePreference,
@@ -35,6 +35,8 @@ pub struct StoreContext {
     pub logs_dir: PathBuf,
     /// Where "Save" puts a container's log.
     pub downloads_dir: PathBuf,
+    /// Where diagnostics bundles go.
+    pub diag_dir: PathBuf,
 }
 
 impl StoreContext {
@@ -257,6 +259,8 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
             &oom_message(&oom),
             ToastAction::None,
         )),
+        Update::Config(config) => app.set_settings(model(details::settings(&config))),
+        Update::Troubleshoot(update) => troubleshoot::apply(app, update),
     }
 }
 

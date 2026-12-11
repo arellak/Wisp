@@ -116,6 +116,7 @@ pub fn context() -> StoreContext {
         config_file: "config.toml".into(),
         logs_dir: "logs".into(),
         downloads_dir: std::env::temp_dir().join("wisp-gui-test-downloads"),
+        diag_dir: std::env::temp_dir().join("wisp-gui-test-diag"),
     }
 }
 

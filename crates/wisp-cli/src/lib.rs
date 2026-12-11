@@ -2,8 +2,8 @@ pub mod autostart;
 pub mod cli;
 pub mod config;
 pub mod context;
+pub mod diag;
 pub mod disk;
-pub mod docker_api;
 pub mod doctor;
 pub mod engine;
 pub mod logs;
@@ -12,6 +12,8 @@ pub mod output;
 pub mod session;
 pub mod stats;
 pub mod status;
+
+pub use wisp_doctor::docker_api;
 
 use cli::{AutostartCommand, Cli, Command, ConfigCommand, ContextCommand, LogsArgs};
 use engine::EngineAction;
@@ -38,6 +40,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Stats(args) => stats::run(&session, &args).await?,
         Command::Logs(args) => logs(&session, &args)?,
         Command::Doctor(args) => return doctor::run(&session, args.json).await,
+        Command::Diag(args) => diag::run(&session, args.json).await?,
         Command::Context(ContextCommand::Use { name }) => context::use_context(&name)?,
         Command::Context(ContextCommand::Show(args)) => context::show(args.json)?,
         Command::Config(ConfigCommand::Get { key, json }) => {
