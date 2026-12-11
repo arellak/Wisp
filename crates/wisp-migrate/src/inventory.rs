@@ -29,6 +29,11 @@ pub struct EngineInfo {
 impl EngineInfo {
     pub fn is_docker_desktop(&self) -> bool {
         self.operating_system == "Docker Desktop"
+            || self
+                .operating_system
+                .strip_prefix("Docker Desktop (")
+                .and_then(|suffix| suffix.strip_suffix(')'))
+                .is_some_and(|suffix| !suffix.trim().is_empty() && !suffix.contains(['(', ')']))
     }
 
     pub fn api_at_least(&self, major: u32, minor: u32) -> bool {

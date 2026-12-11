@@ -131,7 +131,7 @@ fn detect_docker_desktop() -> DdDetection:
   pipe = \\.\pipe\dockerDesktopLinuxEngine exists ? that : (\\.\pipe\docker_engine exists ? that : none)
   if pipe:
       ping = GET /_ping ; info = GET /info
-      is_dd = info.OperatingSystem == "Docker Desktop" and info.OSType == "linux"
+      is_dd = is_docker_desktop(info.OperatingSystem) and info.OSType == "linux"
               and pipe is not Wisp's own (wispd may serve docker_engine, ADR-006)
       engine = {info.ServerVersion, ApiVersion, info.Driver, info.DockerRootDir, info.ID,
                 containerd_store = info.DriverStatus has "driver-type io.containerd.snapshotter.v1"}
@@ -152,7 +152,8 @@ fn detect_docker_desktop() -> DdDetection:
 
 ## 4. Talking to DD's engine
 
-- Use `npipe:////./pipe/dockerDesktopLinuxEngine`. This is the `desktop-linux` context, and it always reaches the Linux engine. `docker_engine` reaches the Windows engine when DD is in Windows-containers mode, and Wisp may serve `docker_engine` itself (#7). Fall back to `docker_engine` only when `/info` confirms `OperatingSystem == "Docker Desktop"` and `OSType == "linux"`.
+- Use `npipe:////./pipe/dockerDesktopLinuxEngine`. This is the `desktop-linux` context, and it always reaches the Linux engine. `docker_engine` reaches the Windows engine when DD is in Windows-containers mode, and Wisp may serve `docker_engine` itself (#7). Fall back to `docker_engine` only when `/info` confirms a Docker Desktop operating system and `OSType == "linux"`.
+- The Linux engine can report `Docker Desktop` or the same name followed by a parenthesized qualifier. Engine 24.0.7 (API 1.43) reported `Docker Desktop (containerized)` in [#103](https://github.com/arellak/Wisp/issues/103). A name like `Docker Desktop Clone` is a different engine. The Linux check remains separate.
 - `dockerDesktopEngine` and `dockerDesktopWindowsEngine` also exist. The `docker_cli` and `dockerBackend*` pipes are DD's private control APIs. **Do not use them.**
 - Use bollard `Docker::connect_with_named_pipe(...)` and negotiate the API version. The owner's engine is API 1.43, so the code must not depend on newer parameters (`platform` on `/images/get` and `/images/load` needs API ≥ 1.48, `manifests` on `/images/json` needs ≥ 1.47).
 - Starting DD: by default, ask the user to start it. With consent, Wisp can launch `"<install>\Docker Desktop.exe"` and poll `/_ping` for up to about 3 minutes. Never start an outdated DD *through its updater*.

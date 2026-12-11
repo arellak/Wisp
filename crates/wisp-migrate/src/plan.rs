@@ -839,6 +839,31 @@ mod tests {
     }
 
     #[test]
+    fn desktop_os_variants_control_the_foreign_engine_warning() {
+        let mut source = inventory("DD", Vec::new(), Vec::new());
+        let target = inventory("WISP", Vec::new(), Vec::new());
+        let state = MigrationState::new("DD", "WISP");
+        for (os, desktop) in [
+            ("Docker Desktop", true),
+            ("Docker Desktop (containerized)", true),
+            ("Docker Desktop (WSL 2)", true),
+            ("Alpine Linux v3.22", false),
+            ("Docker Desktop Clone", false),
+            ("Docker Desktop ()", false),
+            ("Docker Desktop (containerized) Clone", false),
+            ("Docker Desktop (unfinished", false),
+        ] {
+            source.info.operating_system = os.to_owned();
+            assert_eq!(source.info.is_docker_desktop(), desktop, "{os}");
+            let plan = Plan::compute(&source, &target, &state, &Selection::default()).unwrap();
+            let foreign = plan.warnings.iter().any(|warning| {
+                matches!(warning, PlanWarning::NotDockerDesktop { operating_system } if operating_system == os)
+            });
+            assert_eq!(foreign, !desktop, "{os}");
+        }
+    }
+
+    #[test]
     fn the_same_engine_and_windows_engines_are_refused() {
         let source = inventory("SAME", Vec::new(), Vec::new());
         let state = MigrationState::new("SAME", "SAME");
