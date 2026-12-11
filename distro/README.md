@@ -35,28 +35,32 @@ There is no OpenRC and no systemd.
    - checks that `wisp-agent --version` runs
    - copies the overlay and renders `/etc/wisp-release`
    - deletes man pages, docs, apk caches and logs, the staged inputs and WSL's generated `resolv.conf`, `hosts` and `hostname`
-6. It terminates the distro and runs `wsl --export --format tar.gz` into `dist/`.
-7. It unregisters the build distro and deletes its directory. This also happens on errors and on Ctrl+C. A run killed hard (for example from Task Manager) can leave a `wisp-build-*` distro behind. The next run warns about it, and `wsl --unregister <name>` removes it.
-8. It writes `dist/wisp-distro-<version>.manifest.txt` and prints the size and SHA256.
+6. It terminates the distro and runs `wsl --export --format tar` into the build directory.
+7. It rewrites the export as `dist/wisp-distro-<version>.tar.gz` (`xtask/src/distro/normalize.rs`):
+   - It drops what WSL adds to every distro and the recipe does not contain: `/init` (an empty mount point for WSL's init), `/lost+found`, and the mount points below `/mnt` (`/mnt/<drive>`, `/mnt/wsl`, `/mnt/wslg`) and `/tmp` (`/tmp/.X11-unix`). `/mnt` and `/tmp` stay. WSL creates the rest again at import and boot, and an image for another VM backend (#80) must not carry them.
+   - It sorts the entries by path and sets every timestamp to the commit time. The gzip header carries no name or time.
+   - It keeps file contents, modes, owners, device numbers, hard and symbolic links and extended attributes.
+8. It unregisters the build distro and deletes its directory. This also happens on errors and on Ctrl+C. A run killed hard (for example from Task Manager) can leave a `wisp-build-*` distro behind. The next run warns about it, and `wsl --unregister <name>` removes it.
+9. It writes `dist/wisp-distro-<version>.manifest.txt` and prints the size and SHA256.
 
 The tarball must stay at or below 120 MB (#22). The build fails if it is larger.
 
-Only steps 3, 6 and 7 depend on WSL (`xtask/src/distro/wsl_builder.rs`). The input stream (`xtask/src/distro/stage.rs`) and `setup.sh` work in any x86_64 Alpine root, and the result is a plain rootfs tarball. Another backend (#75) can therefore reuse the recipe and swap only the import/export part.
+Only steps 3, 6 and 8 depend on WSL (`xtask/src/distro/wsl_builder.rs`). The input stream (`xtask/src/distro/stage.rs`) and `setup.sh` work in any x86_64 Alpine root, and the result is a plain rootfs tarball. Another backend (#75) can therefore reuse the recipe and swap only the import/export part.
 
 ## Reproducibility
 
-The manifest has one line per file in the tarball: path, type, mode, owner, size and SHA256 (or the symlink target). It leaves out timestamps, and it lists hard links as regular files, so the tar order does not matter.
+Two builds of the same commit produce byte-identical tarballs, so their SHA256 matches. The manifest has one line per file in the tarball: path, type, mode, owner, size and SHA256 (or the symlink target). It leaves out timestamps, and it lists hard links as regular files, so it also compares tarballs from before the normalization.
 
 Run the build twice to check it:
 
 ```powershell
 cargo xtask build-distro
-cargo xtask build-distro --verify-reproducible   # fails if the file list or any hash differs
+cargo xtask build-distro --verify-reproducible   # fails if the file list, any hash or the tarball's SHA256 differs
 ```
 
-Without the flag, the build only reports whether the new manifest matches the previous one in the output directory.
+Without the flag, the build only reports whether the new manifest and tarball match the previous ones in the output directory.
 
-`/etc/wisp-release` uses the commit date, not the build time. It is stable for the same commit and gets a `-dirty` suffix while the work tree has changes. The empty mount points `/mnt/<drive>`, `/mnt/wsl`, `/mnt/wslg` and `/tmp/.X11-unix` are created by WSL when the build distro boots. They reflect the build host's drive letters, and WSL recreates them on every start anyway.
+`/etc/wisp-release` uses the commit date, not the build time. It is stable for the same commit and gets a `-dirty` suffix while the work tree has changes.
 
 ## Bumping versions
 

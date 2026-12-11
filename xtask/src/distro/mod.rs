@@ -1,5 +1,6 @@
 mod agent;
 mod manifest;
+mod normalize;
 mod stage;
 mod versions;
 mod wsl_builder;
@@ -154,6 +155,7 @@ impl Output {
 enum Failure {
     OverBudget { size: u64 },
     NotReproducible { differences: usize },
+    BytesDiffer,
     NoBaseline,
 }
 
@@ -167,6 +169,10 @@ impl fmt::Display for Failure {
             Self::NotReproducible { differences } => write!(
                 f,
                 "the build is not reproducible: {differences} entries differ from the previous manifest",
+            ),
+            Self::BytesDiffer => write!(
+                f,
+                "the file list and hashes match the previous build, but the tarball's SHA256 differs",
             ),
             Self::NoBaseline => write!(
                 f,
@@ -183,16 +189,29 @@ enum Verdict {
     Reject(Failure),
 }
 
-fn judge(size: u64, differences: Option<usize>, verify_reproducible: bool) -> Verdict {
+/// The previous build's manifest and tarball, compared with this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Comparison {
+    differences: usize,
+    same_bytes: bool,
+}
+
+fn judge(size: u64, previous: Option<Comparison>, verify_reproducible: bool) -> Verdict {
     if size > MAX_TARBALL_BYTES {
         return Verdict::Reject(Failure::OverBudget { size });
     }
-    match differences {
-        Some(differences) if differences > 0 && verify_reproducible => {
+    if !verify_reproducible {
+        return Verdict::Publish;
+    }
+    match previous {
+        Some(Comparison { differences, .. }) if differences > 0 => {
             Verdict::Reject(Failure::NotReproducible { differences })
         }
-        None if verify_reproducible => Verdict::PublishThenFail(Failure::NoBaseline),
-        _ => Verdict::Publish,
+        Some(Comparison {
+            same_bytes: false, ..
+        }) => Verdict::Reject(Failure::BytesDiffer),
+        Some(_) => Verdict::Publish,
+        None => Verdict::PublishThenFail(Failure::NoBaseline),
     }
 }
 
@@ -209,16 +228,27 @@ fn finish(
         .ok()
         .map(|text| Manifest::parse(&text));
     let size = fs::metadata(&tarball.new)?.len();
+    let sha256 = sha256_file(&tarball.new)?;
+    let previous_sha256 = previous
+        .as_ref()
+        .and_then(|_| sha256_file(&tarball.path).ok());
 
     println!();
     println!("size      {:.1} MB ({size} bytes)", size as f64 / 1e6);
-    println!("sha256    {}", sha256_file(&tarball.new)?);
+    println!("sha256    {sha256}");
     println!("entries   {}", manifest.len());
 
     let differences = previous.map(|previous| previous.diff(&manifest));
     match &differences {
         Some(differences) if differences.is_empty() => {
             println!("reproducible: file list and hashes match the previous manifest");
+            match &previous_sha256 {
+                Some(previous) if *previous == sha256 => {
+                    println!("reproducible: the tarball is byte-identical to the previous build");
+                }
+                Some(previous) => println!("the tarball differs: previous sha256 {previous}"),
+                None => {}
+            }
         }
         Some(differences) => {
             println!(
@@ -237,11 +267,11 @@ fn finish(
         None => {}
     }
 
-    let verdict = judge(
-        size,
-        differences.as_ref().map(Vec::len),
-        verify_reproducible,
-    );
+    let comparison = differences.as_ref().map(|differences| Comparison {
+        differences: differences.len(),
+        same_bytes: previous_sha256.as_deref() == Some(sha256.as_str()),
+    });
+    let verdict = judge(size, comparison, verify_reproducible);
     match verdict {
         Verdict::Publish | Verdict::PublishThenFail(_) => {
             tarball.publish()?;
@@ -299,33 +329,54 @@ mod tests {
 
     const SMALL: u64 = 60 * 1000 * 1000;
 
+    const SAME: Option<Comparison> = Some(Comparison {
+        differences: 0,
+        same_bytes: true,
+    });
+
+    fn differing(differences: usize, same_bytes: bool) -> Option<Comparison> {
+        Some(Comparison {
+            differences,
+            same_bytes,
+        })
+    }
+
     #[test]
     fn matching_build_is_published() {
-        assert_eq!(judge(SMALL, Some(0), true), Verdict::Publish);
-        assert_eq!(judge(SMALL, Some(0), false), Verdict::Publish);
+        assert_eq!(judge(SMALL, SAME, true), Verdict::Publish);
+        assert_eq!(judge(SMALL, SAME, false), Verdict::Publish);
         assert_eq!(judge(MAX_TARBALL_BYTES, None, false), Verdict::Publish);
     }
 
     #[test]
     fn differing_build_keeps_the_baseline_only_when_verifying() {
         assert_eq!(
-            judge(SMALL, Some(3), true),
+            judge(SMALL, differing(3, false), true),
             Verdict::Reject(Failure::NotReproducible { differences: 3 }),
         );
-        assert_eq!(judge(SMALL, Some(3), false), Verdict::Publish);
+        assert_eq!(judge(SMALL, differing(3, false), false), Verdict::Publish);
+    }
+
+    #[test]
+    fn same_files_with_other_bytes_fail_verification() {
+        assert_eq!(
+            judge(SMALL, differing(0, false), true),
+            Verdict::Reject(Failure::BytesDiffer),
+        );
+        assert_eq!(judge(SMALL, differing(0, false), false), Verdict::Publish);
     }
 
     #[test]
     fn over_budget_build_is_never_published() {
         let size = MAX_TARBALL_BYTES + 1;
-        for (differences, verify) in [
+        for (previous, verify) in [
             (None, false),
             (None, true),
-            (Some(0), true),
-            (Some(2), false),
+            (SAME, true),
+            (differing(2, false), false),
         ] {
             assert_eq!(
-                judge(size, differences, verify),
+                judge(size, previous, verify),
                 Verdict::Reject(Failure::OverBudget { size }),
             );
         }

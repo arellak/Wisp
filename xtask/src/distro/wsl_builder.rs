@@ -3,8 +3,8 @@ use std::{path::Path, process::Stdio};
 use anyhow::{Context, bail};
 
 use super::{
-    check_interrupted,
-    stage::{self, Inputs, STAGE_DIR},
+    check_interrupted, normalize,
+    stage::{self, BuildInfo, Inputs, STAGE_DIR},
     step,
     versions::Versions,
 };
@@ -14,7 +14,8 @@ use crate::{
 };
 
 /// Runs the backend-neutral recipe (stage::write_inputs + distro/setup.sh) in a throwaway
-/// WSL distro and exports the result. The distro is unregistered when `distro` drops.
+/// WSL distro and exports the result, normalized. The distro is unregistered when `distro`
+/// drops.
 pub fn build(
     name: &str,
     work: &Path,
@@ -27,7 +28,8 @@ pub fn build(
     check_interrupted()?;
 
     step(&format!("upload inputs to {name}:{STAGE_DIR}"));
-    upload(distro.name(), versions, inputs)?;
+    let info = stage::build_info();
+    upload(distro.name(), versions, inputs, &info)?;
     check_interrupted()?;
 
     step(&format!("run distro/setup.sh in {name}"));
@@ -44,13 +46,33 @@ pub fn build(
 
     step(&format!("export {name}"));
     wsl::terminate(distro.name())?;
-    wsl::export(distro.name(), export_to, ExportFormat::TarGz)?;
+    let raw = work.join("export.tar");
+    wsl::export(distro.name(), &raw, ExportFormat::Tar)?;
+    check_interrupted()?;
+
+    step("normalize: drop WSL-injected paths, sort entries, fix timestamps");
+    let report = normalize::normalize(&raw, export_to, info.timestamp)?;
+    std::fs::remove_file(&raw).ok();
+    println!(
+        "    {} entries; dropped {}",
+        report.entries,
+        if report.dropped.is_empty() {
+            "nothing".to_owned()
+        } else {
+            report.dropped.join(", ")
+        },
+    );
     check_interrupted()
 }
 
 /// Streams the inputs over stdin instead of reading them through /mnt/<drive>, which
 /// depends on WSL drive automounting and drive-letter paths.
-fn upload(distro: &str, versions: &Versions, inputs: &Inputs) -> anyhow::Result<()> {
+fn upload(
+    distro: &str,
+    versions: &Versions,
+    inputs: &Inputs,
+    info: &BuildInfo,
+) -> anyhow::Result<()> {
     let unpack = format!("rm -rf {STAGE_DIR} && mkdir -p {STAGE_DIR} && tar -xf - -C {STAGE_DIR}");
     let mut cmd = wsl::exec(distro, User::Root, "/bin/sh", &["-c", unpack.as_str()])?;
     let mut child = cmd
@@ -58,7 +80,7 @@ fn upload(distro: &str, versions: &Versions, inputs: &Inputs) -> anyhow::Result<
         .spawn()
         .context("failed to start wsl.exe")?;
     let stdin = child.stdin.take().context("wsl.exe stdin is not piped")?;
-    let written = stage::write_inputs(stdin, versions, inputs, &stage::build_info());
+    let written = stage::write_inputs(stdin, versions, inputs, info);
     let status = child.wait().context("wsl.exe did not exit")?;
     if !status.success() {
         bail!("unpacking the build inputs in {distro} failed ({status})");

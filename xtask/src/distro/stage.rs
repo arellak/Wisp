@@ -19,6 +19,8 @@ pub struct Inputs {
 pub struct BuildInfo {
     pub commit: String,
     pub date: String,
+    /// The commit time in Unix seconds: the mtime of every entry in the tarball.
+    pub timestamp: u64,
 }
 
 /// Writes everything distro/setup.sh needs as one tar stream. The stream and setup.sh do not
@@ -115,7 +117,14 @@ pub fn build_info() -> BuildInfo {
     let date = git(&["log", "-1", "--format=%cI"])
         .filter(|date| !date.is_empty())
         .unwrap_or_else(|| "unknown".to_owned());
-    BuildInfo { commit, date }
+    let timestamp = git(&["log", "-1", "--format=%ct"])
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(0);
+    BuildInfo {
+        commit,
+        date,
+        timestamp,
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +156,7 @@ mod tests {
         let info = BuildInfo {
             commit: "abc".to_owned(),
             date: "2026-01-01T00:00:00Z".to_owned(),
+            timestamp: 1_767_225_600,
         };
         let mut buf = Vec::new();
         write_inputs(&mut buf, &versions, &inputs, &info).unwrap();

@@ -72,13 +72,13 @@ pub fn import(name: &str, install_dir: &Path, tarball: &Path) -> anyhow::Result<
 
 #[derive(Debug, Clone, Copy)]
 pub enum ExportFormat {
-    TarGz,
+    Tar,
 }
 
 impl ExportFormat {
     fn as_arg(self) -> &'static str {
         match self {
-            Self::TarGz => "tar.gz",
+            Self::Tar => "tar",
         }
     }
 }
