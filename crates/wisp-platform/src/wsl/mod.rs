@@ -6,6 +6,7 @@ mod detect;
 mod distro_name;
 mod error;
 mod host_paths;
+mod lxss;
 mod output;
 #[cfg(windows)]
 mod win32;
@@ -21,7 +22,7 @@ mod win32 {
 }
 
 pub use anchor::WslAnchor;
-pub use backend::{AGENT_PROGRAM, BUNDLE_FILE, WslBackend, WslBackendConfig};
+pub use backend::{AGENT_PROGRAM, BUNDLE_FILE, UPGRADE_EXTRACT, WslBackend, WslBackendConfig};
 pub use bundle::read_release;
 pub use detect::{
     MIN_WSL_VERSION, VersionReport, WslInfo, WslVersion, detect, parse_version_output,
@@ -29,4 +30,5 @@ pub use detect::{
 pub use distro_name::{DistroName, ForeignDistro};
 pub use error::{WslAction, WslError};
 pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, WslHostPaths};
+pub use lxss::{ensure_managed, same_dir};
 pub use output::{decode_output, error_code, parse_distro_list};

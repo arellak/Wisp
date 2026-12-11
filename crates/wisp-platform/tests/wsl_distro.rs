@@ -18,11 +18,24 @@ use wisp_platform::{
     wsl::{self, DistroName, WslAnchor, WslBackend, WslBackendConfig, cli},
 };
 
-const DISTRO: &str = "wisp-test-backend";
 const TARBALL_ENV: &str = "WISP_TEST_DISTRO_TARBALL";
 const HELPER_ENV: &str = "WISP_TEST_ANCHOR_HELPER";
 const PID_PREFIX: &str = "ANCHOR_PID=";
 const MARKER: &str = "/var/lib/docker/volumes/wisp-test-backend/marker";
+const STALE: &str = "/usr/bin/wisp-test-stale";
+const UNLISTED: &str = "/root/wisp-test-unlisted";
+
+fn unique_distro() -> DistroName {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    DistroName::new(&format!(
+        "wisp-test-backend-{}-{nanos:x}",
+        std::process::id(),
+    ))
+    .unwrap()
+}
 
 struct Cleanup {
     distro: DistroName,
@@ -111,7 +124,7 @@ async fn install_upgrade_anchor_and_terminate() {
         eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
         return;
     };
-    let distro = DistroName::new(DISTRO).unwrap();
+    let distro = unique_distro();
     let mut cleanup = Cleanup {
         distro: distro.clone(),
         helper: None,
@@ -122,7 +135,7 @@ async fn install_upgrade_anchor_and_terminate() {
     let home = tempfile::tempdir().unwrap();
     let supervisor = Supervisor::new(
         WslBackend::new(
-            config(&distro, &home, tarball),
+            config(&distro, &home, tarball.clone()),
             CarrierConnector::new(AgentSettings::default()),
         ),
         Timeouts {
@@ -135,7 +148,7 @@ async fn install_upgrade_anchor_and_terminate() {
     let started = Instant::now();
     assert_eq!(
         supervisor.ensure_installed().await.unwrap(),
-        Installed::Fresh
+        Installed::Fresh,
     );
     eprintln!("install took {:?}", started.elapsed());
     assert!(registered(&distro));
@@ -151,13 +164,54 @@ async fn install_upgrade_anchor_and_terminate() {
         Installed::Current(bundled.clone()),
     );
 
+    let elsewhere = tempfile::tempdir().unwrap();
+    let foreign = Supervisor::new(
+        WslBackend::new(
+            config(&distro, &elsewhere, tarball.clone()),
+            CarrierConnector::new(AgentSettings::default()),
+        ),
+        Timeouts::default(),
+    );
+    assert_eq!(
+        foreign.backend().is_installed().await.unwrap_err().code(),
+        ErrorCode::Conflict,
+    );
+    let err = foreign.start().await.unwrap_err();
+    assert!(
+        matches!(err, HostError::Wsl(wsl::WslError::NotManaged { .. })),
+        "{err}",
+    );
+    eprintln!("{err}");
+
+    let files = cli::exec(&distro, "/bin/cat", &["/usr/lib/wisp/image-files"])
+        .await
+        .unwrap();
+    assert!(
+        files
+            .lines()
+            .any(|line| line == "/usr/local/bin/wisp-agent")
+    );
     let prepare = format!(
-        "set -eu; mkdir -p {dir}; echo keep > {MARKER}; sed -i 's/^WISP_DISTRO_VERSION=.*/WISP_DISTRO_VERSION=0.0.0-old/' /etc/wisp-release",
+        "set -eu; mkdir -p {dir}; echo keep > {MARKER}; \
+         echo stale > {STALE}; echo {STALE} >> /usr/lib/wisp/image-files; echo keep > {UNLISTED}; \
+         sed -i 's/^WISP_DISTRO_VERSION=.*/WISP_DISTRO_VERSION=0.0.0-old/' /etc/wisp-release",
         dir = MARKER.rsplit_once('/').unwrap().0,
     );
     cli::exec(&distro, "/bin/sh", &["-c", prepare.as_str()])
         .await
         .unwrap();
+
+    let image = std::fs::File::open(&tarball).unwrap();
+    cli::exec_with_stdin(&distro, "/bin/sh", &["-c", wsl::UPGRADE_EXTRACT], image)
+        .await
+        .unwrap();
+    let release = supervisor.backend().installed_release().await.unwrap();
+    assert_eq!(
+        release.unwrap().version(),
+        "0.0.0-old",
+        "an upgrade interrupted after extracting must still look outdated",
+    );
+
     let started = Instant::now();
     match supervisor.ensure_installed().await.unwrap() {
         Installed::Upgraded {
@@ -172,11 +226,20 @@ async fn install_upgrade_anchor_and_terminate() {
     eprintln!("upgrade took {:?}", started.elapsed());
     let marker = cli::exec(&distro, "/bin/cat", &[MARKER]).await.unwrap();
     assert_eq!(marker.trim(), "keep");
+    let check = format!("test ! -e {STALE} && cat {UNLISTED}");
+    let unlisted = cli::exec(&distro, "/bin/sh", &["-c", check.as_str()])
+        .await
+        .unwrap();
+    assert_eq!(unlisted.trim(), "keep");
+    assert_eq!(
+        supervisor.ensure_installed().await.unwrap(),
+        Installed::Current(bundled.clone()),
+    );
     cli::terminate(&distro).await.unwrap();
 
     let mut helper = Command::new(std::env::current_exe().unwrap())
         .args(["anchor_helper", "--exact", "--ignored", "--nocapture"])
-        .env(HELPER_ENV, DISTRO)
+        .env(HELPER_ENV, distro.as_str())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

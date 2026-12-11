@@ -188,12 +188,12 @@ mod tests {
         let stub = "The Windows Subsystem for Linux is not installed. You can install by running 'wsl.exe --install'.\r\nFor more information please visit https://aka.ms/wslinstall\r\n";
         assert!(matches!(
             classify_version_failure(stub),
-            WslError::NotInstalled
+            WslError::NotInstalled,
         ));
         let coded = "Error code: Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n";
         assert!(matches!(
             classify_version_failure(coded),
-            WslError::NotInstalled
+            WslError::NotInstalled,
         ));
     }
 

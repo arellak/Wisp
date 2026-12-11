@@ -1,6 +1,9 @@
 use std::{ffi::OsStr, path::Path, process::Stdio, time::Duration};
 
-use tokio::process::Command;
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+};
 
 use super::{
     DistroName, WslAction, WslError,
@@ -27,6 +30,27 @@ pub(crate) fn command() -> Command {
     cmd
 }
 
+/// A `wsl.exe` child that dies with wispd, even when wispd is killed.
+#[derive(Debug)]
+pub(crate) struct Contained {
+    pub child: Child,
+    #[cfg(windows)]
+    _job: super::win32::KillOnCloseJob,
+}
+
+pub(crate) fn spawn(cmd: &mut Command, action: WslAction) -> Result<Contained, WslError> {
+    #[cfg(windows)]
+    let (child, job) = super::win32::spawn_in_job(cmd, CREATE_NO_WINDOW)
+        .map_err(|e| WslError::spawn(action, e))?;
+    #[cfg(not(windows))]
+    let child = cmd.spawn().map_err(|e| WslError::spawn(action, e))?;
+    Ok(Contained {
+        child,
+        #[cfg(windows)]
+        _job: job,
+    })
+}
+
 pub(crate) fn exec_command<S: AsRef<OsStr>>(
     distro: &DistroName,
     program: &str,
@@ -51,8 +75,20 @@ async fn capture(
     action: WslAction,
     mut cmd: Command,
     limit: Duration,
+    input: Option<Vec<u8>>,
 ) -> Result<Captured, WslError> {
-    let child = cmd.spawn().map_err(|e| WslError::spawn(action, e))?;
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let contained = spawn(&mut cmd, action)?;
+    let mut child = contained.child;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        tokio::spawn(async move {
+            if let Err(e) = stdin.write_all(&input).await {
+                tracing::debug!(error = %e, "wsl.exe did not read all of its input");
+            }
+        });
+    }
     let output = tokio::time::timeout(limit, child.wait_with_output())
         .await
         .map_err(|_| WslError::Timeout {
@@ -79,7 +115,17 @@ async fn run(
     cmd: Command,
     limit: Duration,
 ) -> Result<String, WslError> {
-    let captured = capture(action, cmd, limit).await?;
+    run_with_input(action, distro, cmd, limit, None).await
+}
+
+async fn run_with_input(
+    action: WslAction,
+    distro: Option<&DistroName>,
+    cmd: Command,
+    limit: Duration,
+    input: Option<Vec<u8>>,
+) -> Result<String, WslError> {
+    let captured = capture(action, cmd, limit, input).await?;
     if captured.success {
         Ok(captured.stdout)
     } else {
@@ -95,7 +141,7 @@ async fn run(
 pub async fn version() -> Result<VersionReport, WslError> {
     let mut cmd = command();
     cmd.arg("--version");
-    let captured = capture(WslAction::Version, cmd, QUICK).await?;
+    let captured = capture(WslAction::Version, cmd, QUICK, None).await?;
     match parse_version_output(&captured.stdout) {
         Some(report) if captured.success => Ok(report),
         _ => Err(classify_version_failure(&captured.text)),
@@ -106,7 +152,7 @@ pub async fn version() -> Result<VersionReport, WslError> {
 pub async fn list() -> Result<Vec<String>, WslError> {
     let mut cmd = command();
     cmd.args(["--list", "--quiet"]);
-    let captured = capture(WslAction::List, cmd, QUICK).await?;
+    let captured = capture(WslAction::List, cmd, QUICK, None).await?;
     if captured.success {
         return Ok(parse_distro_list(&captured.stdout));
     }
@@ -192,4 +238,14 @@ pub async fn exec_with_stdin<S: AsRef<OsStr>>(
     let mut cmd = exec_command(distro, program, args);
     cmd.stdin(Stdio::from(stdin));
     run(WslAction::Exec, Some(distro), cmd, SLOW).await
+}
+
+pub async fn exec_with_input<S: AsRef<OsStr>>(
+    distro: &DistroName,
+    program: &str,
+    args: &[S],
+    input: Vec<u8>,
+) -> Result<String, WslError> {
+    let cmd = exec_command(distro, program, args);
+    run_with_input(WslAction::Exec, Some(distro), cmd, QUICK, Some(input)).await
 }

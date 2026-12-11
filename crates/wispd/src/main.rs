@@ -7,7 +7,7 @@ use clap::Parser;
 use tokio::sync::{Notify, watch};
 use tracing::{info, warn};
 use wisp_core::{
-    Config, EngineState, Paths,
+    Config, Paths,
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server};
@@ -127,11 +127,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             }
         })
         .await;
-    if matches!(
-        engine.state(),
-        EngineState::Starting | EngineState::Running | EngineState::Stopping,
-    ) && let Err(e) = engine.stop().await
-    {
+    if let Err(e) = engine.stop().await {
         warn!(error = %e, "engine did not stop cleanly");
     }
     publisher.abort();

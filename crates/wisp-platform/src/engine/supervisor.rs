@@ -14,7 +14,7 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 use tracing::{info, warn};
-use wisp_core::EngineState;
+use wisp_core::{EngineState, ErrorCode};
 
 use super::{AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Transport};
 
@@ -125,6 +125,34 @@ impl RunningEngine {
     }
 }
 
+/// Marks the engine failed when a start or stop future is dropped before it finished, so the
+/// state never sticks at Starting or Stopping.
+struct Unfinished<'a> {
+    state: &'a watch::Sender<EngineState>,
+    transport: &'a SharedTransport,
+    operation: &'static str,
+}
+
+impl Unfinished<'_> {
+    fn finish(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        warn!(
+            operation = self.operation,
+            "an engine operation was cancelled"
+        );
+        self.transport.send_replace(None);
+        self.state.send_replace(EngineState::Failed {
+            code: ErrorCode::EngineFailed,
+            message: format!("the engine {} was cancelled", self.operation),
+        });
+    }
+}
+
 /// The engine state machine: NotInstalled → Stopped → Starting → Running → Stopping → Stopped,
 /// with Failed when a step goes wrong. Operations are serialized.
 pub struct Supervisor<B: Backend> {
@@ -134,6 +162,8 @@ pub struct Supervisor<B: Backend> {
     transport: SharedTransport,
     engine: Mutex<Option<RunningEngine>>,
     preflight_passed: AtomicBool,
+    /// The guest may still run: set before anything starts it, cleared by a successful halt.
+    guest_dirty: AtomicBool,
 }
 
 impl<B: Backend> Supervisor<B> {
@@ -145,7 +175,22 @@ impl<B: Backend> Supervisor<B> {
             transport: Arc::new(watch::Sender::new(None)),
             engine: Mutex::new(None),
             preflight_passed: AtomicBool::new(false),
+            guest_dirty: AtomicBool::new(false),
         }
+    }
+
+    fn unfinished(&self, operation: &'static str) -> Unfinished<'_> {
+        Unfinished {
+            state: &self.state,
+            transport: &self.transport,
+            operation,
+        }
+    }
+
+    async fn halt(&self) -> Result<(), HostError> {
+        self.backend.halt().await?;
+        self.guest_dirty.store(false, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn backend(&self) -> &B {
@@ -177,6 +222,7 @@ impl<B: Backend> Supervisor<B> {
             to = %bundled,
             "upgrading the engine image",
         );
+        self.guest_dirty.store(true, Ordering::Relaxed);
         self.backend.upgrade().await?;
         match self.backend.installed_release().await? {
             Some(after) if after == bundled => Ok(Installed::Upgraded {
@@ -196,10 +242,14 @@ impl<B: Backend> Supervisor<B> {
             self.preflight_passed.store(true, Ordering::Relaxed);
         }
         self.ensure_installed().await?;
+        if self.guest_dirty.load(Ordering::Relaxed) {
+            self.halt().await?;
+        }
+        self.guest_dirty.store(true, Ordering::Relaxed);
         let mut launched = self.backend.launch().await?;
         if let Err(e) = self.bring_up(&mut launched).await {
             launched.anchor.kill().await;
-            if let Err(halt) = self.backend.halt().await {
+            if let Err(halt) = self.halt().await {
                 warn!(error = %halt, "cannot stop the guest after a failed start");
             }
             return Err(e);
@@ -322,7 +372,10 @@ impl<B: Backend> EngineHost for Supervisor<B> {
         }
         *engine = None;
         self.set(EngineState::Starting);
-        match self.launch().await {
+        let unfinished = self.unfinished("start");
+        let result = self.launch().await;
+        unfinished.finish();
+        match result {
             Ok(running) => {
                 *engine = Some(running);
                 Ok(())
@@ -338,16 +391,22 @@ impl<B: Backend> EngineHost for Supervisor<B> {
     async fn stop(&self) -> Result<(), HostError> {
         let mut engine = self.engine.lock().await;
         self.transport.send_replace(None);
-        let shutdown = match engine.take() {
-            Some(running) if running.is_alive() => {
-                self.set(EngineState::Stopping);
-                running.stop().await
+        let running = engine.take().filter(RunningEngine::is_alive);
+        if running.is_none() && !self.guest_dirty.load(Ordering::Relaxed) {
+            if matches!(self.state(), EngineState::Failed { .. }) {
+                self.set(EngineState::Stopped);
             }
-            Some(_) => Ok(()),
-            None if matches!(self.state(), EngineState::Failed { .. }) => Ok(()),
-            None => return Ok(()),
+            return Ok(());
+        }
+        self.set(EngineState::Stopping);
+        let unfinished = self.unfinished("stop");
+        let shutdown = match running {
+            Some(running) => running.stop().await,
+            None => Ok(()),
         };
-        if let Err(e) = self.backend.halt().await {
+        let halted = self.halt().await;
+        unfinished.finish();
+        if let Err(e) = halted {
             self.set(e.to_state());
             return Err(e);
         }
@@ -385,10 +444,12 @@ mod tests {
 
     struct Script {
         wsl_missing: bool,
+        foreign: bool,
         installed: bool,
         bundled: Option<Release>,
         in_guest: Option<Release>,
         upgrade_applies: bool,
+        launch: Step,
         handshake: Step,
         ready: Step,
         shutdown: Step,
@@ -401,10 +462,12 @@ mod tests {
         fn default() -> Self {
             Self {
                 wsl_missing: false,
+                foreign: false,
                 installed: true,
                 bundled: Some(release("0.1.0")),
                 in_guest: Some(release("0.1.0")),
                 upgrade_applies: true,
+                launch: Step::Ok,
                 handshake: Step::Ok,
                 ready: Step::Ok,
                 shutdown: Step::Ok,
@@ -516,6 +579,14 @@ mod tests {
             if self.script().wsl_missing {
                 return Err(WslError::NotInstalled.into());
             }
+            if self.script().foreign {
+                return Err(WslError::NotManaged {
+                    distro: crate::wsl::DistroName::default(),
+                    found: Some("C:\\elsewhere".into()),
+                    expected: "C:\\wisp\\distro".into(),
+                }
+                .into());
+            }
             Ok(self.script().installed)
         }
 
@@ -547,6 +618,8 @@ mod tests {
 
         async fn launch(&self) -> Result<Launched<FakeLink, FakeAnchor>, HostError> {
             self.call("launch");
+            let step = self.script().launch;
+            step.run().await?;
             let exit = watch::Sender::new(None);
             self.script().anchor = Some(exit.clone());
             Ok(Launched {
@@ -647,13 +720,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn upgrades_a_guest_without_release_file() {
-        let fake = Fake::with(|s| s.in_guest = None);
+    async fn a_foreign_distro_with_the_same_name_is_not_touched() {
+        let fake = Fake::with(|s| {
+            s.foreign = true;
+            s.in_guest = None;
+        });
         let supervisor = supervisor(&fake);
-        assert!(matches!(
-            supervisor.ensure_installed().await.unwrap(),
-            Installed::Upgraded { from: None, .. },
-        ));
+        assert_eq!(
+            failure_code(&supervisor.refresh().await),
+            ErrorCode::Conflict,
+        );
+        let err = supervisor.start().await.unwrap_err();
+        assert!(err.to_string().contains("not managed by Wisp"), "{err}");
+        assert_eq!(failure_code(&supervisor.state()), ErrorCode::Conflict);
+        supervisor.stop().await.unwrap();
+        assert_eq!(fake.calls(), ["preflight"]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -784,12 +865,68 @@ mod tests {
         supervisor.start().await.unwrap();
         assert_eq!(supervisor.state(), EngineState::Running);
         assert_eq!(
-            fake.calls()
-                .iter()
-                .filter(|call| **call == "launch")
-                .count(),
-            2,
+            fake.calls(),
+            [
+                "preflight",
+                "launch",
+                "handshake",
+                "ready",
+                "halt",
+                "launch",
+                "handshake",
+                "ready",
+            ],
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_start_fails_and_stop_halts_the_guest() {
+        let fake = Fake::with(|s| s.launch = Step::Hang);
+        let supervisor = Arc::new(supervisor(&fake));
+        let start = tokio::spawn({
+            let supervisor = supervisor.clone();
+            async move { supervisor.start().await }
+        });
+        settle().await;
+        assert_eq!(supervisor.state(), EngineState::Starting);
+        start.abort();
+        assert!(start.await.unwrap_err().is_cancelled());
+        assert_eq!(failure_code(&supervisor.state()), ErrorCode::EngineFailed);
+        supervisor.stop().await.unwrap();
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert_eq!(fake.calls(), ["preflight", "launch", "halt"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_stop_fails_and_the_next_stop_halts() {
+        let fake = Fake::with(|s| {
+            s.shutdown = Step::Hang;
+            s.exit_on_shutdown = false;
+        });
+        let supervisor = Arc::new(supervisor(&fake));
+        supervisor.start().await.unwrap();
+        let stop = tokio::spawn({
+            let supervisor = supervisor.clone();
+            async move { supervisor.stop().await }
+        });
+        settle().await;
+        assert_eq!(supervisor.state(), EngineState::Stopping);
+        stop.abort();
+        assert!(stop.await.unwrap_err().is_cancelled());
+        assert_eq!(failure_code(&supervisor.state()), ErrorCode::EngineFailed);
+        supervisor.stop().await.unwrap();
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert_eq!(fake.calls().last(), Some(&"halt"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_without_a_started_guest_does_not_halt() {
+        let fake = Fake::with(|s| s.wsl_missing = true);
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap_err();
+        supervisor.stop().await.unwrap();
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert_eq!(fake.calls(), ["preflight"]);
     }
 
     #[tokio::test(start_paused = true)]

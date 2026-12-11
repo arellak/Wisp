@@ -1,4 +1,4 @@
-use std::{fmt, io, time::Duration};
+use std::{fmt, io, path::PathBuf, time::Duration};
 
 use wisp_core::{ErrorCode, HasErrorCode};
 
@@ -61,6 +61,22 @@ pub enum WslError {
     Foreign(#[from] ForeignDistro),
     #[error("refusing to unregister {0}: Wisp only unregisters disposable wisp-test-* distros")]
     Protected(DistroName),
+    #[error(
+        "the WSL distro {distro} is not managed by Wisp: it is stored in {}, not in {}. Unregister or rename it, then start the engine again",
+        found.as_ref().map_or_else(|| "an unknown location".to_owned(), |p| p.display().to_string()),
+        expected.display(),
+    )]
+    NotManaged {
+        distro: DistroName,
+        found: Option<PathBuf>,
+        expected: PathBuf,
+    },
+    #[error("cannot read the WSL registration of {distro}: {source}")]
+    Registry {
+        distro: DistroName,
+        #[source]
+        source: io::Error,
+    },
     #[error("cannot run wsl.exe {action}: {source}")]
     Spawn {
         action: WslAction,
@@ -137,6 +153,8 @@ impl HasErrorCode for WslError {
             Self::DistroNotFound(_) => ErrorCode::DistroMissing,
             Self::Foreign(e) => e.code(),
             Self::Protected(_) => ErrorCode::InvalidArgument,
+            Self::NotManaged { .. } => ErrorCode::Conflict,
+            Self::Registry { .. } => ErrorCode::Io,
             Self::Spawn { .. } => ErrorCode::Io,
             Self::Timeout { .. } | Self::Failed { .. } => ErrorCode::EngineFailed,
         }
@@ -202,7 +220,7 @@ mod tests {
         assert!(
             WslError::TooOld { found: None }
                 .to_string()
-                .starts_with("the WSL built into Windows")
+                .starts_with("the WSL built into Windows"),
         );
     }
 }
