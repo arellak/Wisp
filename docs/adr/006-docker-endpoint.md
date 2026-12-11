@@ -12,6 +12,12 @@ Docker clients on Windows connect to `npipe:////./pipe/docker_engine` by default
 - Optional setting "Serve the default Docker pipe": wispd also listens on `\\.\pipe\docker_engine`, but only while no other process owns that pipe. This is for tools that ignore contexts (some IDE plugins, Testcontainers). It is off by default when Docker Desktop is installed.
 - Wisp never listens on TCP (no `tcp://localhost:2375`).
 
+## Optional default pipe ([#89](https://github.com/arellak/Wisp/issues/89))
+
+The opt-in setting `docker.serve_default_pipe` defaults to false. Restart wispd after changing it. The daemon binds `wisp_engine` first. Only the standard instance may then try `docker_engine`. A custom home, endpoint, Docker pipe, distro or bundle suppresses this additional listener.
+
+Both listeners use the same local-only, current-user security descriptor and the same relay, activity counter and lazy-start policy. Creation of the first pipe instance is atomic with checking ownership. If another server owns the name, Wisp logs a warning, keeps its own pipe and makes no further attempt until wispd restarts. Wisp never disconnects the other server. While Wisp owns the default pipe, quit wispd before starting Docker Desktop. Use `wisp doctor` to see which process owns it.
+
 ## Alternatives considered
 - Always taking over `docker_engine`: this conflicts with Docker Desktop and fails when it is running.
 - TCP on localhost: any local process and browser could reach it (known Docker API attack surface).
