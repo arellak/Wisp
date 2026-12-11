@@ -94,7 +94,11 @@ impl Mux {
                 }
                 None
             }
-            FrameKind::Open => Some(Frame::rst(id, ResetCode::Protocol, "the host opens streams")),
+            FrameKind::Open => Some(Frame::rst(
+                id,
+                ResetCode::Protocol,
+                "the host opens streams",
+            )),
             FrameKind::Ping | FrameKind::Pong => None,
         }
     }
@@ -104,11 +108,15 @@ impl Mux {
         self.closed.store(true, Ordering::SeqCst);
         for (_, slot) in self.streams().drain() {
             slot.credit.close();
-            let _ = slot.inbound.send(Inbound::Reset("the carrier closed".to_owned()));
+            let _ = slot
+                .inbound
+                .send(Inbound::Reset("the carrier closed".to_owned()));
         }
     }
 
-    fn allocate(&self) -> Result<(StreamId, mpsc::UnboundedReceiver<Inbound>, Arc<Semaphore>), TransportError> {
+    fn allocate(
+        &self,
+    ) -> Result<(StreamId, mpsc::UnboundedReceiver<Inbound>, Arc<Semaphore>), TransportError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(TransportError::Closed);
         }
@@ -260,14 +268,20 @@ mod tests {
         let id = open.stream;
         assert_eq!(id, StreamId(1));
 
-        stream.write_all(b"GET /_ping HTTP/1.1\r\n\r\n").await.unwrap();
+        stream
+            .write_all(b"GET /_ping HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
         stream.shutdown().await.unwrap();
         let data = next(&mut wire).await;
         assert_eq!(data.kind, FrameKind::Data);
         assert_eq!(data.payload, b"GET /_ping HTTP/1.1\r\n\r\n");
         assert_eq!(next(&mut wire).await.kind, FrameKind::Fin);
 
-        assert!(mux.deliver(Frame::data(id, b"HTTP/1.1 200 OK\r\n\r\nOK".to_vec())).is_none());
+        assert!(
+            mux.deliver(Frame::data(id, b"HTTP/1.1 200 OK\r\n\r\nOK".to_vec()))
+                .is_none()
+        );
         assert!(mux.deliver(Frame::fin(id)).is_none());
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();

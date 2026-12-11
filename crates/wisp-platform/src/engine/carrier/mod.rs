@@ -4,7 +4,7 @@
 mod mux;
 mod wire;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -14,13 +14,13 @@ use tokio::{
 use tracing::{debug, error, info, trace, warn};
 use wisp_agent_proto::{
     AgentConfig, AgentHello, AgentMessage, EngineSettings, Event, Frame, FrameKind, Health,
-    HostMessage, LogLevel, LogLine, PROTOCOL_VERSION, Ready, Reply, Request, RequestId, TOKEN_LEN,
-    Token,
+    HostMessage, Limits, LogLevel, LogLine, PROTOCOL_VERSION, Ready, Reply, Request, RequestId,
+    TOKEN_LEN, Token,
 };
-use wisp_core::config::EngineTransport;
+use wisp_core::{ByteSize, Config, config::EngineTransport};
 
-pub use mux::StdioMuxTransport;
 use mux::Mux;
+pub use mux::StdioMuxTransport;
 use wire::{Inbox, Outbox};
 
 use super::{AgentConnector, AgentError, AgentInfo, AgentIo, AgentLink, Transport, TransportError};
@@ -39,15 +39,50 @@ pub struct AgentSettings {
     pub engine: EngineSettings,
 }
 
+impl AgentSettings {
+    pub fn from_config(config: &Config) -> Self {
+        let resources = &config.resources;
+        Self {
+            transport: config.engine.transport,
+            engine: EngineSettings {
+                daemon: config.docker.daemon.clone(),
+                limits: Limits {
+                    memory_max: resources.memory_max.map(ByteSize::bytes),
+                    swap_max: Some(resources.swap_max.map_or(0, ByteSize::bytes)),
+                    memory_high: resources.memory_high.map(ByteSize::bytes),
+                    cpus: resources.cpus.map(f64::from),
+                },
+            },
+        }
+    }
+}
+
+type SettingsSource = Arc<dyn Fn() -> AgentSettings + Send + Sync>;
+
 /// Speaks wisp-agent-proto over the anchor's stdio (ADR-011).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone)]
 pub struct CarrierConnector {
-    settings: AgentSettings,
+    settings: SettingsSource,
 }
 
 impl CarrierConnector {
     pub fn new(settings: AgentSettings) -> Self {
-        Self { settings }
+        Self::with_source(move || settings.clone())
+    }
+
+    /// Reads the settings again at every engine start, so a changed config applies on restart.
+    pub fn with_source(source: impl Fn() -> AgentSettings + Send + Sync + 'static) -> Self {
+        Self {
+            settings: Arc::new(source),
+        }
+    }
+}
+
+impl fmt::Debug for CarrierConnector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CarrierConnector")
+            .field("settings", &(self.settings)())
+            .finish()
     }
 }
 
@@ -56,7 +91,7 @@ impl AgentConnector for CarrierConnector {
 
     fn connect(&self, io: AgentIo) -> CarrierLink {
         CarrierLink {
-            settings: self.settings.clone(),
+            settings: (self.settings)(),
             io: Some(io),
             started: None,
             running: None,
@@ -111,7 +146,15 @@ async fn choose_transport(
         return Ok(stdio());
     }
     let found = match ready.vsock_port {
-        Some(port) => hv_socket(port, &started.token, started.hello.boot_id.clone(), deadline).await,
+        Some(port) => {
+            hv_socket(
+                port,
+                &started.token,
+                started.hello.boot_id.clone(),
+                deadline,
+            )
+            .await
+        }
         None => Err(TransportError::Discovery(
             "the agent did not open its vsock listener".to_owned(),
         )),
@@ -133,8 +176,8 @@ async fn hv_socket(
     boot_id: Option<String>,
     deadline: Instant,
 ) -> Result<Arc<dyn Transport>, TransportError> {
-    let transport = crate::hvsock::HvSocketTransport::discover(port, token.clone(), boot_id, deadline)
-        .await?;
+    let transport =
+        crate::hvsock::HvSocketTransport::discover(port, token.clone(), boot_id, deadline).await?;
     Ok(Arc::new(transport))
 }
 
@@ -153,7 +196,10 @@ impl AgentLink for CarrierLink {
         let AgentIo {
             to_agent,
             mut from_agent,
-        } = self.io.take().ok_or_else(|| Self::out_of_order("handshake"))?;
+        } = self
+            .io
+            .take()
+            .ok_or_else(|| Self::out_of_order("handshake"))?;
         wire::read_magic(&mut from_agent).await?;
         let (mut inbox, _reader) = wire::spawn_reader(from_agent);
         let (outbox, writer) = wire::spawn_writer(to_agent);
@@ -187,7 +233,10 @@ impl AgentLink for CarrierLink {
         let info = AgentInfo {
             version: hello.agent_version.clone(),
         };
-        debug!(boot_id = hello.boot_id.as_deref(), vsock_port, "sent the agent config");
+        debug!(
+            boot_id = hello.boot_id.as_deref(),
+            vsock_port, "sent the agent config"
+        );
         self.started = Some(Started {
             outbox,
             writer,
@@ -225,9 +274,14 @@ impl AgentLink for CarrierLink {
             "the engine is ready",
         );
         let mux = Mux::new(started.outbox.clone());
-        let transport =
-            choose_transport(self.settings.transport, &started, &ready, mux.clone(), deadline)
-                .await?;
+        let transport = choose_transport(
+            self.settings.transport,
+            &started,
+            &ready,
+            mux.clone(),
+            deadline,
+        )
+        .await?;
         info!(transport = %transport.kind(), "Docker API transport selected");
         let (calls, calls_rx) = mpsc::channel(CALLS);
         let (exited_tx, exited) = watch::channel(false);
@@ -455,7 +509,8 @@ fn message_name(message: &AgentMessage) -> &'static str {
 
 fn random_token() -> Result<Token, AgentError> {
     let mut bytes = [0; TOKEN_LEN];
-    getrandom::fill(&mut bytes).map_err(|e| AgentError::Io(std::io::Error::other(e.to_string())))?;
+    getrandom::fill(&mut bytes)
+        .map_err(|e| AgentError::Io(std::io::Error::other(e.to_string())))?;
     Ok(Token::from_bytes(bytes))
 }
 

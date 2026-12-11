@@ -19,6 +19,7 @@ start_at_login = false         # start the engine itself at login, not just wisp
 idle_timeout = "5m"            # stop the engine after this long without containers or clients; "0" = never
 start_timeout = "1m"           # give up starting the engine after this long (min 5s)
 keep_running_with_restart_policies = true  # containers with a restart policy keep the engine running
+transport = "auto"             # auto | hvsocket | stdio: data path for the Docker API (ADR-011)
 
 [resources]
 # memory_max = "4GiB"          # hard cap for the engine and all containers (cgroup memory.max, min 256MiB)
@@ -41,6 +42,8 @@ theme = "system"               # system | light | dark
 check = true
 channel = "stable"             # stable | beta
 ```
+
+`engine.transport` picks how wispd reaches dockerd in the engine VM. `auto` uses Hyper-V sockets when the VM can be found and falls back to the stdio mux over the `wsl.exe` anchor otherwise (logged at start). `hvsocket` fails the start instead of falling back; `stdio` never tries Hyper-V sockets. Like the `[resources]` limits and `[docker.daemon]`, it is sent to the agent at each engine start, so a change applies on the next start or restart.
 
 Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
 

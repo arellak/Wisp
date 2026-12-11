@@ -141,7 +141,10 @@ async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
     assert_eq!(transport.kind(), super::super::TransportKind::StdioMux);
 
     let mut stream = transport.connect().await.unwrap();
-    stream.write_all(b"GET /_ping HTTP/1.1\r\n\r\n").await.unwrap();
+    stream
+        .write_all(b"GET /_ping HTTP/1.1\r\n\r\n")
+        .await
+        .unwrap();
     stream.shutdown().await.unwrap();
     let open = agent.frame().await;
     assert_eq!((open.stream, open.kind), (StreamId(1), FrameKind::Open));
@@ -157,7 +160,10 @@ async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
     assert_eq!(request, b"GET /_ping HTTP/1.1\r\n\r\n");
     agent
         .outbox
-        .send(Frame::data(StreamId(1), b"HTTP/1.1 200 OK\r\n\r\nOK".to_vec()))
+        .send(Frame::data(
+            StreamId(1),
+            b"HTTP/1.1 200 OK\r\n\r\nOK".to_vec(),
+        ))
         .await
         .unwrap();
     agent.outbox.send(Frame::fin(StreamId(1))).await.unwrap();
@@ -172,14 +178,12 @@ async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
         let result = link.shutdown(Duration::from_secs(30)).await;
         (link, result)
     });
-    let (id, timeout_asked) = loop {
-        match agent.message().await {
-            HostMessage::Request {
-                id,
-                request: Request::Shutdown { timeout },
-            } => break (id, timeout),
-            other => panic!("unexpected {other:?}"),
-        }
+    let (id, timeout_asked) = match agent.message().await {
+        HostMessage::Request {
+            id,
+            request: Request::Shutdown { timeout },
+        } => (id, timeout),
+        other => panic!("unexpected {other:?}"),
     };
     assert_eq!(timeout_asked, Duration::from_secs(20));
     agent
@@ -226,7 +230,10 @@ async fn an_incompatible_agent_is_refused() {
         from_agent: Box::new(from_agent),
     });
     let (outbox, _writer) = wire::spawn_writer(agent_out);
-    outbox.send(Frame::control(&hello(2)).unwrap()).await.unwrap();
+    outbox
+        .send(Frame::control(&hello(2)).unwrap())
+        .await
+        .unwrap();
     match link.handshake(Instant::now() + LIMIT).await {
         Err(AgentError::Protocol(message)) => assert!(message.contains("protocol 2.0")),
         other => panic!("unexpected {other:?}"),
@@ -301,4 +308,59 @@ async fn a_dead_carrier_closes_streams_and_shutdown_succeeds() {
         link.shutdown(Duration::from_secs(5)).await,
         Err(AgentError::Closed),
     ));
+}
+
+#[test]
+fn settings_follow_the_config() {
+    let mut config = Config::default();
+    assert_eq!(
+        AgentSettings::from_config(&config).engine.limits,
+        Limits {
+            swap_max: Some(0),
+            ..Limits::default()
+        },
+    );
+    config.engine.transport = EngineTransport::Stdio;
+    config.resources.memory_max = Some(wisp_core::ByteSize::gib(2));
+    config.resources.swap_max = Some(wisp_core::ByteSize::gib(1));
+    config.resources.memory_high = Some(wisp_core::ByteSize::mib(1536));
+    config.resources.cpus = Some(1.5);
+    config.docker.daemon.debug = Some(true);
+    let settings = AgentSettings::from_config(&config);
+    assert_eq!(settings.transport, EngineTransport::Stdio);
+    assert_eq!(
+        settings.engine.limits,
+        Limits {
+            memory_max: Some(2 << 30),
+            swap_max: Some(1 << 30),
+            memory_high: Some(1536 << 20),
+            cpus: Some(1.5),
+        },
+    );
+    assert_eq!(settings.engine.daemon, config.docker.daemon);
+}
+
+#[test]
+fn a_settings_source_is_read_at_every_connect() {
+    let current = Arc::new(std::sync::Mutex::new(stdio_settings()));
+    let connector = CarrierConnector::with_source({
+        let current = current.clone();
+        move || current.lock().unwrap().clone()
+    });
+    let io = || {
+        let (a, b) = duplex(64);
+        AgentIo {
+            to_agent: Box::new(a),
+            from_agent: Box::new(b),
+        }
+    };
+    assert_eq!(
+        connector.connect(io()).settings.transport,
+        EngineTransport::Stdio
+    );
+    current.lock().unwrap().transport = EngineTransport::Hvsocket;
+    assert_eq!(
+        connector.connect(io()).settings.transport,
+        EngineTransport::Hvsocket,
+    );
 }

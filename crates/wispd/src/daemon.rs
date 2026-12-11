@@ -1,7 +1,4 @@
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
+use std::{path::PathBuf, sync::Arc};
 
 use tokio::{
     sync::{Notify, watch},
@@ -14,7 +11,7 @@ use wisp_platform::{EngineHost, HostError};
 
 pub struct Daemon<H> {
     engine: Arc<H>,
-    config: Mutex<Config>,
+    config: Arc<watch::Sender<Config>>,
     config_path: PathBuf,
     shutdown: Arc<Notify>,
 }
@@ -22,13 +19,13 @@ pub struct Daemon<H> {
 impl<H: EngineHost> Daemon<H> {
     pub fn new(
         engine: Arc<H>,
-        config: Config,
+        config: Arc<watch::Sender<Config>>,
         config_path: PathBuf,
         shutdown: Arc<Notify>,
     ) -> Self {
         Self {
             engine,
-            config: Mutex::new(config),
+            config,
             config_path,
             shutdown,
         }
@@ -39,7 +36,7 @@ impl<H: EngineHost> Daemon<H> {
             .validate()
             .and_then(|()| config.save(&self.config_path))
             .map_err(|e| ErrorPayload::from_error(&e))?;
-        *lock(&self.config) = config;
+        self.config.send_replace(config);
         info!(path = %self.config_path.display(), "config saved");
         Ok(())
     }
@@ -48,10 +45,6 @@ impl<H: EngineHost> Daemon<H> {
         self.engine.stop().await?;
         self.engine.start().await
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn engine_reply(result: Result<(), HostError>) -> Result<Reply, ErrorPayload> {
@@ -67,7 +60,7 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::StartEngine => engine_reply(self.engine.start().await),
             Method::StopEngine => engine_reply(self.engine.stop().await),
             Method::RestartEngine => engine_reply(self.restart_engine().await),
-            Method::GetConfig => Ok(Reply::Config(Box::new(lock(&self.config).clone()))),
+            Method::GetConfig => Ok(Reply::Config(Box::new(self.config.borrow().clone()))),
             Method::SetConfig(config) => self.set_config(*config).map(|()| Reply::Ok),
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
             Method::Shutdown => {
@@ -97,11 +90,11 @@ pub fn publish_engine_states(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Mutex, time::Duration};
 
     use wisp_core::HasErrorCode;
     use wisp_ipc::Topic;
-    use wisp_platform::wsl::WslError;
+    use wisp_platform::{engine::Transport, wsl::WslError};
 
     use super::*;
 
@@ -121,7 +114,7 @@ mod tests {
         }
 
         fn calls(&self) -> Vec<&'static str> {
-            lock(&self.calls).clone()
+            self.calls.lock().unwrap().clone()
         }
     }
 
@@ -139,7 +132,7 @@ mod tests {
         }
 
         async fn start(&self) -> Result<(), HostError> {
-            lock(&self.calls).push("start");
+            self.calls.lock().unwrap().push("start");
             if self.wsl_missing {
                 let error = HostError::from(WslError::NotInstalled);
                 self.state.send_replace(error.to_state());
@@ -150,9 +143,13 @@ mod tests {
         }
 
         async fn stop(&self) -> Result<(), HostError> {
-            lock(&self.calls).push("stop");
+            self.calls.lock().unwrap().push("stop");
             self.state.send_replace(EngineState::Stopped);
             Ok(())
+        }
+
+        fn transport(&self) -> Option<Arc<dyn Transport>> {
+            None
         }
     }
 
@@ -163,7 +160,7 @@ mod tests {
         let shutdown = Arc::new(Notify::new());
         let daemon = Daemon::new(
             engine,
-            Config::default(),
+            Arc::new(watch::Sender::new(Config::default())),
             dir.path().join("config.toml"),
             shutdown.clone(),
         );

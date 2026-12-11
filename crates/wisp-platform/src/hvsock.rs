@@ -17,7 +17,6 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 use tracing::{debug, info};
-use wisp_agent_proto::{Preamble, PreambleKind, ProbeAck, Token};
 use windows::{
     Win32::{
         Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
@@ -26,10 +25,13 @@ use windows::{
             WSAEADDRNOTAVAIL, WSAETIMEDOUT, WSAGetLastError, WSASocketW, WSAStartup, connect,
             setsockopt,
         },
-        System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW},
+        System::Registry::{
+            HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+        },
     },
     core::{GUID, PWSTR, w},
 };
+use wisp_agent_proto::{Preamble, PreambleKind, ProbeAck, Token};
 
 use crate::engine::{ConnectFuture, EngineStream, Transport, TransportError, TransportKind};
 
@@ -125,7 +127,9 @@ async fn find_vm(
     deadline: Instant,
 ) -> Result<u128, TransportError> {
     let candidates = compute_systems().map_err(|e| {
-        TransportError::Discovery(format!("cannot read the HostComputeService registry key: {e}"))
+        TransportError::Discovery(format!(
+            "cannot read the HostComputeService registry key: {e}"
+        ))
     })?;
     if candidates.is_empty() {
         return Err(TransportError::Discovery(
@@ -136,7 +140,11 @@ async fn find_vm(
     for vm in candidates.iter().copied() {
         let token = token.clone();
         let boot_id = boot_id.map(str::to_owned);
-        probes.spawn(async move { probe(vm, port, &token, boot_id.as_deref()).await.map(|()| vm) });
+        probes.spawn(async move {
+            probe(vm, port, &token, boot_id.as_deref())
+                .await
+                .map(|()| vm)
+        });
     }
     let mut last_error = None;
     let found = timeout_at(deadline, async {
@@ -211,7 +219,14 @@ fn connect_blocking(vm: u128, port: u32, timeout_ms: u32) -> io::Result<std::net
     // SAFETY: WSASocketW returned a fresh socket that nothing else owns; the TcpStream closes it.
     let stream = unsafe { std::net::TcpStream::from_raw_socket(socket.0 as RawSocket) };
     let timeout = timeout_ms.to_ne_bytes();
-    if unsafe { setsockopt(socket, HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, Some(&timeout)) } != 0
+    if unsafe {
+        setsockopt(
+            socket,
+            HV_PROTOCOL_RAW,
+            HVSOCKET_CONNECT_TIMEOUT,
+            Some(&timeout),
+        )
+    } != 0
     {
         return Err(last_error());
     }
@@ -255,7 +270,9 @@ fn compute_systems() -> io::Result<Vec<u128>> {
     let status = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem"),
+            w!(
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem"
+            ),
             Some(0),
             KEY_READ,
             &raw mut key,
@@ -332,7 +349,10 @@ mod tests {
     #[test]
     fn port_service_ids_use_the_vsock_template() {
         let id = service_id(0x4000_1234);
-        assert_eq!(id, GUID::from_u128(0x4000_1234_facb_11e6_bd58_6400_6a79_86d3));
+        assert_eq!(
+            id,
+            GUID::from_u128(0x4000_1234_facb_11e6_bd58_6400_6a79_86d3)
+        );
         assert_eq!(id.data1, 0x4000_1234);
         assert_eq!(id.data2, 0xfacb);
     }

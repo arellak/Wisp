@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Context;
 use clap::Parser;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tracing::{info, warn};
 use wisp_core::{
     Config, EngineState, Paths,
@@ -13,7 +13,7 @@ use wisp_core::{
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server};
 use wisp_platform::{
     EngineHost,
-    engine::{Supervisor, Timeouts, UnimplementedAgent},
+    engine::{AgentSettings, CarrierConnector, Supervisor, Timeouts},
     wsl::{DistroName, WslBackend, WslBackendConfig},
 };
 
@@ -90,11 +90,16 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     for key in &loaded.unknown_keys {
         warn!(key, "ignoring unknown config key");
     }
-    let backend = WslBackend::new(backend_config(paths, args)?, UnimplementedAgent);
     let timeouts = Timeouts {
         ready: loaded.config.engine.start_timeout,
         ..Timeouts::default()
     };
+    let config = Arc::new(watch::Sender::new(loaded.config));
+    let connector = CarrierConnector::with_source({
+        let config = config.subscribe();
+        move || AgentSettings::from_config(&config.borrow())
+    });
+    let backend = WslBackend::new(backend_config(paths, args)?, connector);
     let engine = Arc::new(Supervisor::new(backend, timeouts));
     let events = EventBus::new();
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
@@ -106,7 +111,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         }
     });
     let shutdown = Arc::new(Notify::new());
-    let daemon = Daemon::new(engine.clone(), loaded.config, config_path, shutdown.clone());
+    let daemon = Daemon::new(engine.clone(), config, config_path, shutdown.clone());
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             warn!(error = %e, "cannot listen for Ctrl+C");

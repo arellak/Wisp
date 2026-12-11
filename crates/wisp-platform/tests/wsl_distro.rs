@@ -11,7 +11,10 @@ use std::{
 use wisp_core::{EngineState, ErrorCode, HasErrorCode, Paths};
 use wisp_platform::{
     EngineHost, HostError,
-    engine::{AgentError, Backend, Installed, Supervisor, Timeouts, UnimplementedAgent},
+    engine::{
+        AgentError, AgentPhase, AgentSettings, Backend, CarrierConnector, Installed, Supervisor,
+        Timeouts,
+    },
     wsl::{self, DistroName, WslAnchor, WslBackend, WslBackendConfig, cli},
 };
 
@@ -118,8 +121,14 @@ async fn install_upgrade_anchor_and_terminate() {
     }
     let home = tempfile::tempdir().unwrap();
     let supervisor = Supervisor::new(
-        WslBackend::new(config(&distro, &home, tarball), UnimplementedAgent),
-        Timeouts::default(),
+        WslBackend::new(
+            config(&distro, &home, tarball),
+            CarrierConnector::new(AgentSettings::default()),
+        ),
+        Timeouts {
+            handshake: Duration::from_secs(5),
+            ..Timeouts::default()
+        },
     );
 
     assert_eq!(supervisor.refresh().await, EngineState::NotInstalled);
@@ -207,8 +216,17 @@ async fn install_upgrade_anchor_and_terminate() {
     eprintln!("the distro stopped {idle:?} after the anchor died");
 
     let err = supervisor.start().await.unwrap_err();
-    assert!(matches!(err, HostError::Agent(AgentError::Unimplemented)));
-    assert_eq!(err.code(), ErrorCode::NotImplemented);
+    assert!(
+        matches!(
+            err,
+            HostError::Agent(AgentError::Timeout {
+                phase: AgentPhase::Handshake,
+                ..
+            }),
+        ),
+        "{err}",
+    );
+    assert_eq!(err.code(), ErrorCode::EngineStartTimeout);
     assert!(!running(&distro), "a failed start halts the distro");
     supervisor.stop().await.unwrap();
     assert_eq!(supervisor.state(), EngineState::Stopped);
