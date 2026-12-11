@@ -276,6 +276,16 @@ pub enum LogSource {
     Dockerd,
 }
 
+impl LogSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Containerd => "containerd",
+            Self::Dockerd => "dockerd",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
@@ -423,6 +433,13 @@ mod tests {
 
     use super::*;
     use crate::token::TOKEN_LEN;
+
+    #[test]
+    fn log_source_names_match_the_wire() {
+        for source in [LogSource::Agent, LogSource::Containerd, LogSource::Dockerd] {
+            assert_eq!(json!(source), json!(source.as_str()));
+        }
+    }
 
     fn health() -> Health {
         Health {

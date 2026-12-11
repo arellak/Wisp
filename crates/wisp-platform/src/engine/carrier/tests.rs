@@ -211,6 +211,42 @@ async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
 }
 
 #[tokio::test]
+async fn request_errors_keep_the_agent_error() {
+    use wisp_core::{ErrorCode, HasErrorCode};
+
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    agent.message().await;
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    let control = link.control().unwrap();
+    let request = tokio::spawn(async move { control.request(Request::Health).await });
+    let HostMessage::Request { id, .. } = agent.message().await else {
+        panic!("expected a request");
+    };
+    agent
+        .send(&AgentMessage::Response {
+            id,
+            outcome: Outcome::Error(wisp_agent_proto::AgentError::new(
+                AgentErrorCode::InvalidArgument,
+                "dockerd rejects the settings: unknown key",
+            )),
+        })
+        .await;
+    match timeout(LIMIT, request).await.unwrap().unwrap() {
+        Err(error @ AgentError::Agent(_)) => {
+            assert_eq!(error.code(), ErrorCode::ConfigInvalid);
+            assert!(error.to_string().contains("unknown key"), "{error}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn start_failed_is_reported() {
     let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
     agent.message().await;
@@ -223,7 +259,10 @@ async fn start_failed_is_reported() {
         })
         .await;
     match link.wait_ready(Instant::now() + LIMIT).await {
-        Err(AgentError::Failed(message)) => assert!(message.contains("cgroup v2")),
+        Err(AgentError::Agent(reported)) => {
+            assert_eq!(reported.code, AgentErrorCode::Unsupported);
+            assert!(reported.message.contains("cgroup v2"));
+        }
         other => panic!("unexpected {other:?}"),
     }
 }

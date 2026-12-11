@@ -265,9 +265,7 @@ impl AgentLink for CarrierLink {
         let ready = loop {
             match next_message(&mut started.inbox).await? {
                 AgentMessage::Ready(ready) => break ready,
-                AgentMessage::StartFailed { error } => {
-                    return Err(AgentError::Failed(error.to_string()));
-                }
+                AgentMessage::StartFailed { error } => return Err(AgentError::Agent(error)),
                 AgentMessage::Exiting(exit) => {
                     return Err(AgentError::Failed(format!(
                         "wisp-agent exited during startup ({:?})",
@@ -477,7 +475,7 @@ fn on_control(
             if let Some(reply) = pending.remove(&id) {
                 let result = match outcome {
                     wisp_agent_proto::Outcome::Result(reply) => Ok(reply),
-                    wisp_agent_proto::Outcome::Error(e) => Err(AgentError::Failed(e.to_string())),
+                    wisp_agent_proto::Outcome::Error(e) => Err(AgentError::Agent(e)),
                 };
                 let _ = reply.send(result);
             }
@@ -520,7 +518,7 @@ fn log_health(health: &Health) {
 }
 
 fn log_line(line: &LogLine) {
-    let source = format!("{:?}", line.source).to_lowercase();
+    let source = line.source.as_str();
     let message = &line.message;
     match line.level {
         LogLevel::Error => error!(target: "wisp_agent", source, "{message}"),

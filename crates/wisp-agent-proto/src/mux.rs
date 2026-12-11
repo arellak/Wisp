@@ -127,6 +127,21 @@ impl ResetCode {
     }
 }
 
+impl fmt::Display for ResetCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Aborted => "aborted",
+            Self::ConnectFailed => "connect_failed",
+            Self::UnknownTarget => "unknown_target",
+            Self::UnknownStream => "unknown_stream",
+            Self::FlowControl => "flow_control",
+            Self::Protocol => "protocol",
+            Self::Other(code) => return write!(f, "code {code}"),
+        };
+        f.write_str(name)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MuxError {
     #[error("the carrier did not start with the WISPMUX magic (got {0:02x?})")]
@@ -386,6 +401,23 @@ impl FrameDecoder {
 mod tests {
     use super::*;
     use crate::control::{AgentHello, AgentMessage, PROTOCOL_VERSION};
+
+    #[test]
+    fn reset_codes_display_their_wire_names() {
+        let cases = [
+            (ResetCode::Aborted, "aborted"),
+            (ResetCode::ConnectFailed, "connect_failed"),
+            (ResetCode::UnknownTarget, "unknown_target"),
+            (ResetCode::UnknownStream, "unknown_stream"),
+            (ResetCode::FlowControl, "flow_control"),
+            (ResetCode::Protocol, "protocol"),
+            (ResetCode::Other(77), "code 77"),
+        ];
+        for (code, name) in cases {
+            assert_eq!(code.to_string(), name);
+            assert_eq!(ResetCode::from_u32(code.to_u32()), code);
+        }
+    }
 
     #[test]
     fn header_layout_is_big_endian() {

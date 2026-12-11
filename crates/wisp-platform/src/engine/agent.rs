@@ -4,7 +4,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
 };
-use wisp_agent_proto::{Reply, Request};
+use wisp_agent_proto::{AgentErrorCode, Reply, Request};
 use wisp_core::{ErrorCode, HasErrorCode};
 
 use super::{Transport, TransportError};
@@ -94,6 +94,8 @@ pub enum AgentError {
     Protocol(String),
     #[error("wisp-agent reported a failure: {0}")]
     Failed(String),
+    #[error("wisp-agent reported a failure: {0}")]
+    Agent(#[source] wisp_agent_proto::AgentError),
     #[error("the control channel to wisp-agent failed: {0}")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -111,6 +113,15 @@ impl HasErrorCode for AgentError {
                 ErrorCode::EngineFailed
             }
             Self::Protocol(_) => ErrorCode::AgentProtocol,
+            Self::Agent(e) => match e.code {
+                AgentErrorCode::InvalidArgument => ErrorCode::ConfigInvalid,
+                AgentErrorCode::NotImplemented => ErrorCode::NotImplemented,
+                AgentErrorCode::Protocol => ErrorCode::AgentProtocol,
+                AgentErrorCode::NotReady
+                | AgentErrorCode::Unsupported
+                | AgentErrorCode::Io
+                | AgentErrorCode::Internal => ErrorCode::EngineFailed,
+            },
             Self::Transport(e) => e.code(),
         }
     }

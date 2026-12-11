@@ -13,7 +13,7 @@ use tokio::{
 };
 use tracing::debug;
 use wisp_agent_proto::{
-    Frame, FrameKind, INITIAL_WINDOW, MAX_DATA_LEN, ResetCode, StreamId, Target,
+    Frame, FrameKind, INITIAL_WINDOW, MAX_DATA_LEN, MuxError, ResetCode, StreamId, Target,
 };
 
 use super::wire::Outbox;
@@ -24,7 +24,27 @@ const PIPE_BUFFER: usize = 256 * 1024;
 enum Inbound {
     Data(Vec<u8>),
     Fin,
-    Reset(String),
+    Reset(StreamReset),
+}
+
+/// Why a mux stream ended early; the source of the `ConnectionReset` its reader sees.
+#[derive(Debug, thiserror::Error)]
+enum StreamReset {
+    #[error("wisp-agent reset the stream ({code}): {reason}")]
+    Agent { code: ResetCode, reason: String },
+    #[error("wisp-agent sent an invalid RST: {0}")]
+    Invalid(#[source] MuxError),
+    #[error("the carrier closed")]
+    CarrierClosed,
+}
+
+impl StreamReset {
+    fn from_frame(frame: &Frame) -> Self {
+        match frame.reset() {
+            Ok((code, reason)) => Self::Agent { code, reason },
+            Err(e) => Self::Invalid(e),
+        }
+    }
 }
 
 struct Slot {
@@ -79,12 +99,10 @@ impl Mux {
             }
             FrameKind::Rst => {
                 if let Some(slot) = streams.remove(&id) {
-                    let reason = frame
-                        .reset()
-                        .map(|(code, reason)| format!("{code:?}: {reason}"))
-                        .unwrap_or_else(|e| e.to_string());
                     slot.credit.close();
-                    let _ = slot.inbound.send(Inbound::Reset(reason));
+                    let _ = slot
+                        .inbound
+                        .send(Inbound::Reset(StreamReset::from_frame(&frame)));
                 }
                 None
             }
@@ -110,7 +128,7 @@ impl Mux {
             slot.credit.close();
             let _ = slot
                 .inbound
-                .send(Inbound::Reset("the carrier closed".to_owned()));
+                .send(Inbound::Reset(StreamReset::CarrierClosed));
         }
     }
 
@@ -327,6 +345,45 @@ mod tests {
         mux.deliver(Frame::window(id, 1000));
         assert_eq!(next(&mut wire).await.payload.len(), 1000);
         drop(writer.await.unwrap());
+    }
+
+    #[test]
+    fn resets_keep_the_typed_code() {
+        let (outbox, _wire) = mpsc::channel(64);
+        let mux = Mux::new(outbox);
+        let (id, mut inbound, _) = mux.allocate().unwrap();
+        mux.deliver(Frame::rst(id, ResetCode::ConnectFailed, "no docker.sock"));
+        match inbound.try_recv() {
+            Ok(Inbound::Reset(StreamReset::Agent { code, reason })) => {
+                assert_eq!(code, ResetCode::ConnectFailed);
+                assert_eq!(reason, "no docker.sock");
+            }
+            _ => panic!("expected a typed reset"),
+        }
+
+        let (_, mut inbound, _) = mux.allocate().unwrap();
+        mux.close();
+        assert!(matches!(
+            inbound.try_recv(),
+            Ok(Inbound::Reset(StreamReset::CarrierClosed)),
+        ));
+
+        let error = io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            StreamReset::Agent {
+                code: ResetCode::UnknownTarget,
+                reason: String::new(),
+            },
+        );
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<StreamReset>()),
+            Some(StreamReset::Agent {
+                code: ResetCode::UnknownTarget,
+                ..
+            }),
+        ));
     }
 
     #[tokio::test]
