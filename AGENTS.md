@@ -36,7 +36,8 @@ The owner's machine is the dev machine. Keep it usable.
 - Test distros are named `wisp-test-<purpose>` and are unregistered after the run, also on failure. Test pipes use unique names. Use a temporary `WISP_HOME` in tests.
 - Stop every background process you started (`wispd`, `wsl.exe` children, servers) before you finish.
 - No blanket `docker system prune` or similar against an engine that might hold the owner's data.
-- Bound build parallelism (`-j 4`) when other agents run at the same time.
+- Bound build parallelism (`-j 2`) when other agents run at the same time.
+- Disk space: every worktree builds into the main checkout's `target` directory (`CARGO_TARGET_DIR=<main checkout>\target`), never a `target` of its own; one `target` holds 15 to 55 GB. Remove a worktree and its branch as soon as its work is merged. Check free space before release or distro builds.
 - Downloads go into `.cache/` (git-ignored) and are verified by SHA256.
 
 ## Issue traceability

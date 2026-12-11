@@ -61,7 +61,7 @@ There is no hosted CI. Run the checks locally before committing:
 - `cargo xtask agent-acceptance`: runs `wisp-agent serve` from `dist/wisp-distro-<version>.tar.gz` in a throwaway `wisp-test-agent-*` distro and checks the engine, `daemon.json` validation, restarts and shutdown (#23, #31). Run it when touching the agent; build the distro first. WSL distros share one network namespace, so dockerd's firewall rules and `ip_forward` reach the user's other distros; `--isolated-network` runs the agent in a namespace of its own (and skips the image pulls).
 - `cargo xtask check --integration`: also runs the WSL integration suite (#32). Run it when touching the engine, the relay, the platform backend or the distro.
 - Dependencies changed: `cargo deny check` must pass. `cargo xtask check` skips it with a hint when cargo-deny is not installed; install it before committing dependency changes.
-- When other agents build at the same time, use `cargo xtask check -j 4`.
+- When other agents build at the same time, use `cargo xtask check -j 2`.
 
 ## Third-party software
 
