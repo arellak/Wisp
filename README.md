@@ -68,4 +68,14 @@ cargo xtask check --fast   # fmt + clippy only
 cargo xtask check -j 4     # limit build parallelism
 ```
 
+Build the `wisp` WSL distro (needs WSL2 and network access, no Docker):
+
+```powershell
+cargo xtask build-distro                        # -> dist\wisp-distro-<version>.tar.gz + .manifest.txt
+cargo xtask build-distro --agent <path>         # use a prebuilt musl wisp-agent instead of cross-building it
+cargo xtask build-distro --verify-reproducible  # fail if the result differs from the previous manifest
+```
+
+The build imports a throwaway `wisp-build-<random>` distro and always unregisters it again. The recipe, the pinned versions and how to bump them are described in [distro/README.md](distro/README.md).
+
 Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).

@@ -1,6 +1,8 @@
 mod check;
+mod distro;
 mod roadmap;
 mod util;
+mod wsl;
 
 use clap::{Parser, Subcommand};
 
@@ -15,6 +17,8 @@ struct Cli {
 enum Command {
     /// Run the local checks: fmt, clippy, tests, cargo-deny
     Check(check::CheckArgs),
+    /// Build the `wisp` WSL distro tarball from distro/versions.toml into dist/
+    BuildDistro(distro::BuildDistroArgs),
     /// Rewrite the issue list in the roadmap issue (#1) from GitHub
     RoadmapSync(roadmap::SyncArgs),
 }
@@ -22,6 +26,7 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Check(args) => check::run(args),
+        Command::BuildDistro(args) => distro::run(args),
         Command::RoadmapSync(args) => roadmap::run(args),
     }
 }
