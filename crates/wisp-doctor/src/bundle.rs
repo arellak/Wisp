@@ -171,9 +171,10 @@ metrics.json    the last five minutes of resource samples, disk.json the disk us
 logs/           the end of the newest wispd, engine and app logs\n\
 problems.txt    what could not be collected\n\
 \n\
-Registry logins, tokens, passwords, credentials in URLs and environment values are replaced\n\
-with <redacted>, the home directory with %USERPROFILE% and the computer's name with\n\
-<hostname>. Read the files before you share them.\n";
+Registry logins, tokens, passwords, Authorization headers, credentials in URLs and\n\
+environment values are replaced with <redacted>, the home directory with %USERPROFILE%,\n\
+the user name with <user>, the computer's name with <hostname> and the registries of\n\
+credential helpers with <registry-N>. Read the files before you share them.\n";
 
 /// The files of the bundle, redacted.
 pub fn entries(collected: &Collected, redactor: &Redactor) -> Vec<Entry> {
@@ -483,6 +484,7 @@ mod tests {
                 json!({
                     "auths": {"registry.example.com": {"auth": "YWxpY2U6aHVudGVyMg=="}},
                     "credsStore": "wincred",
+                    "credHelpers": {"registry.corp.example": "ecr-login"},
                 })
                 .to_string(),
             ),
@@ -492,12 +494,29 @@ mod tests {
                 "HttpProxy": "http://alice:hunter2@proxy:3128",
                 "Env": ["SECRET_PLAN=world-domination"],
             })),
-            wslconfig: Some("[wsl2]\nmemory=8GB\n".to_owned()),
+            wslconfig: Some(
+                "[wsl2]\nmemory=8GB\nswapFile=C:\\\\Users\\\\alice\\\\swap.vhdx\n".to_owned(),
+            ),
             metrics: vec![MetricsSample::default()],
             disk: Some(DiskReport::default()),
             logs: vec![(
                 "wispd.log.2026-12-11".to_owned(),
-                "INFO login token=abc123\nINFO C:\\Users\\Alice\\AppData ok\n".to_owned(),
+                [
+                    "INFO login token=abc123",
+                    r"INFO C:\Users\Alice\AppData ok",
+                    r#"INFO config path="C:\\Users\\Alice\\AppData\\Roaming\\Wisp""#,
+                    "INFO bind /mnt/c/Users/alice/src and /run/desktop/mnt/host/c/Users/alice",
+                    r"INFO temp C:\Users\ALICE~1\AppData\Local\Temp",
+                    "INFO owner alice",
+                    "DEBUG Authorization: token ghp_abc",
+                    "DEBUG X-Registry-Auth: eyJ1c2VybmFtZSI6ImFsaWNlIn0=",
+                    r#"DEBUG password="hunter two words" password=abc,defleak"#,
+                    r#"DEBUG {"token":"ab\"cdleak"}"#,
+                    "DEBUG https://bob:pa/ss@host https://bob:p#ss@host",
+                    "DEBUG AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI SECRET_KEY=s3cr3t",
+                    "",
+                ]
+                .join("\n"),
             )],
             problems: vec!["docker info: timed out".to_owned()],
         }
@@ -517,6 +536,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("diag").join("bundle.zip");
         let redactor = Redactor::new(Some(r"C:\Users\Alice".to_owned()))
+            .with_home(Some(r"C:\Users\ALICE~1".to_owned()))
             .with_hostname(Some("BUILD-BOX".to_owned()));
         let entries = entries(&collected(), &redactor);
         write_zip(&path, &entries).unwrap();
@@ -557,9 +577,25 @@ mod tests {
             "Alice",
             "build-box",
             "BUILD-BOX",
+            "alice",
+            "ALICE~1",
+            "registry.corp.example",
+            "ghp_abc",
+            "eyJ1c2VybmFtZSI6",
+            "two words",
+            "defleak",
+            "cdleak",
+            "ss@host",
+            "p#ss",
+            "wJalrXUtnFEMI",
+            "s3cr3t",
         ] {
             assert!(!all.contains(secret), "{secret} is in the bundle");
         }
+        assert!(all.contains("\"<registry-1>\": \"ecr-login\""), "{all}");
+        assert!(all.contains(r"swapFile=%USERPROFILE%\\swap.vhdx"), "{all}");
+        assert!(all.contains("/mnt/c/Users/<user>/src"), "{all}");
+        assert!(all.contains(r"temp %USERPROFILE%\AppData"), "{all}");
         assert!(all.contains("\"auths\": \"<redacted>\""), "{all}");
         assert!(all.contains("\"credsStore\": \"wincred\""), "{all}");
         assert!(all.contains("SECRET_PLAN=<redacted>"), "{all}");

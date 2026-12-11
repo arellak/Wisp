@@ -1,26 +1,34 @@
 //! Removes secrets from what goes into a diagnostics bundle: registry logins, tokens, passwords,
-//! credentials in URLs, environment values, the user's home directory and the computer's name.
+//! credentials in URLs, environment values, the user's home directory and name, and the
+//! computer's name. Every pass over a text is linear in its length (GH-100).
+
+use std::path::Path;
 
 use serde_json::{Map, Value};
+use wisp_core::secrets::{is_secret_name, url_user_info};
+use wisp_platform::short_path::short_path;
 
 pub const REDACTED: &str = "<redacted>";
-const HOME: &str = "%USERPROFILE%";
+pub const HOME: &str = "%USERPROFILE%";
+pub const USER: &str = "<user>";
 pub const HOSTNAME: &str = "<hostname>";
 
-const SECRET_KEYS: [&str; 10] = [
-    "auth",
-    "auths",
-    "password",
-    "passwd",
-    "secret",
-    "credentials",
-    "httpheaders",
-    "apikey",
-    "privatekey",
-    "authorization",
-];
-const SECRET_SUFFIXES: [&str; 4] = ["password", "token", "secret", "apikey"];
+/// Keys of the docker CLI config whose values are secret although their names do not say so.
+const SECRET_SECTIONS: [&str; 1] = ["httpheaders"];
 const ENV_KEYS: [&str; 3] = ["env", "environment", "envs"];
+/// The docker CLI config's map from registry host names to credential helpers.
+const CRED_HELPERS: &str = "credhelpers";
+/// Headers whose whole value is a credential.
+const CREDENTIAL_HEADERS: [&str; 4] = [
+    "authorization",
+    "proxyauthorization",
+    "xregistryauth",
+    "xregistryconfig",
+];
+const SCHEMES: [&str; 2] = ["bearer", "basic"];
+const MAX_SCHEME: usize = 24;
+/// Words a user name must not be, or the placeholders would be replaced again.
+const PLACEHOLDER_WORDS: [&str; 4] = ["redacted", "user", "userprofile", "hostname"];
 
 fn normalized(key: &str) -> String {
     let last = key.rsplit('.').next().unwrap_or(key);
@@ -32,8 +40,7 @@ fn normalized(key: &str) -> String {
 
 /// A key whose value is a secret wherever it appears.
 pub fn is_secret_key(key: &str) -> bool {
-    let key = normalized(key);
-    SECRET_KEYS.contains(&key.as_str()) || SECRET_SUFFIXES.iter().any(|s| key.ends_with(s))
+    is_secret_name(key) || SECRET_SECTIONS.contains(&normalized(key).as_str())
 }
 
 /// A key whose children are environment variables: their names stay, their values go.
@@ -41,26 +48,153 @@ pub fn is_env_key(key: &str) -> bool {
     ENV_KEYS.contains(&normalized(key).as_str())
 }
 
+fn is_credential_header(key: &str) -> bool {
+    CREDENTIAL_HEADERS.contains(&normalized(key).as_str())
+}
+
+/// Bytes ≥ 0x80 belong to non-ASCII characters, which count as letters.
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || b >= 0x80
+}
+
+fn is_key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+fn is_line_end(b: u8) -> bool {
+    matches!(b, b'\n' | b'\r')
+}
+
+fn is_blank(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
+}
+
+/// The characters of an RFC 7235 `token68`, as in `Bearer` and `Basic` credentials.
+fn is_token68(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'+' | b'/' | b'=')
+}
+
+fn is_unquoted_end(bytes: &[u8], at: usize) -> bool {
+    let b = bytes[at];
+    b.is_ascii_whitespace()
+        || matches!(b, b'"' | b'\'' | b'&' | b';' | b'<' | b'>' | b'`')
+        || (b == b'\\' && bytes.get(at + 1) == Some(&b'"'))
+}
+
+fn skip_while(bytes: &[u8], mut at: usize, keep: impl Fn(u8) -> bool) -> usize {
+    while at < bytes.len() && keep(bytes[at]) {
+        at += 1;
+    }
+    at
+}
+
+/// A Windows path matched with either slash, any number of them and any case, so that
+/// `C:/Users/Alice` and the Debug-escaped `C:\\Users\\Alice` match `C:\Users\Alice`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PathPattern(Vec<Vec<u8>>);
+
+impl PathPattern {
+    fn new(path: &str) -> Option<Self> {
+        let parts: Vec<Vec<u8>> = path
+            .split(['\\', '/'])
+            .filter(|part| !part.is_empty())
+            .map(|part| part.as_bytes().to_ascii_lowercase())
+            .collect();
+        (parts.len() >= 2).then_some(Self(parts))
+    }
+
+    fn last(&self) -> Option<String> {
+        self.0
+            .last()
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+    }
+
+    /// Where the path ends, when `lower[at..]` starts with it and no longer name follows; `~`
+    /// continues a name, so `C:\Users\ALICE~1` is not `C:\Users\Alice` followed by `~1`.
+    fn match_at(&self, lower: &[u8], at: usize) -> Option<usize> {
+        let mut pos = at;
+        for (i, part) in self.0.iter().enumerate() {
+            if i > 0 {
+                let separators = skip_while(lower, pos, |b| matches!(b, b'\\' | b'/'));
+                if separators == pos {
+                    return None;
+                }
+                pos = separators;
+            }
+            if !lower[pos..].starts_with(part) {
+                return None;
+            }
+            pos += part.len();
+        }
+        let continues = lower
+            .get(pos)
+            .is_some_and(|&b| is_word_byte(b) || b == b'~');
+        (!continues).then_some(pos)
+    }
+}
+
+/// A user or computer name, replaced as a whole word in any case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    lower: Vec<u8>,
+    with: &'static str,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Redactor {
-    home: Option<String>,
-    hostname: Option<String>,
+    homes: Vec<PathPattern>,
+    words: Vec<Word>,
 }
 
 impl Redactor {
-    /// Also replaces `home`, the user's profile directory, with `%USERPROFILE%`.
+    /// Also replaces `home`, the user's profile directory, with `%USERPROFILE%`, and its last
+    /// part, the user name, with `<user>`.
     pub fn new(home: Option<String>) -> Self {
-        Self {
-            home: home.filter(|home| home.len() > 3),
-            hostname: None,
+        Self::default().with_home(home)
+    }
+
+    /// Another form of the home directory, such as its 8.3 short name `C:\Users\ALEXAN~1`.
+    pub fn with_home(mut self, home: Option<String>) -> Self {
+        let Some(pattern) = home
+            .filter(|home| home.len() > 3)
+            .and_then(|home| PathPattern::new(&home))
+        else {
+            return self;
+        };
+        let user = pattern.last();
+        if !self.homes.contains(&pattern) {
+            self.homes.push(pattern);
         }
+        self.with_user(user)
+    }
+
+    /// Also replaces the user's name, as a whole word, with `<user>`.
+    pub fn with_user(self, user: Option<String>) -> Self {
+        let user = user.filter(|user| {
+            !PLACEHOLDER_WORDS
+                .iter()
+                .any(|word| user.trim().eq_ignore_ascii_case(word))
+        });
+        self.with_word(user, USER)
     }
 
     /// Also replaces the computer's name, as a whole word, with `<hostname>`.
-    pub fn with_hostname(mut self, hostname: Option<String>) -> Self {
-        self.hostname = hostname
-            .map(|name| name.trim().to_owned())
-            .filter(|name| name.len() > 1);
+    pub fn with_hostname(self, hostname: Option<String>) -> Self {
+        self.with_word(hostname, HOSTNAME)
+    }
+
+    fn with_word(mut self, word: Option<String>, with: &'static str) -> Self {
+        let Some(lower) = word
+            .map(|word| word.trim().as_bytes().to_ascii_lowercase())
+            .filter(|word| word.len() > 1)
+        else {
+            return self;
+        };
+        if !self.words.iter().any(|known| known.lower == lower) {
+            self.words.push(Word { lower, with });
+            self.words
+                .sort_by_key(|word| std::cmp::Reverse(word.lower.len()));
+        }
         self
     }
 
@@ -71,30 +205,81 @@ impl Redactor {
                 .find_map(std::env::var_os)
                 .map(|value| value.to_string_lossy().into_owned())
         };
-        Self::new(var(["USERPROFILE", "HOME"])).with_hostname(var(["COMPUTERNAME", "HOSTNAME"]))
+        let home = var(["USERPROFILE", "HOME"]);
+        let short_home = home
+            .as_deref()
+            .and_then(|home| short_path(Path::new(home)))
+            .map(|short| short.to_string_lossy().into_owned());
+        Self::new(home)
+            .with_home(short_home)
+            .with_user(var(["USERNAME", "USER"]))
+            .with_hostname(var(["COMPUTERNAME", "HOSTNAME"]))
     }
 
     /// One line or a block of free text, such as a log.
     pub fn text(&self, text: &str) -> String {
         let text = url_credentials(text);
-        let text = bearer_tokens(&text);
-        let text = secret_pairs(&text);
-        let text = self.home_dir(&text);
-        match &self.hostname {
-            Some(hostname) => replace_word_ignore_case(&text, hostname, HOSTNAME),
-            None => text,
-        }
+        let text = secret_values(&text);
+        let text = self.home_dirs(&text);
+        self.words(&text)
     }
 
-    fn home_dir(&self, text: &str) -> String {
-        let Some(home) = &self.home else {
+    fn home_dirs(&self, text: &str) -> String {
+        if self.homes.is_empty() {
             return text.to_owned();
-        };
-        let mut out = replace_ignore_case(text, home, HOME);
-        let slashed = home.replace('\\', "/");
-        if slashed != *home {
-            out = replace_ignore_case(&out, &slashed, HOME);
         }
+        let lower = text.as_bytes().to_ascii_lowercase();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut at = 0;
+        while at < lower.len() {
+            let starts_word = at == 0 || !is_word_byte(lower[at - 1]);
+            match starts_word
+                .then(|| self.homes.iter().find_map(|home| home.match_at(&lower, at)))
+                .flatten()
+            {
+                Some(end) => {
+                    out.push_str(&text[copied..at]);
+                    out.push_str(HOME);
+                    copied = end;
+                    at = end;
+                }
+                None => at += 1,
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn words(&self, text: &str) -> String {
+        if self.words.is_empty() {
+            return text.to_owned();
+        }
+        let lower = text.as_bytes().to_ascii_lowercase();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut at = 0;
+        while at < lower.len() {
+            if at > 0 && is_word_byte(lower[at - 1]) {
+                at += 1;
+                continue;
+            }
+            let found = self.words.iter().find(|word| {
+                let end = at + word.lower.len();
+                lower[at..].starts_with(&word.lower)
+                    && !lower.get(end).copied().is_some_and(is_word_byte)
+            });
+            match found {
+                Some(word) => {
+                    out.push_str(&text[copied..at]);
+                    out.push_str(word.with);
+                    at += word.lower.len();
+                    copied = at;
+                }
+                None => at += 1,
+            }
+        }
+        out.push_str(&text[copied..]);
         out
     }
 
@@ -115,10 +300,27 @@ impl Redactor {
                 }
             } else if is_env_key(key) {
                 env_values(value);
+            } else if normalized(key) == CRED_HELPERS {
+                self.cred_helpers(value);
             } else {
                 self.json(value);
             }
         }
+    }
+
+    /// The registries are private host names; the helper names stay.
+    fn cred_helpers(&self, value: &mut Value) {
+        let Value::Object(helpers) = value else {
+            return self.json(value);
+        };
+        *helpers = std::mem::take(helpers)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, mut helper))| {
+                self.json(&mut helper);
+                (format!("<registry-{}>", i + 1), helper)
+            })
+            .collect();
     }
 
     /// A TOML document such as `config.toml`. Text that does not parse is redacted line by line.
@@ -185,157 +387,176 @@ fn env_values(value: &mut Value) {
     }
 }
 
-fn replace_ignore_case(text: &str, needle: &str, with: &str) -> String {
-    let lower_text = text.to_ascii_lowercase();
-    let lower_needle = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut rest = 0;
-    while let Some(found) = lower_text[rest..].find(&lower_needle) {
-        let at = rest + found;
-        out.push_str(&text[rest..at]);
-        out.push_str(with);
-        rest = at + needle.len();
-    }
-    out.push_str(&text[rest..]);
-    out
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '-' | '_')
-}
-
-/// Like [`replace_ignore_case`], but only where `needle` is not part of a longer name.
-fn replace_word_ignore_case(text: &str, needle: &str, with: &str) -> String {
-    let lower_text = text.to_ascii_lowercase();
-    let lower_needle = needle.to_ascii_lowercase();
+/// `scheme://user:password@host` keeps the scheme and the host.
+fn url_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut from = 0;
-    while let Some(found) = lower_text[from..].find(&lower_needle) {
-        let at = from + found;
-        let end = at + needle.len();
-        let before = text[..at].chars().next_back();
-        let after = text[end..].chars().next();
-        if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
-            from = at + lower_needle.chars().next().map_or(1, char::len_utf8);
-            continue;
+    while let Some(found) = text[from..].find("://") {
+        let start = from + found + 3;
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+            .map_or(text.len(), |end| start + end);
+        if let Some(info) = url_user_info(&text[start..end])
+            && &text[start..start + info.end] != REDACTED
+        {
+            out.push_str(&text[copied..start]);
+            out.push_str(REDACTED);
+            copied = start + info.end;
         }
-        out.push_str(&text[copied..at]);
-        out.push_str(with);
-        copied = end;
         from = end;
     }
     out.push_str(&text[copied..]);
     out
 }
 
-fn is_value_end(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '&' | ')' | ']' | '}')
+/// How a value is quoted: `"x"` and `'x'`, or `\"x\"` inside a Debug-escaped string, where
+/// every backslash of the inner text is doubled.
+#[derive(Debug, Clone, Copy)]
+enum Quote {
+    Plain(u8),
+    Escaped,
 }
 
-/// `scheme://user:password@host` keeps the scheme and the host.
-fn url_credentials(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, tail) = rest.split_at(at + 3);
-        out.push_str(head);
-        let authority_end = tail
-            .find(|c: char| is_value_end(c) || matches!(c, '/' | '?' | '#'))
-            .unwrap_or(tail.len());
-        let authority = &tail[..authority_end];
-        match authority.rfind('@') {
-            Some(user_end) => {
-                out.push_str(REDACTED);
-                out.push_str(&authority[user_end..]);
-            }
-            None => out.push_str(authority),
-        }
-        rest = &tail[authority_end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `Authorization: Bearer <token>` and `Basic <credentials>`.
-fn bearer_tokens(text: &str) -> String {
-    let mut out = text.to_owned();
-    for scheme in ["bearer ", "basic "] {
-        let mut from = 0;
-        loop {
-            let lower = out.to_ascii_lowercase();
-            let Some(found) = lower[from..].find(scheme) else {
-                break;
-            };
-            let start = from + found + scheme.len();
-            let end = out[start..]
-                .find(is_value_end)
-                .map_or(out.len(), |end| start + end);
-            if end > start && !out[start..].starts_with(REDACTED) {
-                out.replace_range(start..end, REDACTED);
-            }
-            from = start + REDACTED.len().min(out.len() - start);
+impl Quote {
+    /// The quote that opens at `at`, and its length.
+    fn at(bytes: &[u8], at: usize) -> Option<(Self, usize)> {
+        match bytes.get(at)? {
+            b'"' => Some((Self::Plain(b'"'), 1)),
+            b'\'' => Some((Self::Plain(b'\''), 1)),
+            b'\\' if bytes.get(at + 1) == Some(&b'"') => Some((Self::Escaped, 2)),
+            _ => None,
         }
     }
-    out
+
+    /// Where the quoted text from `from` ends: at its closing quote, else at the line's end.
+    fn content_end(self, bytes: &[u8], from: usize) -> usize {
+        let mut at = from;
+        match self {
+            Self::Plain(quote) => {
+                while at < bytes.len() && bytes[at] != quote && !is_line_end(bytes[at]) {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            Self::Escaped => {
+                while let Some((unit, width)) = escaped_unit(bytes, at) {
+                    if unit == b'"' || (is_line_end(unit) && width == 1) {
+                        break;
+                    }
+                    at += width;
+                    if unit == b'\\'
+                        && let Some((_, escaped)) = escaped_unit(bytes, at)
+                    {
+                        at += escaped;
+                    }
+                }
+            }
+        }
+        at.min(bytes.len())
+    }
 }
 
-fn is_key_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+/// One character of a Debug-escaped string: `\\` is a backslash, `\"` a quote.
+fn escaped_unit(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+    match *bytes.get(at)? {
+        b'\\' => bytes.get(at + 1).map(|&b| (b, 2)),
+        b => Some((b, 1)),
+    }
 }
 
-/// `password=x`, `token: x` and `"secret":"x"` keep the key and lose the value.
-fn secret_pairs(text: &str) -> String {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
+/// `Basic dXNlcjpwdw==`: where the credentials after a scheme name start, if `bytes[at..end]`
+/// starts with one.
+fn after_scheme(bytes: &[u8], at: usize, end: usize) -> Option<usize> {
+    let name_end = skip_while(&bytes[..end], at, |b| b.is_ascii_alphabetic());
+    let credentials = skip_while(&bytes[..end], name_end, is_blank);
+    (name_end > at && name_end - at <= MAX_SCHEME && credentials > name_end && credentials < end)
+        .then_some(credentials)
+}
+
+fn is_scheme(word: &[u8]) -> bool {
+    SCHEMES
+        .iter()
+        .any(|scheme| word.eq_ignore_ascii_case(scheme.as_bytes()))
+}
+
+/// What to do with the key at `at`.
+enum Step {
+    /// Nothing to redact; go on at this position.
+    Skip(usize),
+    /// Replace this range with [`REDACTED`].
+    Redact(usize, usize),
+}
+
+fn secret_value(text: &str, at: usize, key_end: usize) -> Step {
+    let bytes = text.as_bytes();
+    let key = &text[at..key_end];
+    if is_scheme(key.as_bytes()) {
+        let start = skip_while(bytes, key_end, is_blank);
+        let end = skip_while(bytes, start, is_token68);
+        return if start > key_end && end > start {
+            Step::Redact(start, end)
+        } else {
+            Step::Skip(key_end)
+        };
+    }
+    let mut separator = key_end;
+    if let Some((_, width)) = Quote::at(bytes, separator) {
+        separator += width;
+    }
+    separator = skip_while(bytes, separator, is_blank);
+    if !matches!(bytes.get(separator), Some(b'=' | b':')) || !is_secret_key(key) {
+        return Step::Skip(key_end);
+    }
+    let value = skip_while(bytes, separator + 1, is_blank);
+    let header = is_credential_header(key);
+    let (start, end) = match Quote::at(bytes, value) {
+        Some((quote, width)) => (value + width, quote.content_end(bytes, value + width)),
+        None if header => (value, skip_while(bytes, value, |b| !is_line_end(b))),
+        None => {
+            let mut end = value;
+            while end < bytes.len() && !is_unquoted_end(bytes, end) {
+                end += 1;
+            }
+            if is_scheme(&bytes[value..end]) {
+                return Step::Skip(value);
+            }
+            (value, end)
+        }
+    };
+    let start = if header {
+        after_scheme(bytes, start, end).unwrap_or(start)
+    } else {
+        start
+    };
+    if start == end || bytes[start..end].starts_with(REDACTED.as_bytes()) {
+        Step::Skip(end.max(key_end))
+    } else {
+        Step::Redact(start, end)
+    }
+}
+
+/// `password=x`, `token: "x"`, `"secret":"x"`, `Authorization: token x` and `Bearer x` keep
+/// the key or scheme and lose the value.
+fn secret_values(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    let mut i = 0;
-    while i < chars.len() {
-        if !is_key_char(chars[i].1) || (i > 0 && is_key_char(chars[i - 1].1)) {
-            i += 1;
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_key_byte(bytes[at]) || (at > 0 && is_key_byte(bytes[at - 1])) {
+            at += 1;
             continue;
         }
-        let key_start = i;
-        while i < chars.len() && is_key_char(chars[i].1) {
-            i += 1;
-        }
-        let key = &text[chars[key_start].0..chars.get(i).map_or(text.len(), |c| c.0)];
-        let mut j = i;
-        if j < chars.len() && chars[j].1 == '"' {
-            j += 1;
-        }
-        while j < chars.len() && chars[j].1 == ' ' {
-            j += 1;
-        }
-        if j >= chars.len() || !matches!(chars[j].1, '=' | ':') || !is_secret_key(key) {
-            continue;
-        }
-        j += 1;
-        while j < chars.len() && chars[j].1 == ' ' {
-            j += 1;
-        }
-        let quoted = j < chars.len() && matches!(chars[j].1, '"' | '\'');
-        if quoted {
-            j += 1;
-        }
-        let value_start = j;
-        while j < chars.len() && !is_value_end(chars[j].1) {
-            j += 1;
-        }
-        if j == value_start {
-            i = j;
-            continue;
-        }
-        let start = chars[value_start].0;
-        let end = chars.get(j).map_or(text.len(), |c| c.0);
-        let scheme = text[start..end].eq_ignore_ascii_case("bearer")
-            || text[start..end].eq_ignore_ascii_case("basic");
-        if !scheme && !text[start..].starts_with(REDACTED) {
-            out.push_str(&text[copied..start]);
-            out.push_str(REDACTED);
-            copied = end;
-        }
-        i = j;
+        let key_end = skip_while(bytes, at, is_key_byte);
+        at = match secret_value(text, at, key_end) {
+            Step::Skip(next) => next,
+            Step::Redact(start, end) => {
+                out.push_str(&text[copied..start]);
+                out.push_str(REDACTED);
+                copied = end;
+                end
+            }
+        };
     }
     out.push_str(&text[copied..]);
     out
@@ -362,15 +583,13 @@ mod tests {
             "HttpHeaders",
             "proxy.http-password",
             "client_secret",
+            "AWS_SECRET_ACCESS_KEY",
+            "SECRET_KEY",
+            "X-Registry-Auth",
         ] {
             assert!(is_secret_key(key), "{key}");
         }
-        for key in [
-            "author",
-            "credsStore",
-            "currentContext",
-            "tokens_used_count",
-        ] {
+        for key in ["author", "credsStore", "credHelpers", "currentContext"] {
             assert!(!is_secret_key(key), "{key}");
         }
         assert!(is_env_key("Env"));
@@ -443,7 +662,7 @@ password = "plain"
         assert!(out.contains("idle_timeout = \"5m\""), "{out}");
         assert!(
             out.contains("https://<redacted>@mirror.example.com/v2"),
-            "{out}"
+            "{out}",
         );
         assert!(out.contains("http://<redacted>@proxy:3128"), "{out}");
         assert!(out.contains("no-proxy = \"localhost\""), "{out}");
@@ -481,7 +700,7 @@ password = "plain"
         );
         assert_eq!(
             r.text(r#"login password=hunter2 user=alice {"token":"abc","n":1}"#),
-            r#"login password=<redacted> user=alice {"token":"<redacted>","n":1}"#,
+            r#"login password=<redacted> user=<user> {"token":"<redacted>","n":1}"#,
         );
         assert_eq!(
             r.text("pull https://alice:hunter2@registry.local/v2/x and ftp://host/y"),
@@ -504,7 +723,7 @@ password = "plain"
         r.json(&mut info);
         assert_eq!(
             info,
-            json!({"Name": "<hostname>", "Labels": ["host=<hostname>"]})
+            json!({"Name": "<hostname>", "Labels": ["host=<hostname>"]}),
         );
         assert_eq!(r.text(&r.text("on build-box")), "on <hostname>");
         assert_eq!(
@@ -521,7 +740,188 @@ password = "plain"
         let once = r.text("password=<redacted> Bearer <redacted> https://<redacted>@h");
         assert_eq!(
             once,
-            "password=<redacted> Bearer <redacted> https://<redacted>@h"
+            "password=<redacted> Bearer <redacted> https://<redacted>@h",
         );
+    }
+
+    fn alexandra() -> Redactor {
+        Redactor::new(Some(r"C:\Users\Alexandra".to_owned()))
+            .with_home(Some(r"C:\Users\ALEXAN~1".to_owned()))
+            .with_hostname(Some("BUILD-BOX".to_owned()))
+    }
+
+    /// GH-100 TC-1.
+    #[test]
+    fn tc1_every_form_of_the_home_directory_and_the_user_name_goes() {
+        let r = alexandra();
+        for (input, expected) in [
+            (
+                r"C:\Users\Alexandra\AppData\Local",
+                r"%USERPROFILE%\AppData\Local",
+            ),
+            (r"c:/users/alexandra/x", r"%USERPROFILE%/x"),
+            (
+                r#"path="C:\\Users\\Alexandra\\AppData\\Roaming\\Wisp""#,
+                r#"path="%USERPROFILE%\\AppData\\Roaming\\Wisp""#,
+            ),
+            (
+                r"swapFile=C:\\Users\\alexandra\\swap.vhdx",
+                r"swapFile=%USERPROFILE%\\swap.vhdx",
+            ),
+            (r"\\?\C:\Users\Alexandra", r"\\?\%USERPROFILE%"),
+            (r"/mnt/c/Users/alexandra/src", r"/mnt/c/Users/<user>/src"),
+            (
+                r"/run/desktop/mnt/host/c/Users/alexandra",
+                r"/run/desktop/mnt/host/c/Users/<user>",
+            ),
+            (
+                r"TEMP=C:\Users\ALEXAN~1\AppData\Local\Temp",
+                r"TEMP=%USERPROFILE%\AppData\Local\Temp",
+            ),
+            (r"/mnt/c/Users/ALEXAN~1/x", r"/mnt/c/Users/<user>/x"),
+            (r"C:\Users\Alexandra~2\x", r"C:\Users\<user>~2\x"),
+            (
+                "signed in as alexandra on build-box",
+                "signed in as <user> on <hostname>",
+            ),
+            (r"C:\Users\Alexandra2\x", r"C:\Users\Alexandra2\x"),
+            (
+                "alexandra2 xalexandra alexandra_b",
+                "alexandra2 xalexandra alexandra_b",
+            ),
+        ] {
+            assert_eq!(r.text(input), expected, "{input}");
+        }
+        let wslconfig = r.assignments("[wsl2]\nswapFile=C:\\\\Users\\\\alexandra\\\\swap.vhdx\n");
+        assert_eq!(wslconfig, "[wsl2]\nswapFile=%USERPROFILE%\\\\swap.vhdx\n");
+        let placeholders = Redactor::new(Some(r"C:\Users\user".to_owned()));
+        assert_eq!(
+            placeholders.text(r"C:\Users\user\x <user>"),
+            r"%USERPROFILE%\x <user>",
+        );
+    }
+
+    /// GH-100 TC-2.
+    #[test]
+    fn tc2_every_shape_of_a_secret_goes_whole() {
+        let r = Redactor::default();
+        for (input, expected) in [
+            (
+                "Authorization: token ghp_abc",
+                "Authorization: token <redacted>",
+            ),
+            (
+                "Authorization: Digest username=\"bob\", response=\"6629fae4\"",
+                "Authorization: Digest <redacted>",
+            ),
+            ("authorization: eyJhbGciOi", "authorization: <redacted>"),
+            (
+                "X-Registry-Auth: eyJ1c2VybmFtZSI6ImJvYiJ9",
+                "X-Registry-Auth: <redacted>",
+            ),
+            (
+                r#"{"X-Registry-Auth":"eyJ1c2Vy"}"#,
+                r#"{"X-Registry-Auth":"<redacted>"}"#,
+            ),
+            (
+                r#"password="hunter two words" ok"#,
+                r#"password="<redacted>" ok"#,
+            ),
+            ("password='hunter two' ok", "password='<redacted>' ok"),
+            ("password=abc,def ok", "password=<redacted> ok"),
+            (
+                r#"{"token":"ab\"cdleak","n":1}"#,
+                r#"{"token":"<redacted>","n":1}"#,
+            ),
+            (
+                r#"body="{\"token\":\"ab\\\"cdleak\",\"n\":1}""#,
+                r#"body="{\"token\":\"<redacted>\",\"n\":1}""#,
+            ),
+            ("https://bob:pa/ss@host/v2", "https://<redacted>@host/v2"),
+            ("https://bob:p#ss@host", "https://<redacted>@host"),
+            ("https://bob:p@ss@host", "https://<redacted>@host"),
+            ("https://example.com/a@b", "https://example.com/a@b"),
+            (
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
+                "AWS_SECRET_ACCESS_KEY=<redacted>",
+            ),
+            ("SECRET_KEY=s3cr3t", "SECRET_KEY=<redacted>"),
+            ("aws_session_token: FwoGZX", "aws_session_token: <redacted>"),
+            ("auth: Basic YWxpY2U6cHc=", "auth: Basic <redacted>"),
+            ("Bearer eyJ.a.b, next", "Bearer <redacted>, next"),
+        ] {
+            assert_eq!(r.text(input), expected, "{input}");
+        }
+        for leaked in [
+            "ghp_abc", "6629fae4", "two", "def", "cdleak", "ss@host", "p#ss", "wJalr",
+        ] {
+            let all = [
+                "Authorization: token ghp_abc",
+                "Authorization: Digest username=\"bob\", response=\"6629fae4\"",
+                r#"password="hunter two words""#,
+                "password=abc,def",
+                r#"{"token":"ab\"cdleak"}"#,
+                "https://bob:pa/ss@host https://bob:p#ss@host",
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
+            ]
+            .map(|input| r.text(input))
+            .join("\n");
+            assert!(!all.contains(leaked), "{leaked} leaked: {all}");
+        }
+    }
+
+    /// GH-100 TC-3: every pass is linear, also for the inputs that made the old ones quadratic.
+    #[test]
+    fn tc3_two_mebibytes_are_redacted_quickly() {
+        const SIZE: usize = 2 << 20;
+        let r = alexandra();
+        let limit = if cfg!(debug_assertions) {
+            std::time::Duration::from_secs(4)
+        } else {
+            std::time::Duration::from_millis(200)
+        };
+        for unit in [
+            "basic ",
+            "bearer ",
+            "Authorization: ",
+            "password=",
+            "token:\"",
+            "https://",
+            "a@b://",
+            r"C:\Users\",
+            "alexandr ",
+            "\\\"",
+        ] {
+            let input = unit.repeat(SIZE / unit.len());
+            let started = std::time::Instant::now();
+            let out = r.text(&input);
+            let elapsed = started.elapsed();
+            eprintln!("{unit:?}: {elapsed:?}");
+            assert!(!out.is_empty());
+            assert!(elapsed < limit, "{unit:?}: {elapsed:?}");
+        }
+    }
+
+    /// GH-100 TC-4.
+    #[test]
+    fn tc4_credential_helper_registries_go_and_helper_names_stay() {
+        let mut config = json!({
+            "credHelpers": {
+                "registry.corp.example": "ecr-login",
+                "123456789012.dkr.ecr.eu-west-1.amazonaws.com": "ecr-login",
+                "gcr.io": "gcloud",
+            },
+        });
+        redactor().json(&mut config);
+        let text = config.to_string();
+        for host in ["corp.example", "123456789012", "gcr.io"] {
+            assert!(!text.contains(host), "{host} leaked: {text}");
+        }
+        let helpers = config["credHelpers"].as_object().unwrap();
+        assert_eq!(helpers.len(), 3);
+        let mut names: Vec<&str> = helpers.values().filter_map(Value::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["ecr-login", "ecr-login", "gcloud"]);
+        assert!(helpers.keys().all(|key| key.starts_with("<registry-")));
     }
 }

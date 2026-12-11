@@ -6,6 +6,7 @@ pub mod logging;
 pub mod metrics;
 pub mod paths;
 pub mod resources;
+pub mod secrets;
 pub mod size;
 pub mod state;
 
