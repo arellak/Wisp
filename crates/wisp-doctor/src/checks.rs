@@ -35,6 +35,7 @@ pub enum CheckId {
     Engine,
     EnginePipe,
     EnginePing,
+    BindMounts,
     DockerContext,
     DefaultPipe,
     DockerCli,
@@ -55,6 +56,7 @@ impl CheckId {
             Self::Engine => "Engine",
             Self::EnginePipe => "Docker API pipe",
             Self::EnginePing => "Docker API ping",
+            Self::BindMounts => "Windows bind mounts",
             Self::DockerContext => "docker context",
             Self::DefaultPipe => "docker_engine pipe",
             Self::DockerCli => "docker CLI",
@@ -127,7 +129,43 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
     checks.push(docker_cli(&facts.docker_cli));
     checks.push(creds_store(&facts.docker_config, &facts.docker_cli));
     checks.push(docker_desktop(&facts.docker_desktop));
+    checks.push(bind_mounts(facts));
     checks
+}
+
+fn bind_mounts(facts: &Facts) -> Check {
+    let id = CheckId::BindMounts;
+    let Some(mounts) = &facts.bind_mounts else {
+        return Check::skipped(
+            id,
+            "requires a valid config and a list of running containers",
+        );
+    };
+    if mounts.threshold_mib == 0 {
+        return Check::skipped(id, "disabled by docker.bind_mount_warn_mib");
+    }
+    if mounts.large > 0 {
+        let message = format!(
+            "Windows bind sources reaching {} MiB or more: at least {}",
+            mounts.threshold_mib, mounts.large,
+        );
+        return Check::warn(id, message).hint(
+            "Use docker inspect to find /mnt/<drive> sources. Keep dependencies in named volumes and enable polling if edits go unnoticed.",
+        );
+    }
+    if mounts.incomplete {
+        return Check::skipped(
+            id,
+            "could not measure all Windows bind sources within the scan limits",
+        );
+    }
+    Check::ok(
+        id,
+        format!(
+            "No Windows bind source reached {} MiB",
+            mounts.threshold_mib,
+        ),
+    )
 }
 
 fn wsl(facts: &Facts) -> Vec<Check> {

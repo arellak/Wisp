@@ -87,6 +87,7 @@ impl EngineConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockerConfig {
+    pub bind_mount_warn_mib: u32,
     pub manage_context: bool,
     pub serve_default_pipe: bool,
     pub inject_host_docker_internal: bool,
@@ -96,6 +97,7 @@ pub struct DockerConfig {
 impl Default for DockerConfig {
     fn default() -> Self {
         Self {
+            bind_mount_warn_mib: 512,
             manage_context: true,
             serve_default_pipe: false,
             inject_host_docker_internal: true,

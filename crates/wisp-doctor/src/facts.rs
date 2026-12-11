@@ -122,6 +122,13 @@ pub struct DockerDesktopFacts {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindMounts {
+    pub threshold_mib: u32,
+    pub large: usize,
+    pub incomplete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub wsl: Result<WslInfo, Problem>,
     pub default_distro: Result<Option<String>, String>,
@@ -131,6 +138,7 @@ pub struct Facts {
     pub daemon: DaemonFacts,
     pub engine_pipe: PipeFacts,
     pub ping: PingFacts,
+    pub bind_mounts: Option<BindMounts>,
     pub context: Result<ContextReport, Problem>,
     pub docker_config: Result<DockerConfigFacts, Problem>,
     pub default_pipe: PipeFacts,

@@ -53,6 +53,11 @@ pub fn healthy() -> Facts {
             state: Ok(PipeState::Served { pid: 42 }),
             server: Some("wispd.exe".to_owned()),
         },
+        bind_mounts: Some(crate::facts::BindMounts {
+            threshold_mib: 512,
+            large: 0,
+            incomplete: false,
+        }),
         ping: PingFacts::Answered(Ping {
             api_version: Some("1.52".to_owned()),
             os_type: Some("linux".to_owned()),
