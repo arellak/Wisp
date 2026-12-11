@@ -779,6 +779,16 @@ Replay the real `bodyRaw` of these captures through the `RequestRewriter` and as
 
 The JSON file contains each body verbatim.
 
+### Mount-root watcher regression (GH-88)
+
+On Windows 11 Pro 26300, WSL 3.0.5.0 and kernel 6.18.58.1-1, two live trials at af32513 used the production `follow_mount_root` function with a controlled engine-state channel. Each trial imported a new pinned Alpine 3.25.0 minirootfs into a disposable `wisp-test-backend-*` distro. No Docker engine was necessary.
+
+1. Write `[automount]` and `root=/fixture/` on separate lines in the test distro's `/etc/wsl.conf`. Start the watcher in the running state with fresh default host paths. Require the observed root to become `/fixture/` within 30 seconds.
+2. Repeat with three fresh watchers. Send the stopped state after 5 ms on each run to exercise the cancellation path. Finish with one more full read.
+3. For each watcher close the channel and require its task to join within five seconds. Unregister the distro and inspect the remaining `wsl.exe` command lines for a matching read of `/etc/wsl.conf`.
+
+Both trials met all bounds. The two full reads per trial returned the expected root and no matching child or fixture registration remained. Timing alone cannot establish that a child had started before each interruption. The deterministic Windows test `cancelling_a_capture_does_not_leave_the_child_running` in `wisp-platform` starts a long-lived fake child and checks its PID after cancellation. Adjacent tests cover normal exit and timeout.
+
 ## 11. Open questions and follow-ups
 
 - **Cross-distro option A** (§8): does a bind mount under `/mnt/wsl` survive the source distro idling out? Needs a spike with a throwaway distro.
