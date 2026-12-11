@@ -17,7 +17,7 @@ use wisp_agent_proto::{
     HostMessage, Limits, LogLevel, LogLine, PROBE_PROOF_VERSION, PROTOCOL_VERSION, Ready, Reply,
     Request, RequestId, TOKEN_LEN, Token,
 };
-use wisp_core::{ByteSize, Config, config::EngineTransport};
+use wisp_core::{Config, config::EngineTransport, resources::ResourcesConfig};
 
 use mux::Mux;
 pub use mux::StdioMuxTransport;
@@ -40,23 +40,29 @@ const CALLS: usize = 8;
 pub struct AgentSettings {
     pub transport: EngineTransport,
     pub engine: EngineSettings,
+    /// When set, replaces `engine.limits` with the limits for the VM's size from the agent's
+    /// `hello` (ADR-012).
+    pub resources: Option<ResourcesConfig>,
 }
 
 impl AgentSettings {
     pub fn from_config(config: &Config) -> Self {
-        let resources = &config.resources;
         Self {
             transport: config.engine.transport,
             engine: EngineSettings {
                 daemon: config.docker.daemon.clone(),
-                limits: Limits {
-                    memory_max: resources.memory_max.map(ByteSize::bytes),
-                    swap_max: Some(resources.swap_max.map_or(0, ByteSize::bytes)),
-                    memory_high: resources.memory_high.map(ByteSize::bytes),
-                    cpus: resources.cpus.map(f64::from),
-                },
+                limits: Limits::default(),
             },
+            resources: Some(config.resources.clone()),
         }
+    }
+
+    fn engine_for(&self, hello: &AgentHello) -> Result<EngineSettings, AgentError> {
+        let mut engine = self.engine.clone();
+        if let Some(resources) = &self.resources {
+            engine.limits = resources.limits(hello.mem_total)?;
+        }
+        Ok(engine)
     }
 }
 
@@ -111,6 +117,7 @@ struct Started {
 }
 
 struct Running {
+    vm_memory: Option<u64>,
     outbox: Outbox,
     writer: JoinHandle<()>,
     calls: mpsc::Sender<Call>,
@@ -233,11 +240,17 @@ impl AgentLink for CarrierLink {
             EngineTransport::Stdio => None,
             EngineTransport::Auto | EngineTransport::Hvsocket => Some(random_vsock_port()?),
         };
+        let engine = self.settings.engine_for(&hello)?;
+        info!(
+            limits = ?engine.limits,
+            vm_memory = hello.mem_total,
+            "engine limits",
+        );
         let config = HostMessage::Config(Box::new(AgentConfig {
             protocol_version: PROTOCOL_VERSION,
             token: token.clone(),
             vsock_port,
-            engine: self.settings.engine.clone(),
+            engine,
         }));
         send_control(&outbox, &config).await?;
         let info = AgentInfo {
@@ -301,6 +314,7 @@ impl AgentLink for CarrierLink {
             exited_tx,
         ));
         self.running = Some(Running {
+            vm_memory: started.hello.mem_total,
             outbox: started.outbox,
             writer: started.writer,
             calls,
@@ -355,6 +369,7 @@ impl AgentLink for CarrierLink {
         self.running.as_ref().map(|r| {
             Arc::new(CarrierControl {
                 calls: r.calls.clone(),
+                vm_memory: r.vm_memory,
             }) as Arc<dyn AgentControl>
         })
     }
@@ -362,9 +377,14 @@ impl AgentLink for CarrierLink {
 
 struct CarrierControl {
     calls: mpsc::Sender<Call>,
+    vm_memory: Option<u64>,
 }
 
 impl AgentControl for CarrierControl {
+    fn vm_memory(&self) -> Option<u64> {
+        self.vm_memory
+    }
+
     fn request(&self, request: Request) -> RequestFuture<'_> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();

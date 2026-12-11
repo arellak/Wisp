@@ -3,6 +3,7 @@ pub mod duration;
 pub mod error;
 pub mod logging;
 pub mod paths;
+pub mod resources;
 pub mod size;
 pub mod state;
 

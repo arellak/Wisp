@@ -11,6 +11,7 @@ pub mod data_preamble;
 pub mod linux;
 pub mod log;
 pub mod logfmt;
+pub mod meminfo;
 pub mod mountinfo;
 pub mod streams;
 pub mod supervisor;

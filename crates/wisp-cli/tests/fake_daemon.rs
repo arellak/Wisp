@@ -183,7 +183,7 @@ async fn config_set_goes_through_wispd_when_it_runs() {
         .unwrap();
     assert_eq!(
         daemon.daemon.config.lock().unwrap().resources.memory_max,
-        Some(wisp_core::ByteSize::gib(3)),
+        Some(wisp_core::ByteSize::gib(3).into()),
     );
     assert!(
         !session.paths.config_file().exists(),

@@ -2,6 +2,7 @@ mod containers;
 mod daemon;
 mod docker;
 mod idle;
+mod resources;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -31,6 +32,7 @@ use crate::{
     containers::{DockerContainers, RestartMemo},
     daemon::{Daemon, publish_engine_states, sync_daemon_settings},
     idle::IdleMonitor,
+    resources::{ResourceMonitor, ResourceState},
 };
 
 #[cfg(windows)]
@@ -197,8 +199,24 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     );
     let docker = serve_docker(args, relay);
     let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
+    let resource_state = Arc::new(ResourceState::default());
+    let resources = tokio::spawn(
+        ResourceMonitor::new(
+            engine.clone(),
+            config.subscribe(),
+            resource_state.clone(),
+            events.clone(),
+        )
+        .run(),
+    );
     let shutdown = Arc::new(Notify::new());
-    let daemon = Daemon::new(engine.clone(), config, config_path, shutdown.clone());
+    let daemon = Daemon::new(
+        engine.clone(),
+        config,
+        config_path,
+        shutdown.clone(),
+        resource_state,
+    );
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             warn!(error = %e, "cannot listen for Ctrl+C");
@@ -222,6 +240,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     }
     mount_root.abort();
     idle.abort();
+    resources.abort();
     daemon_sync.abort();
     publisher.abort();
     info!("wispd stopped");

@@ -8,9 +8,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use wisp_agent_proto::daemon::{DaemonConfigError, DaemonSettings};
 
+pub use crate::resources::{ReclaimMode, ResourcesConfig, SizeLimit};
 use crate::{
     error::{ErrorCode, HasErrorCode},
-    size::ByteSize,
+    resources::ResourcesError,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -81,29 +82,6 @@ impl EngineConfig {
     pub fn idle_shutdown_enabled(&self) -> bool {
         !self.idle_timeout.is_zero()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ReclaimMode {
-    Off,
-    #[default]
-    Gentle,
-    Aggressive,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct ResourcesConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory_max: Option<ByteSize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory_high: Option<ByteSize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub swap_max: Option<ByteSize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpus: Option<f32>,
-    pub reclaim: ReclaimMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +167,8 @@ pub enum ConfigError {
     Invalid(String),
     #[error("invalid docker.daemon setting: {0}")]
     Daemon(#[from] DaemonConfigError),
+    #[error("invalid config value: {0}")]
+    Resources(#[from] ResourcesError),
 }
 
 impl HasErrorCode for ConfigError {
@@ -196,7 +176,7 @@ impl HasErrorCode for ConfigError {
         match self {
             Self::Io { .. } => ErrorCode::Io,
             Self::Parse { .. } => ErrorCode::ConfigParse,
-            Self::Invalid(_) | Self::Daemon(_) => ErrorCode::ConfigInvalid,
+            Self::Invalid(_) | Self::Daemon(_) | Self::Resources(_) => ErrorCode::ConfigInvalid,
         }
     }
 }
@@ -245,28 +225,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let r = &self.resources;
-        if let (Some(high), Some(max)) = (r.memory_high, r.memory_max)
-            && high > max
-        {
-            return Err(ConfigError::Invalid(format!(
-                "resources.memory_high ({high}) must not exceed resources.memory_max ({max})",
-            )));
-        }
-        if let Some(max) = r.memory_max
-            && max < ByteSize::mib(256)
-        {
-            return Err(ConfigError::Invalid(format!(
-                "resources.memory_max ({max}) must be at least 256MiB",
-            )));
-        }
-        if let Some(cpus) = r.cpus
-            && !(cpus > 0.0 && cpus.is_finite())
-        {
-            return Err(ConfigError::Invalid(format!(
-                "resources.cpus ({cpus}) must be a positive number",
-            )));
-        }
+        self.resources.validate()?;
         if self.engine.start_timeout < Duration::from_secs(5) {
             return Err(ConfigError::Invalid(
                 "engine.start_timeout must be at least 5s".to_owned(),
@@ -409,7 +368,10 @@ mod tests {
         assert_eq!(loaded.config.engine.idle_timeout, Duration::from_secs(600));
         assert!(loaded.config.engine.lazy_start);
         assert_eq!(loaded.config.engine.transport, EngineTransport::Auto);
-        assert_eq!(loaded.config.resources.memory_max, Some(ByteSize::gib(4)));
+        assert_eq!(
+            loaded.config.resources.memory_max,
+            Some(SizeLimit::Bytes(crate::ByteSize::gib(4))),
+        );
         assert_eq!(loaded.config.docker, DockerConfig::default());
     }
 
@@ -497,15 +459,31 @@ mod tests {
     fn invalid_values_rejected() {
         assert!(matches!(
             Config::parse(
-                "[resources]\nmemory_max = \"1GiB\"\nmemory_high = \"2GiB\"\n",
+                "[resources]\nmemory_max = \"1GiB\"\nmemory_high = \"2GiB\"\nswap_max = \"1GiB\"\n",
                 &p()
             ),
-            Err(ConfigError::Invalid(_))
+            Err(ConfigError::Resources(
+                ResourcesError::MemoryHighAboveMax { .. }
+            ))
         ));
         assert!(matches!(
             Config::parse("[resources]\nmemory_max = \"100MiB\"\n", &p()),
-            Err(ConfigError::Invalid(_))
+            Err(ConfigError::Resources(
+                ResourcesError::MemoryMaxBelowFloor { .. }
+            ))
         ));
+        let unlimited = Config::parse("[resources]\nmemory_max = \"unlimited\"\n", &p()).unwrap();
+        assert_eq!(
+            unlimited.config.resources.memory_max,
+            Some(SizeLimit::Unlimited),
+        );
+        assert!(
+            unlimited
+                .config
+                .to_toml()
+                .unwrap()
+                .contains("memory_max = \"unlimited\""),
+        );
         assert!(matches!(
             Config::parse("[engine\n", &p()),
             Err(ConfigError::Parse { .. }),

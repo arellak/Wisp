@@ -9,15 +9,18 @@ use wisp_agent_proto::{
     Reply as AgentReply, Request,
     daemon::{self, ApplyMode, DaemonSettings},
 };
-use wisp_core::{Config, EngineState, ErrorCode};
+use wisp_core::{Config, EngineState, ErrorCode, resources::EngineStats};
 use wisp_ipc::{ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo};
 use wisp_platform::{EngineHost, HostError, engine::AgentControl};
+
+use crate::resources::{ResourceState, request_stats};
 
 pub struct Daemon<H> {
     engine: Arc<H>,
     config: Arc<watch::Sender<Config>>,
     config_path: PathBuf,
     shutdown: Arc<Notify>,
+    resources: Arc<ResourceState>,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -26,18 +29,21 @@ impl<H: EngineHost> Daemon<H> {
         config: Arc<watch::Sender<Config>>,
         config_path: PathBuf,
         shutdown: Arc<Notify>,
+        resources: Arc<ResourceState>,
     ) -> Self {
         Self {
             engine,
             config,
             config_path,
             shutdown,
+            resources,
         }
     }
 
     async fn set_config(&self, config: Config) -> Result<(), ErrorPayload> {
         config
             .validate()
+            .and_then(|()| Ok(self.resources.check(&config.resources).map(drop)?))
             .and_then(|()| config.save(&self.config_path))
             .map_err(|e| ErrorPayload::from_error(&e))?;
         let daemon = config.docker.daemon.clone();
@@ -66,6 +72,16 @@ impl<H: EngineHost> Daemon<H> {
         self.engine.stop().await?;
         self.engine.start().await
     }
+
+    async fn stats(&self) -> Result<EngineStats, ErrorPayload> {
+        let control = self.engine.control().ok_or_else(|| {
+            ErrorPayload::new(ErrorCode::EngineNotRunning, "the engine is not running")
+        })?;
+        let stats = request_stats(control.as_ref())
+            .await
+            .map_err(|e| ErrorPayload::from_error(&e))?;
+        Ok(self.resources.engine_stats(&stats))
+    }
 }
 
 fn engine_reply(result: Result<(), HostError>) -> Result<Reply, ErrorPayload> {
@@ -84,6 +100,7 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::GetConfig => Ok(Reply::Config(Box::new(self.config.borrow().clone()))),
             Method::SetConfig(config) => self.set_config(*config).await.map(|()| Reply::Ok),
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
+            Method::GetStats => self.stats().await.map(|s| Reply::Stats(Box::new(s))),
             Method::Shutdown => {
                 info!("shutdown requested over IPC");
                 self.shutdown.notify_one();
@@ -251,6 +268,7 @@ mod tests {
             Arc::new(watch::Sender::new(Config::default())),
             dir.path().join("config.toml"),
             shutdown.clone(),
+            Arc::default(),
         );
         (daemon, shutdown)
     }
@@ -378,6 +396,38 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::ConfigInvalid);
         assert!(!dir.path().join("config.toml").exists());
+    }
+
+    #[tokio::test]
+    async fn resources_that_do_not_fit_the_vm_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = Arc::new(ResourceState::default());
+        resources.set_vm_memory(Some(8 << 30));
+        let daemon = Daemon::new(
+            StubEngine::new(false),
+            Arc::new(watch::Sender::new(Config::default())),
+            dir.path().join("config.toml"),
+            Arc::new(Notify::new()),
+            resources,
+        );
+        let mut config = Config::default();
+        config.resources.memory_high = Some(wisp_core::ByteSize::gib(6));
+        config.resources.swap_max = Some(wisp_core::ByteSize::gib(1).into());
+        let err = daemon
+            .handle(Method::SetConfig(Box::new(config)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigInvalid);
+        assert!(err.message.contains("memory_high"), "{}", err.message);
+        assert!(!dir.path().join("config.toml").exists());
+    }
+
+    #[tokio::test]
+    async fn stats_need_a_running_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _) = daemon(&dir, StubEngine::new(false));
+        let err = daemon.handle(Method::GetStats).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::EngineNotRunning);
     }
 
     #[tokio::test]

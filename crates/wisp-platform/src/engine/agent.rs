@@ -5,7 +5,7 @@ use tokio::{
     time::Instant,
 };
 use wisp_agent_proto::{AgentErrorCode, Reply, Request};
-use wisp_core::{ErrorCode, HasErrorCode};
+use wisp_core::{ErrorCode, HasErrorCode, resources::ResourcesError};
 
 use super::{Transport, TransportError};
 
@@ -59,6 +59,11 @@ pub type RequestFuture<'a> = Pin<Box<dyn Future<Output = Result<Reply, AgentErro
 /// Sends control requests (docs/agent-protocol.md) to a running agent.
 pub trait AgentControl: Send + Sync + 'static {
     fn request(&self, request: Request) -> RequestFuture<'_>;
+
+    /// The VM's `MemTotal` from the agent's `hello`.
+    fn vm_memory(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub trait AgentConnector: Send + Sync + 'static {
@@ -100,6 +105,8 @@ pub enum AgentError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Transport(#[from] TransportError),
+    #[error(transparent)]
+    Resources(#[from] ResourcesError),
 }
 
 impl HasErrorCode for AgentError {
@@ -123,6 +130,7 @@ impl HasErrorCode for AgentError {
                 | AgentErrorCode::Internal => ErrorCode::EngineFailed,
             },
             Self::Transport(e) => e.code(),
+            Self::Resources(_) => ErrorCode::ConfigInvalid,
         }
     }
 }

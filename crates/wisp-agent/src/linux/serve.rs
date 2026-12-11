@@ -31,6 +31,7 @@ use crate::{
     daemon_file::DaemonFile,
     data_preamble::ProbeIdentity,
     log::Logger,
+    meminfo,
     streams::{Connector, Streams},
     supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
 };
@@ -109,12 +110,16 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .ok()
         .map(|id| id.trim().to_owned());
+    let mem_total = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| meminfo::mem_total(&text));
     let mut agent = Agent::new(logger.clone(), outbox.clone(), options.cgroup_root, boot_id);
     agent
         .send(&AgentMessage::Hello(AgentHello {
             protocol_version: PROTOCOL_VERSION,
             agent_version: VERSION.to_owned(),
             boot_id: agent.boot_id.clone(),
+            mem_total,
         }))
         .await;
     logger.info(format!(

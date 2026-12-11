@@ -137,6 +137,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             agent_version: "test".to_owned(),
             boot_id: None,
+            mem_total: None,
         });
         outbox.control(&hello).await.unwrap();
         for i in 0..100u64 {

@@ -81,6 +81,9 @@ pub struct AgentHello {
     /// `/proc/sys/kernel/random/boot_id`: changes when the VM restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_id: Option<String>,
+    /// `MemTotal` of the VM in bytes, the base of the default `memory_max` (ADR-012).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_total: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

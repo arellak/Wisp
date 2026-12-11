@@ -74,6 +74,7 @@ fn hello_version(protocol_version: ProtocolVersion) -> AgentMessage {
         protocol_version,
         agent_version: "0.1.0".to_owned(),
         boot_id: Some("boot".to_owned()),
+        mem_total: Some(8 << 30),
     })
 }
 
@@ -115,6 +116,7 @@ fn stdio_settings() -> AgentSettings {
                 cpus: None,
             },
         },
+        resources: None,
     }
 }
 
@@ -398,31 +400,72 @@ async fn a_dead_carrier_closes_streams_and_shutdown_succeeds() {
 #[test]
 fn settings_follow_the_config() {
     let mut config = Config::default();
-    assert_eq!(
-        AgentSettings::from_config(&config).engine.limits,
-        Limits {
-            swap_max: Some(0),
-            ..Limits::default()
-        },
-    );
     config.engine.transport = EngineTransport::Stdio;
-    config.resources.memory_max = Some(wisp_core::ByteSize::gib(2));
-    config.resources.swap_max = Some(wisp_core::ByteSize::gib(1));
+    config.resources.memory_max = Some(wisp_core::ByteSize::gib(2).into());
+    config.resources.swap_max = Some(wisp_core::ByteSize::gib(1).into());
     config.resources.memory_high = Some(wisp_core::ByteSize::mib(1536));
     config.resources.cpus = Some(1.5);
     config.docker.daemon.debug = Some(true);
     let settings = AgentSettings::from_config(&config);
     assert_eq!(settings.transport, EngineTransport::Stdio);
+    assert_eq!(settings.resources.as_ref(), Some(&config.resources));
+    assert_eq!(settings.engine.daemon, config.docker.daemon);
+}
+
+#[tokio::test]
+async fn the_default_cap_follows_the_vm_size_from_the_hello() {
+    let settings = AgentSettings::from_config(&Config {
+        engine: wisp_core::config::EngineConfig {
+            transport: EngineTransport::Stdio,
+            ..Default::default()
+        },
+        ..Config::default()
+    });
+    let (mut link, mut agent) = start(settings, hello(1)).await;
+    let HostMessage::Config(config) = agent.message().await else {
+        panic!("expected config");
+    };
     assert_eq!(
-        settings.engine.limits,
+        config.engine.limits,
         Limits {
-            memory_max: Some(2 << 30),
-            swap_max: Some(1 << 30),
-            memory_high: Some(1536 << 20),
-            cpus: Some(1.5),
+            memory_max: Some(4 << 30),
+            swap_max: Some(0),
+            memory_high: None,
+            cpus: None,
         },
     );
-    assert_eq!(settings.engine.daemon, config.docker.daemon);
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    assert_eq!(link.control().unwrap().vm_memory(), Some(8 << 30));
+}
+
+#[tokio::test]
+async fn limits_that_do_not_fit_the_vm_fail_the_start() {
+    let mut config = Config::default();
+    config.resources.memory_high = Some(wisp_core::ByteSize::gib(6));
+    config.resources.swap_max = Some(wisp_core::ByteSize::gib(1).into());
+    let (to_agent, _agent_in) = duplex(1 << 20);
+    let (agent_out, from_agent) = duplex(1 << 20);
+    let mut link = CarrierConnector::new(AgentSettings::from_config(&config)).connect(AgentIo {
+        to_agent: Box::new(to_agent),
+        from_agent: Box::new(from_agent),
+    });
+    let (outbox, _writer) = wire::spawn_writer(agent_out);
+    outbox
+        .send(Frame::control(&hello(1)).unwrap())
+        .await
+        .unwrap();
+    let error = link.handshake(Instant::now() + LIMIT).await.unwrap_err();
+    assert!(matches!(error, AgentError::Resources(_)), "{error}");
+    assert_eq!(
+        wisp_core::HasErrorCode::code(&error),
+        wisp_core::ErrorCode::ConfigInvalid,
+    );
 }
 
 #[test]

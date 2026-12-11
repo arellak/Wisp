@@ -58,7 +58,7 @@ Every control message is a JSON object with a `type`.
 ```
 
 - `engine.daemon` holds the user's `daemon.json` settings (`[docker.daemon]` in config.toml). Both sides merge them with `wisp_agent_proto::daemon::merge` ([config.md](config.md#engine-settings-dockerdaemon) has the keys and the precedence). Settings that set a key Wisp owns (`hosts`, `containerd`, `cgroup-parent`, `data-root`, `native.cgroupdriver` in `exec-opts`, `containerd-snapshotter` in `features`) or carry invalid values make the agent answer `start_failed` (`invalid_argument`) before it touches cgroups; wispd validates them before it sends `config`.
-- `engine.limits` (all optional, absent means `max`): `memory_max`, `swap_max` and `memory_high` in bytes, `cpus` as a float. `memory_high` is only accepted with `swap_max > 0` and applies to containers only ([ADR-012](adr/012-resource-limits-and-reclaim.md)).
+- `engine.limits` (all optional, absent means `max`): `memory_max`, `swap_max` and `memory_high` in bytes, `cpus` as a float. `memory_high` is only accepted with `swap_max > 0` and applies to containers only ([ADR-012](adr/012-resource-limits-and-reclaim.md)). wispd computes them from `[resources]` and the `mem_total` of the `hello` (the default `memory_max` is half of it, at least 2 GiB), so they are known before the engine starts, and sends `apply_limits` when the config changes.
 
 `request` is `{"name": …, "params": …}`:
 
@@ -75,7 +75,7 @@ Every control message is a JSON object with a `type`.
 
 | `type` | fields |
 |---|---|
-| `hello` | `protocol_version`, `agent_version`, `boot_id` (`/proc/sys/kernel/random/boot_id`) |
+| `hello` | `protocol_version`, `agent_version`, `boot_id` (`/proc/sys/kernel/random/boot_id`), `mem_total` (`MemTotal` from `/proc/meminfo` in bytes; optional) |
 | `ready` | `vsock_port` (when bound), `health` |
 | `start_failed` | `error` |
 | `response` | `id`, and `result` or `error` |
@@ -134,4 +134,4 @@ On `config`:
 
 `apply_daemon` compares the new settings with the applied ones (`daemon::classify`) and lets `dockerd --validate` check the rendered file. When every changed key is reloadable, the agent replaces `daemon.json` as above and sends dockerd SIGHUP. Otherwise it changes nothing and answers `restart`: wispd restarts the engine after the user confirmed, and the new `config` carries the settings. Settings that Wisp or dockerd rejects are answered with `invalid_argument`; for dockerd's verdict the message starts with `dockerd rejects the settings:`.
 
-`reclaim`, `stats` and `apply_limits` work as described in ADR-012; the policy of when to reclaim belongs to wispd (#39), and the defaults for the limits to #38. The agent does not reap orphans when it runs as PID 1 itself; under an own VM, start it as `tini -- wisp-agent serve` (`tini` is in the image).
+`reclaim`, `stats` and `apply_limits` work as described in ADR-012; the policy of when to reclaim belongs to wispd (#39), and the defaults for the limits to wispd (#38). The agent does not reap orphans when it runs as PID 1 itself; under an own VM, start it as `tini -- wisp-agent serve` (`tini` is in the image).

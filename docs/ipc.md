@@ -104,6 +104,21 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":0}}}` |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | | `"ok"` (sent by a second `wispd --show`) |
+| `get_stats` | | `{"stats": EngineStats}`; `engine_not_running` while the engine is stopped (since 1.1) |
+
+`EngineStats` describes the engine's cgroup `/wisp` ([ADR-012](adr/012-resource-limits-and-reclaim.md)), read from the agent at the time of the request:
+
+```json
+{"memory_current":314572800,"memory_max":4294967296,"memory_file":104857600,"vm_memory":8323072000,
+ "oom_kills":0,"cpu_usage_usec":81234000,"cpu_throttled_usec":0,
+ "last_reclaim":{"at":1765459200,"memory_before":1288490188,"memory_after":209715200,
+                 "vm_working_set_before":1610612736,"vm_working_set_after":536870912}}
+```
+
+- `memory_current` covers the engine, all containers, builds and their page cache; `memory_max` is absent without a limit; `memory_file` is the page cache in it.
+- `vm_memory` is the VM's `MemTotal`. On WSL the VM is shared with the user's other distros.
+- `oom_kills` counts processes killed at the limit since the engine started.
+- `last_reclaim` is the last memory reclaim (#39); the `vm_working_set_*` values are the `vmmemWSL` working set, which includes other distros.
 
 `Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). `set_config` rejects unknown fields with `invalid_argument`, so a setting the daemon does not know is never silently dropped. `docker.daemon` is the exception: it is a `daemon.json` object, and keys without a typed field pass through. A `docker.daemon` value with the wrong JSON type is rejected with `invalid_argument`; one that sets a key Wisp owns or would break the engine with `config_invalid`, and the message names the key ([config.md](config.md#engine-settings-dockerdaemon)). A `Config` read with `get_config` ignores unknown fields (see below).
 
@@ -144,6 +159,7 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 |---|---|
 | `engine_state` | `EngineState` |
 | `log` | `{"level": "error"\|"warn"\|"info"\|"debug"\|"trace", "target": "...", "message": "..."}` |
+| `oom` | `{"kills": 1, "total": 3, "memory_max": 536870912}`: the kernel killed `kills` processes in the engine for going over `resources.memory_max` (`total` since the engine started). wispd checks every 10 s. Since 1.1. |
 
 `EngineState` is `{"status": ...}` with status `not_installed`, `stopped`, `starting`, `running`, `stopping` or `failed`; `failed` adds `code` and `message`:
 

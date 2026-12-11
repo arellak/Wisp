@@ -2,11 +2,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode};
+use wisp_core::{
+    Config, EngineState, ErrorCode, HasErrorCode,
+    resources::{EngineStats, OomEvent},
+};
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -127,6 +130,7 @@ methods! {
     GetVersion => "get_version",
     Shutdown => "shutdown",
     ShowGui => "show_gui",
+    GetStats => "get_stats",
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,6 +140,7 @@ pub enum Reply {
     State(EngineState),
     Config(Box<Config>),
     Version(VersionInfo),
+    Stats(Box<EngineStats>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +163,7 @@ impl VersionInfo {
 pub enum Topic {
     EngineState,
     Log,
+    Oom,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,6 +171,8 @@ pub enum Topic {
 pub enum Event {
     EngineState(EngineState),
     Log(LogLine),
+    /// The kernel killed a process in the engine for going over `resources.memory_max`.
+    Oom(OomEvent),
 }
 
 impl Event {
@@ -172,6 +180,7 @@ impl Event {
         match self {
             Self::EngineState(_) => Topic::EngineState,
             Self::Log(_) => Topic::Log,
+            Self::Oom(_) => Topic::Oom,
         }
     }
 }
@@ -338,6 +347,7 @@ mod tests {
             Method::GetVersion,
             Method::Shutdown,
             Method::ShowGui,
+            Method::GetStats,
         ]
     }
 
@@ -446,6 +456,24 @@ mod tests {
                 id: 2,
                 outcome: Outcome::Result(Reply::Version(VersionInfo::current())),
             }),
+            ServerMessage::Response(Response {
+                id: 3,
+                outcome: Outcome::Result(Reply::Stats(Box::new(EngineStats {
+                    memory_current: 1 << 30,
+                    memory_max: Some(2 << 30),
+                    memory_file: 1 << 29,
+                    vm_memory: Some(8 << 30),
+                    oom_kills: 1,
+                    cpu_usage_usec: 10,
+                    cpu_throttled_usec: 2,
+                    last_reclaim: None,
+                }))),
+            }),
+            ServerMessage::Event(Event::Oom(OomEvent {
+                kills: 1,
+                total: 2,
+                memory_max: Some(512 << 20),
+            })),
             ServerMessage::Event(Event::Log(LogLine {
                 level: LogLevel::Warn,
                 target: "wispd".to_owned(),

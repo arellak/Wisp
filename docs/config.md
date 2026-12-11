@@ -22,10 +22,10 @@ keep_running_with_restart_policies = true  # start the engine with wispd when co
 transport = "auto"             # auto | hvsocket | stdio: data path for the Docker API (ADR-011)
 
 [resources]
-# memory_max = "4GiB"          # hard cap for the engine and all containers (cgroup memory.max, min 256MiB)
-# memory_high = "3GiB"         # soft limit: reclaim starts above this (cgroup memory.high)
-# swap_max = "1GiB"
-# cpus = 2.0                   # CPU quota in cores (cgroup cpu.max)
+# memory_max = "4GiB"          # hard cap for the engine and all containers; default half the VM, min 2GiB; "unlimited"
+# memory_high = "3GiB"         # soft limit for containers only; needs swap_max > 0
+# swap_max = "1GiB"            # default 0 (no swap); "unlimited"
+# cpus = 2.0                   # CPU quota in cores for the engine and all containers (min 0.5)
 reclaim = "gentle"             # off | gentle | aggressive: give freed memory back to Windows
 
 [docker]
@@ -61,6 +61,25 @@ An idle keep-alive connection without a request does not count, so connection po
 `engine.keep_running_with_restart_policies = true` makes wispd start the engine when it starts (at login) if containers with a restart policy (`always`, `unless-stopped`, `on-failure`) were running the last time wispd looked, so dockerd brings them back as it would after a reboot with Docker Desktop. wispd keeps that count in `state\engine.json`. With `false`, such containers come back only when the engine starts for another reason. `engine.start_at_login = true` starts the engine with wispd regardless. Containers that run always keep the engine from idling, whatever this setting says.
 
 `engine.transport` picks how wispd reaches dockerd in the engine VM. `auto` uses Hyper-V sockets when the VM can be found and falls back to the stdio mux over the `wsl.exe` anchor otherwise (logged at start). `hvsocket` fails the start instead of falling back; `stdio` never tries Hyper-V sockets. Like the `[resources]` limits and `[docker.daemon]`, it is sent to the agent at each engine start, so a change applies on the next start or restart.
+
+### Memory and CPU limits
+
+`[resources]` caps the engine as a whole: dockerd, containerd, every container, builds, pulls and their page cache share one cgroup, `/wisp` inside the engine VM ([ADR-012](adr/012-resource-limits-and-reclaim.md)). Nothing VM-wide changes: the limits do not touch `.wslconfig` or the user's other distros.
+
+| Key | Default | Applies as |
+|---|---|---|
+| `memory_max` | half of the VM's memory, at least 2 GiB | `memory.max` of `/wisp`. A container that goes over is OOM-killed; the engine survives. |
+| `swap_max` | `0` | `memory.swap.max` of `/wisp` |
+| `memory_high` | none | `memory.high` of `/wisp/containers` only, never of the engine, which stalls under it |
+| `cpus` | none | `cpu.max` of `/wisp`, `cpus × 100ms` per 100 ms |
+
+- **VM memory.** The VM's memory is `MemTotal` of the engine VM, which wisp-agent reports when it starts. On WSL that is the shared utility VM: `memory` in `.wslconfig`, or half of the host's RAM by default. With a VM of 16 GiB, the default `memory_max` is 8 GiB; with 3 GiB it is 2 GiB.
+- **Checks.** These are rejected with `config_invalid`, and a running wispd keeps the limits it has:
+  - `memory_max` below 512 MiB: the engine alone needs about 200 MiB, and pulls and builds need room on top;
+  - `memory_high` without `swap_max` above 0, or above `memory_max` (also above the default `memory_max` once wispd knows the VM's size);
+  - `cpus` that is not a positive number, or below 0.5.
+- **Applying.** A change takes effect at once on a running engine, without a restart: wispd sends the new limits to wisp-agent, which writes the cgroup files. Lowering `memory_max` below what the engine uses makes the kernel reclaim page cache first and OOM-kill a container when that is not enough. At each start wispd sends the limits for that VM again.
+- **OOM kills.** wispd checks `/wisp`'s `oom_kill` counter every 10 s. When it rises, wispd logs a warning and publishes an `oom` event over IPC for the tray and the GUI ([ipc.md](ipc.md#topics-and-events)). `wisp status` shows `memory.current`, the limit and the kills since the engine started.
 
 Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
 

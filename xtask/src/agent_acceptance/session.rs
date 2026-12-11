@@ -65,6 +65,7 @@ impl AgentSession {
                 protocol_version: wisp_agent_proto::PROTOCOL_VERSION,
                 agent_version: String::new(),
                 boot_id: None,
+                mem_total: None,
             },
             next_id: 1,
             closed: false,

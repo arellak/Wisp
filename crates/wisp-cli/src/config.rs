@@ -184,7 +184,12 @@ mod tests {
     fn set_parses_values_by_the_field_type() {
         let config = Config::default();
         let config = set(&config, "resources.memory_max", "4GiB").unwrap();
-        assert_eq!(config.resources.memory_max, Some(ByteSize::gib(4)));
+        assert_eq!(config.resources.memory_max, Some(ByteSize::gib(4).into()));
+        let config = set(&config, "resources.memory_max", "unlimited").unwrap();
+        assert_eq!(
+            config.resources.memory_max,
+            Some(wisp_core::config::SizeLimit::Unlimited),
+        );
         let config = set(&config, "engine.idle_timeout", "10m").unwrap();
         assert_eq!(config.engine.idle_timeout, Duration::from_secs(600));
         let config = set(&config, "engine.lazy_start", "false").unwrap();
@@ -217,6 +222,6 @@ mod tests {
             Err(ConfigKeyError::Invalid { .. }),
         ));
         let err = set(&config, "resources.memory_max", "16MiB").unwrap_err();
-        assert!(err.to_string().contains("at least 256MiB"), "{err}");
+        assert!(err.to_string().contains("at least 512MiB"), "{err}");
     }
 }

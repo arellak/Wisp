@@ -18,7 +18,7 @@ use tokio::{
     time::timeout,
 };
 use tracing::{debug, warn};
-use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode};
+use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode, resources::EngineStats};
 
 use crate::{
     codec::{self, CodecError, read_frame, read_message, write_message},
@@ -308,6 +308,15 @@ impl Client {
             Reply::Version(version) => Ok(version),
             _ => Err(ClientError::UnexpectedReply {
                 method: Method::GetVersion.name(),
+            }),
+        }
+    }
+
+    pub async fn get_stats(&self) -> Result<EngineStats, ClientError> {
+        match self.request(Method::GetStats).await? {
+            Reply::Stats(stats) => Ok(*stats),
+            _ => Err(ClientError::UnexpectedReply {
+                method: Method::GetStats.name(),
             }),
         }
     }

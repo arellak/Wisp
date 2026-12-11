@@ -55,6 +55,7 @@ fn settings(transport: EngineTransport) -> AgentSettings {
             },
             ..EngineSettings::default()
         },
+        resources: None,
     }
 }
 

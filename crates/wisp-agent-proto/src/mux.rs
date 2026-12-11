@@ -482,6 +482,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             agent_version: "0.1.0".to_owned(),
             boot_id: None,
+            mem_total: None,
         });
         let frame = Frame::control(&message).unwrap();
         assert_eq!(frame.stream, StreamId::CONTROL);

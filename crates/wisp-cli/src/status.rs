@@ -1,7 +1,8 @@
 use serde::Serialize;
 use wisp_core::{
     ByteSize, Config, EngineState, HasErrorCode,
-    config::{EngineTransport, ReclaimMode},
+    config::{EngineTransport, ReclaimMode, SizeLimit},
+    resources::EngineStats,
 };
 use wisp_ipc::Client;
 
@@ -19,6 +20,8 @@ pub struct StatusReport {
     pub docker: Option<DockerVersion>,
     pub docker_error: Option<String>,
     pub settings: Option<SettingsSummary>,
+    /// `/wisp` in the engine VM, while it runs.
+    pub usage: Option<EngineStats>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -35,7 +38,7 @@ pub enum DaemonStatus {
     },
 }
 
-/// The configured engine settings; the actual memory use needs wispd's metrics (#41).
+/// The configured engine settings.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SettingsSummary {
     pub transport: EngineTransport,
@@ -55,9 +58,9 @@ impl SettingsSummary {
             transport: config.engine.transport,
             lazy_start: config.engine.lazy_start,
             idle_timeout: wisp_core::duration::format(config.engine.idle_timeout),
-            memory_max: r.memory_max.map(ByteSize::exact),
+            memory_max: r.memory_max.map(SizeLimit::exact),
             memory_high: r.memory_high.map(ByteSize::exact),
-            swap_max: r.swap_max.map(ByteSize::exact),
+            swap_max: r.swap_max.map(SizeLimit::exact),
             cpus: r.cpus,
             reclaim: r.reclaim,
         }
@@ -72,6 +75,7 @@ pub async fn gather(session: &Session) -> StatusReport {
         docker: None,
         docker_error: None,
         settings: None,
+        usage: None,
     };
     let client = match session.connect().await {
         Ok(Some(client)) => client,
@@ -112,6 +116,9 @@ async fn fill_from_daemon(report: &mut StatusReport, client: &Client) {
     }
     if let Ok(config) = client.get_config().await {
         report.settings = Some(SettingsSummary::from_config(&config));
+    }
+    if report.engine == Some(EngineState::Running) {
+        report.usage = client.get_stats().await.ok();
     }
 }
 
@@ -170,6 +177,9 @@ pub fn render(report: &StatusReport, painter: Painter) -> String {
     } else if let Some(error) = &report.docker_error {
         table.row("docker", painter.paint(Tone::Bad, error));
     }
+    if let Some(usage) = &report.usage {
+        table.row("memory", usage_line(usage, painter));
+    }
     if let Some(settings) = &report.settings {
         table.row("transport", enum_name(&settings.transport));
         table.row("resources", resources_line(settings));
@@ -186,10 +196,26 @@ pub fn render(report: &StatusReport, painter: Painter) -> String {
     table.render(painter)
 }
 
+fn usage_line(usage: &EngineStats, painter: Painter) -> String {
+    let mut text = match usage.memory_max {
+        Some(max) => format!("{} of {}", ByteSize(usage.memory_current), ByteSize(max)),
+        None => format!("{} (no limit)", ByteSize(usage.memory_current)),
+    };
+    if usage.oom_kills > 0 {
+        let kills = match usage.oom_kills {
+            1 => "1 process killed".to_owned(),
+            n => format!("{n} processes killed"),
+        };
+        text.push_str(&painter.paint(Tone::Bad, &format!(", {kills} at the limit")));
+    }
+    text
+}
+
 fn resources_line(settings: &SettingsSummary) -> String {
     let mut parts = Vec::new();
-    if let Some(max) = &settings.memory_max {
-        parts.push(format!("memory max {max}"));
+    match &settings.memory_max {
+        Some(max) => parts.push(format!("memory max {max}")),
+        None => parts.push("memory max half the VM".to_owned()),
     }
     if let Some(high) = &settings.memory_high {
         parts.push(format!("memory high {high}"));
@@ -199,9 +225,6 @@ fn resources_line(settings: &SettingsSummary) -> String {
     }
     if let Some(cpus) = settings.cpus {
         parts.push(format!("{cpus} CPUs"));
-    }
-    if parts.is_empty() {
-        parts.push("no limits".to_owned());
     }
     parts.push(format!("reclaim {}", enum_name(&settings.reclaim)));
     parts.join(", ")
@@ -220,7 +243,7 @@ mod tests {
 
     fn running() -> StatusReport {
         let mut config = Config::default();
-        config.resources.memory_max = Some(ByteSize::gib(4));
+        config.resources.memory_max = Some(ByteSize::gib(4).into());
         config.resources.cpus = Some(2.0);
         StatusReport {
             cli_version: "0.1.0".to_owned(),
@@ -238,6 +261,16 @@ mod tests {
             }),
             docker_error: None,
             settings: Some(SettingsSummary::from_config(&config)),
+            usage: Some(EngineStats {
+                memory_current: 300 << 20,
+                memory_max: Some(4 << 30),
+                memory_file: 100 << 20,
+                vm_memory: Some(16 << 30),
+                oom_kills: 0,
+                cpu_usage_usec: 0,
+                cpu_throttled_usec: 0,
+                last_reclaim: None,
+            }),
         }
     }
 
@@ -249,10 +282,30 @@ mod tests {
             "wispd      running (version 0.1.0, protocol 1.0)\n\
              engine     running\n\
              docker     29.1.3 (API 1.52), linux/amd64, kernel 6.6.87\n\
+             memory     300MiB of 4GiB\n\
              transport  auto\n\
              resources  memory max 4GiB, 2 CPUs, reclaim gentle\n\
              idle stop  after 5m\n\
              wisp       0.1.0\n",
+        );
+    }
+
+    #[test]
+    fn oom_kills_and_the_default_cap_are_shown() {
+        let mut report = running();
+        if let Some(usage) = report.usage.as_mut() {
+            usage.oom_kills = 2;
+            usage.memory_max = None;
+        }
+        report.settings = Some(SettingsSummary::from_config(&Config::default()));
+        let text = render(&report, Painter::plain());
+        assert!(
+            text.contains("memory     300MiB (no limit), 2 processes killed at the limit\n"),
+            "{text}",
+        );
+        assert!(
+            text.contains("resources  memory max half the VM, reclaim gentle\n"),
+            "{text}",
         );
     }
 
@@ -263,6 +316,7 @@ mod tests {
             engine: None,
             docker: None,
             settings: None,
+            usage: None,
             ..running()
         };
         assert_eq!(
@@ -300,6 +354,7 @@ mod tests {
             engine: None,
             docker: None,
             settings: None,
+            usage: None,
             ..running()
         })
         .unwrap();
