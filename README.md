@@ -78,4 +78,12 @@ cargo xtask build-distro --verify-reproducible  # fail if the result differs fro
 
 The build imports a throwaway `wisp-build-<random>` distro and always unregisters it again. The recipe, the pinned versions and how to bump them are described in [distro/README.md](distro/README.md).
 
+Fetch the Windows docker CLI bundle pinned in [cli/versions.toml](cli/versions.toml):
+
+```powershell
+cargo xtask fetch-cli   # -> dist\bin\docker.exe, docker-credential-wincred.exe; dist\cli-plugins\docker-compose.exe, docker-buildx.exe
+```
+
+It checks every download against its SHA256 and then runs each binary with a throwaway `DOCKER_CONFIG`, never your own `%USERPROFILE%\.docker`.
+
 Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).

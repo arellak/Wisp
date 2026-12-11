@@ -4,8 +4,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::{fetch::sha256_file, versions::Versions};
-use crate::util::workspace_root;
+use super::versions::Versions;
+use crate::{download::sha256_file, util::workspace_root};
 
 /// Where the inputs land inside the build distro. distro/setup.sh deletes it again.
 pub const STAGE_DIR: &str = "/tmp/wisp-build";

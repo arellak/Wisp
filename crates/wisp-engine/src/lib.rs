@@ -1,3 +1,4 @@
+pub mod context;
 pub mod rewrite;
 
 pub use rewrite::{

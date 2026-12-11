@@ -1,5 +1,4 @@
 mod agent;
-mod fetch;
 mod manifest;
 mod stage;
 mod versions;
@@ -13,8 +12,11 @@ use std::{
 
 use anyhow::{Context, bail};
 
-use crate::{util::workspace_root, wsl};
-use fetch::{fetch, sha256_file};
+use crate::{
+    download::{fetch, sha256_file},
+    util::workspace_root,
+    wsl,
+};
 use manifest::Manifest;
 use stage::Inputs;
 use versions::Versions;

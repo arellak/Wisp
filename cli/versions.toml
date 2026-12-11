@@ -1,0 +1,25 @@
+# Pinned Windows x86_64 docker CLI bundle (GH-29), consumed by `cargo xtask fetch-cli`.
+# It ships on the Windows host through the installer, so it is versioned apart from the
+# distro image in distro/versions.toml. Each sha256 comes from the upstream checksum file.
+
+# docker-cli_<version>.zip is the client-only zip next to docker-<version>.zip: 11 MB instead of 52 MB.
+[docker]
+version = "29.10.2"
+license = "Apache-2.0"
+archive = { url = "https://download.docker.com/win/static/stable/x86_64/docker-cli_29.10.2.zip", sha256 = "2900a025f479acbfed0ccfe5ef219ada8a8ee166d204e773bafa06c2ccb4a1bf" }
+member = "bin/docker.exe"
+
+[compose]
+version = "5.8.1"
+license = "Apache-2.0"
+binary = { url = "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-windows-x86_64.exe", sha256 = "7a0e8c884521adfb5dbf7c6250f89172cd7f5cb68ce284c401cc3fe1a116f988" }
+
+[buildx]
+version = "0.39.1"
+license = "Apache-2.0"
+binary = { url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.windows-amd64.exe", sha256 = "4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387" }
+
+[credential-helpers]
+version = "0.9.14"
+license = "MIT"
+binary = { url = "https://github.com/docker/docker-credential-helpers/releases/download/v0.9.14/docker-credential-wincred-v0.9.14.windows-amd64.exe", sha256 = "9c775ddb9178d1b13c209faad9b851ce414d0099745f7dd557300ae54d50829f" }

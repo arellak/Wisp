@@ -54,3 +54,10 @@ pub fn cargo_subcommand_available(name: &str) -> bool {
         .map(|s| s.success())
         .unwrap_or(false)
 }
+
+pub fn is_safe_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}

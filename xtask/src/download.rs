@@ -5,11 +5,48 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::versions::Artifact;
-use crate::util::run_status;
+use crate::util::{is_safe_word, run_status};
+
+/// A pinned download: an https URL and the SHA256 of its bytes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub url: String,
+    pub sha256: String,
+}
+
+impl Artifact {
+    pub fn file_name(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or(&self.url)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.url.starts_with("https://"),
+            "{} is not an https URL",
+            self.url,
+        );
+        ensure!(
+            is_safe_word(self.file_name()),
+            "{} has no usable file name",
+            self.url,
+        );
+        ensure!(
+            self.sha256.len() == 64
+                && self
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "sha256 of {} must be 64 lowercase hex digits",
+            self.url,
+        );
+        Ok(())
+    }
+}
 
 pub fn fetch(artifact: &Artifact, dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -40,7 +77,7 @@ pub fn fetch(artifact: &Artifact, dir: &Path) -> anyhow::Result<PathBuf> {
     ])
     .arg(&partial)
     .arg(&artifact.url);
-    if !run_status(curl).context("curl is needed to download the distro inputs")? {
+    if !run_status(curl).context("curl is needed to download pinned inputs")? {
         bail!("download of {} failed", artifact.url);
     }
 
@@ -48,7 +85,7 @@ pub fn fetch(artifact: &Artifact, dir: &Path) -> anyhow::Result<PathBuf> {
     if actual != artifact.sha256 {
         std::fs::remove_file(&partial).ok();
         bail!(
-            "sha256 mismatch for {}: distro/versions.toml pins {}, the download is {actual}",
+            "sha256 mismatch for {}: the pin is {}, the download is {actual}",
             artifact.url,
             artifact.sha256,
         );
@@ -96,5 +133,23 @@ mod tests {
             digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         );
+    }
+
+    #[test]
+    fn rejects_bad_hashes() {
+        let artifact = Artifact {
+            url: "https://example.org/a.tgz".to_owned(),
+            sha256: "ABC".to_owned(),
+        };
+        assert!(artifact.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_plain_http() {
+        let artifact = Artifact {
+            url: "http://example.org/a.tgz".to_owned(),
+            sha256: "a".repeat(64),
+        };
+        assert!(artifact.validate().is_err());
     }
 }

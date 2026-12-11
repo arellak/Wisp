@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
 
+use crate::{download::Artifact, util::is_safe_word};
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Versions {
@@ -36,46 +38,10 @@ pub struct Moby {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Artifact {
-    pub url: String,
-    pub sha256: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Apk {
     pub packages: BTreeMap<String, String>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, String>,
-}
-
-impl Artifact {
-    pub fn file_name(&self) -> &str {
-        self.url.rsplit('/').next().unwrap_or(&self.url)
-    }
-
-    fn validate(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.url.starts_with("https://"),
-            "{} is not an https URL",
-            self.url,
-        );
-        ensure!(
-            is_safe_word(self.file_name()),
-            "{} has no usable file name",
-            self.url,
-        );
-        ensure!(
-            self.sha256.len() == 64
-                && self
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "sha256 of {} must be 64 lowercase hex digits",
-            self.url,
-        );
-        Ok(())
-    }
 }
 
 impl Apk {
@@ -142,13 +108,6 @@ impl Versions {
     }
 }
 
-fn is_safe_word(word: &str) -> bool {
-    !word.is_empty()
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,14 +143,5 @@ mod tests {
             .unwrap()
             .replace("pigz = \"2.8-r1\"", "pigz = \"2.8-r1; rm -rf /\"");
         assert!(Versions::parse(&text).is_err());
-    }
-
-    #[test]
-    fn rejects_bad_hashes() {
-        let artifact = Artifact {
-            url: "https://example.org/a.tgz".to_owned(),
-            sha256: "ABC".to_owned(),
-        };
-        assert!(artifact.validate().is_err());
     }
 }

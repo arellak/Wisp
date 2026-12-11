@@ -4,7 +4,7 @@ use anyhow::Context;
 use flate2::read::GzDecoder;
 use tar::EntryType;
 
-use super::fetch::sha256_reader;
+use crate::download::sha256_reader;
 
 /// One line per tar entry, sorted by path. Timestamps are left out so two builds from the
 /// same inputs produce the same manifest.
