@@ -1,0 +1,94 @@
+use std::fmt;
+
+use wisp_core::{ErrorCode, HasErrorCode};
+
+use super::DEFAULT_DISTRO;
+
+const TEST_PREFIX: &str = "wisp-test-";
+
+/// A distro name Wisp may manage: `wisp` itself or a disposable `wisp-test-*` distro.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DistroName(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "refusing to manage the WSL distro {0:?}: Wisp only manages \"wisp\" and \"wisp-test-*\" distros"
+)]
+pub struct ForeignDistro(String);
+
+impl HasErrorCode for ForeignDistro {
+    fn code(&self) -> ErrorCode {
+        ErrorCode::InvalidArgument
+    }
+}
+
+impl DistroName {
+    pub fn new(name: &str) -> Result<Self, ForeignDistro> {
+        let allowed = name == DEFAULT_DISTRO
+            || name.strip_prefix(TEST_PREFIX).is_some_and(|suffix| {
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            });
+        if allowed {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(ForeignDistro(name.to_owned()))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_test(&self) -> bool {
+        self.0.starts_with(TEST_PREFIX)
+    }
+}
+
+impl Default for DistroName {
+    fn default() -> Self {
+        Self(DEFAULT_DISTRO.to_owned())
+    }
+}
+
+impl fmt::Display for DistroName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for DistroName {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_wisp_and_test_distros() {
+        assert_eq!(DistroName::new("wisp").unwrap(), DistroName::default());
+        assert!(DistroName::new("wisp-test-backend").unwrap().is_test());
+        assert!(!DistroName::default().is_test());
+    }
+
+    #[test]
+    fn refuses_foreign_distros() {
+        for name in [
+            "docker-desktop",
+            "docker-desktop-data",
+            "Ubuntu",
+            "wisp-test-",
+            "wisp-build-1234",
+            "wisp-test-a b",
+            "wisp-test-../x",
+            "",
+        ] {
+            assert!(DistroName::new(name).is_err(), "{name:?} was accepted");
+        }
+    }
+}

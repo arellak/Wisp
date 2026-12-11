@@ -20,6 +20,7 @@ impl Wispd {
             .arg(endpoint)
             .args(extra)
             .env("WISP_HOME", home)
+            .env("WISP_DISTRO", "wisp-test-wispd")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -70,7 +71,11 @@ async fn second_wispd_exits_and_the_first_serves_until_shutdown() {
 
     let mut first = Wispd::spawn(home.path(), &name, &[]);
     let client = connect(&endpoint).await;
-    assert_eq!(client.get_state().await.unwrap(), EngineState::Stopped);
+    let state = client.get_state().await.unwrap();
+    assert!(
+        matches!(state, EngineState::Stopped | EngineState::NotInstalled),
+        "unexpected engine state {state}",
+    );
 
     let mut second = Wispd::spawn(home.path(), &name, &["--show"]);
     assert!(second.wait().await.success());

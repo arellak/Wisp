@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use wisp_platform::wsl::{decode_output, parse_distro_list};
 
 const DISPOSABLE_PREFIXES: [&str; 2] = ["wisp-build-", "wisp-test-"];
 
@@ -27,46 +28,6 @@ pub fn random_suffix() -> String {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
     format!("{:08x}", hasher.finish() as u32)
-}
-
-/// wsl.exe prints UTF-16LE unless `WSL_UTF8=1` is honored, so accept both.
-pub fn decode_output(bytes: &[u8]) -> String {
-    let text = if looks_like_utf16le(bytes) {
-        let units = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair));
-        char::decode_utf16(units)
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect()
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    };
-    text.trim_start_matches('\u{feff}').replace('\0', "")
-}
-
-fn looks_like_utf16le(bytes: &[u8]) -> bool {
-    if bytes.starts_with(&[0xff, 0xfe]) {
-        return true;
-    }
-    if bytes.len() < 2 || !bytes.len().is_multiple_of(2) {
-        return false;
-    }
-    let sample = &bytes.as_chunks::<2>().0[..(bytes.len() / 2).min(64)];
-    let ascii_like = sample
-        .iter()
-        .filter(|[low, high]| *low != 0 && *high == 0)
-        .count();
-    ascii_like * 2 > sample.len()
-}
-
-pub fn parse_distro_list(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| line.trim().trim_start_matches('*').trim())
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 pub fn command() -> Command {
@@ -230,50 +191,6 @@ impl Drop for TempDistro {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn utf16le(text: &str, bom: bool) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        if bom {
-            bytes.extend_from_slice(&[0xff, 0xfe]);
-        }
-        for unit in text.encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
-        bytes
-    }
-
-    #[test]
-    fn decodes_utf16le_list_output() {
-        let raw = utf16le("docker-desktop\r\nwisp-test-x\r\n\r\n", false);
-        assert_eq!(
-            parse_distro_list(&decode_output(&raw)),
-            ["docker-desktop", "wisp-test-x"],
-        );
-    }
-
-    #[test]
-    fn decodes_utf16le_with_bom() {
-        let raw = utf16le("Ubuntu\r\n", true);
-        assert_eq!(decode_output(&raw), "Ubuntu\r\n");
-    }
-
-    #[test]
-    fn decodes_utf8_output() {
-        assert_eq!(
-            parse_distro_list(&decode_output(b"Ubuntu\nwisp\n")),
-            ["Ubuntu", "wisp"],
-        );
-    }
-
-    #[test]
-    fn decodes_utf8_with_odd_length() {
-        assert_eq!(decode_output(b"abc"), "abc");
-    }
-
-    #[test]
-    fn parses_verbose_default_marker() {
-        assert_eq!(parse_distro_list("* Ubuntu\n  wisp\n"), ["Ubuntu", "wisp"]);
-    }
 
     #[test]
     fn only_build_and_test_distros_are_disposable() {

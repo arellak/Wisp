@@ -1,3 +1,32 @@
+mod anchor;
+mod backend;
+mod bundle;
+pub mod cli;
+mod detect;
+mod distro_name;
+mod error;
 mod host_paths;
+mod output;
+#[cfg(windows)]
+mod win32;
+#[cfg(not(windows))]
+mod win32 {
+    pub fn default_version() -> Option<u32> {
+        None
+    }
 
+    pub fn virtualization_available() -> Option<bool> {
+        None
+    }
+}
+
+pub use anchor::WslAnchor;
+pub use backend::{AGENT_PROGRAM, BUNDLE_FILE, WslBackend, WslBackendConfig};
+pub use bundle::read_release;
+pub use detect::{
+    MIN_WSL_VERSION, VersionReport, WslInfo, WslVersion, detect, parse_version_output,
+};
+pub use distro_name::{DistroName, ForeignDistro};
+pub use error::{WslAction, WslError};
 pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, WslHostPaths};
+pub use output::{decode_output, error_code, parse_distro_list};

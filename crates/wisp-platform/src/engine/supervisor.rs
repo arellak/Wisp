@@ -1,0 +1,876 @@
+use std::{
+    fmt,
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use tokio::{
+    sync::{Mutex, oneshot, watch},
+    task::JoinHandle,
+    time::{Instant, timeout, timeout_at},
+};
+use tracing::{info, warn};
+use wisp_core::EngineState;
+
+use super::{AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release};
+
+const ANCHOR_EXIT_GRACE: Duration = Duration::from_secs(5);
+
+/// The platform primitives the [`Supervisor`] drives.
+pub trait Backend: Send + Sync + 'static {
+    type Link: AgentLink;
+    type Anchor: Anchor;
+
+    fn preflight(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
+    fn is_installed(&self) -> impl Future<Output = Result<bool, HostError>> + Send;
+
+    /// `None` when no image is bundled, e.g. in a development build.
+    fn bundled_release(&self) -> impl Future<Output = Result<Option<Release>, HostError>> + Send;
+
+    fn installed_release(&self) -> impl Future<Output = Result<Option<Release>, HostError>> + Send;
+
+    fn install(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
+    /// Replaces the system files with the bundled image and keeps the engine data.
+    fn upgrade(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
+    fn launch(
+        &self,
+    ) -> impl Future<Output = Result<Launched<Self::Link, Self::Anchor>, HostError>> + Send;
+
+    /// Stops the guest after the agent has gone.
+    fn halt(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+}
+
+/// The host process whose lifetime is the agent's lifetime.
+pub trait Anchor: Send + 'static {
+    /// Resolves once the process has exited. Must be cancel-safe.
+    fn exited(&mut self) -> impl Future<Output = AnchorExit> + Send;
+
+    fn kill(&mut self) -> impl Future<Output = ()> + Send;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorExit {
+    pub code: Option<i32>,
+}
+
+impl fmt::Display for AnchorExit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code {
+            Some(code) => write!(f, "exit code {code}"),
+            None => f.write_str("killed"),
+        }
+    }
+}
+
+pub struct Launched<L, A> {
+    pub link: L,
+    pub anchor: A,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Installed {
+    Fresh,
+    Current(Release),
+    Upgraded { from: Option<Release>, to: Release },
+    Unverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    pub handshake: Duration,
+    pub ready: Duration,
+    pub shutdown: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(10),
+            ready: Duration::from_secs(60),
+            shutdown: Duration::from_secs(30),
+        }
+    }
+}
+
+type StopReply = oneshot::Sender<Result<(), AgentError>>;
+
+struct RunningEngine {
+    stop: oneshot::Sender<StopReply>,
+    task: JoinHandle<()>,
+}
+
+impl RunningEngine {
+    fn is_alive(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    async fn stop(self) -> Result<(), AgentError> {
+        let (reply, result) = oneshot::channel();
+        let outcome = match self.stop.send(reply) {
+            Ok(()) => result.await.unwrap_or(Ok(())),
+            Err(_) => Ok(()),
+        };
+        if let Err(e) = self.task.await {
+            warn!(error = %e, "the engine monitor task failed");
+        }
+        outcome
+    }
+}
+
+/// The engine state machine: NotInstalled → Stopped → Starting → Running → Stopping → Stopped,
+/// with Failed when a step goes wrong. Operations are serialized.
+pub struct Supervisor<B: Backend> {
+    backend: B,
+    timeouts: Timeouts,
+    state: Arc<watch::Sender<EngineState>>,
+    engine: Mutex<Option<RunningEngine>>,
+    preflight_passed: AtomicBool,
+}
+
+impl<B: Backend> Supervisor<B> {
+    pub fn new(backend: B, timeouts: Timeouts) -> Self {
+        Self {
+            backend,
+            timeouts,
+            state: Arc::new(watch::Sender::new(EngineState::Stopped)),
+            engine: Mutex::new(None),
+            preflight_passed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    fn set(&self, state: EngineState) {
+        info!(state = %state, "engine state");
+        self.state.send_replace(state);
+    }
+
+    /// Installs the bundled image, or upgrades the installed one when its release differs.
+    pub async fn ensure_installed(&self) -> Result<Installed, HostError> {
+        if !self.backend.is_installed().await? {
+            self.backend.install().await?;
+            info!("engine image installed");
+            return Ok(Installed::Fresh);
+        }
+        let Some(bundled) = self.backend.bundled_release().await? else {
+            warn!("no engine image is bundled, keeping the installed one");
+            return Ok(Installed::Unverified);
+        };
+        let current = self.backend.installed_release().await?;
+        if current.as_ref() == Some(&bundled) {
+            return Ok(Installed::Current(bundled));
+        }
+        info!(
+            from = current.as_ref().map(ToString::to_string),
+            to = %bundled,
+            "upgrading the engine image",
+        );
+        self.backend.upgrade().await?;
+        match self.backend.installed_release().await? {
+            Some(after) if after == bundled => Ok(Installed::Upgraded {
+                from: current,
+                to: bundled,
+            }),
+            after => Err(HostError::UpgradeMismatch {
+                expected: bundled,
+                found: after.map_or_else(|| "no release".to_owned(), |r| r.to_string()),
+            }),
+        }
+    }
+
+    async fn launch(&self) -> Result<RunningEngine, HostError> {
+        if !self.preflight_passed.load(Ordering::Relaxed) {
+            self.backend.preflight().await?;
+            self.preflight_passed.store(true, Ordering::Relaxed);
+        }
+        self.ensure_installed().await?;
+        let mut launched = self.backend.launch().await?;
+        if let Err(e) = self.bring_up(&mut launched).await {
+            launched.anchor.kill().await;
+            if let Err(halt) = self.backend.halt().await {
+                warn!(error = %halt, "cannot stop the guest after a failed start");
+            }
+            return Err(e);
+        }
+        self.set(EngineState::Running);
+        let (stop, stop_requests) = oneshot::channel();
+        let task = tokio::spawn(supervise(
+            launched,
+            self.state.clone(),
+            stop_requests,
+            self.timeouts.shutdown,
+        ));
+        Ok(RunningEngine { stop, task })
+    }
+
+    async fn bring_up(&self, launched: &mut Launched<B::Link, B::Anchor>) -> Result<(), HostError> {
+        let Launched { link, anchor } = launched;
+        let after = self.timeouts.handshake;
+        let deadline = Instant::now() + after;
+        let agent = tokio::select! {
+            result = timeout_at(deadline, link.handshake(deadline)) => result
+                .map_err(|_| AgentError::Timeout { phase: AgentPhase::Handshake, after })??,
+            exit = anchor.exited() => return Err(HostError::AnchorExited(exit)),
+        };
+        info!(version = agent.version, "wisp-agent connected");
+        let after = self.timeouts.ready;
+        let deadline = Instant::now() + after;
+        tokio::select! {
+            result = timeout_at(deadline, link.wait_ready(deadline)) => result
+                .map_err(|_| AgentError::Timeout { phase: AgentPhase::Ready, after })??,
+            exit = anchor.exited() => return Err(HostError::AnchorExited(exit)),
+        }
+        Ok(())
+    }
+}
+
+async fn supervise<L: AgentLink, A: Anchor>(
+    mut launched: Launched<L, A>,
+    state: Arc<watch::Sender<EngineState>>,
+    stop_requests: oneshot::Receiver<StopReply>,
+    shutdown_timeout: Duration,
+) {
+    tokio::select! {
+        exit = launched.anchor.exited() => {
+            let error = HostError::AnchorExited(exit);
+            warn!(error = %error, "engine stopped unexpectedly");
+            state.send_replace(error.to_state());
+        }
+        Ok(reply) = stop_requests => {
+            let result = shut_down(&mut launched, shutdown_timeout).await;
+            let _ = reply.send(result);
+        }
+    }
+}
+
+async fn shut_down<L: AgentLink, A: Anchor>(
+    launched: &mut Launched<L, A>,
+    after: Duration,
+) -> Result<(), AgentError> {
+    let graceful = match timeout(after, launched.link.shutdown(after)).await {
+        Ok(Err(AgentError::Closed)) => Ok(()),
+        Ok(result) => result,
+        Err(_) => Err(AgentError::Timeout {
+            phase: AgentPhase::Shutdown,
+            after,
+        }),
+    };
+    if timeout(ANCHOR_EXIT_GRACE, launched.anchor.exited())
+        .await
+        .is_err()
+    {
+        launched.anchor.kill().await;
+    }
+    graceful
+}
+
+impl<B: Backend> EngineHost for Supervisor<B> {
+    fn state(&self) -> EngineState {
+        self.state.borrow().clone()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<EngineState> {
+        self.state.subscribe()
+    }
+
+    async fn refresh(&self) -> EngineState {
+        let Ok(engine) = self.engine.try_lock() else {
+            return self.state();
+        };
+        if engine.as_ref().is_some_and(RunningEngine::is_alive) {
+            return self.state();
+        }
+        let next = match self.backend.is_installed().await {
+            Ok(true) => EngineState::Stopped,
+            Ok(false) => EngineState::NotInstalled,
+            Err(e) => e.to_state(),
+        };
+        let keep_failure =
+            next == EngineState::Stopped && matches!(self.state(), EngineState::Failed { .. });
+        if !keep_failure {
+            self.set(next);
+        }
+        drop(engine);
+        self.state()
+    }
+
+    async fn start(&self) -> Result<(), HostError> {
+        let mut engine = self.engine.lock().await;
+        if engine.as_ref().is_some_and(RunningEngine::is_alive) {
+            return Ok(());
+        }
+        *engine = None;
+        self.set(EngineState::Starting);
+        match self.launch().await {
+            Ok(running) => {
+                *engine = Some(running);
+                Ok(())
+            }
+            Err(e) => {
+                warn!(error = %e, "engine start failed");
+                self.set(e.to_state());
+                Err(e)
+            }
+        }
+    }
+
+    async fn stop(&self) -> Result<(), HostError> {
+        let mut engine = self.engine.lock().await;
+        let shutdown = match engine.take() {
+            Some(running) if running.is_alive() => {
+                self.set(EngineState::Stopping);
+                running.stop().await
+            }
+            Some(_) => Ok(()),
+            None if matches!(self.state(), EngineState::Failed { .. }) => Ok(()),
+            None => return Ok(()),
+        };
+        if let Err(e) = self.backend.halt().await {
+            self.set(e.to_state());
+            return Err(e);
+        }
+        self.set(EngineState::Stopped);
+        shutdown.map_err(HostError::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex as StdMutex;
+
+    use wisp_core::{ErrorCode, HasErrorCode};
+
+    use super::*;
+    use crate::{engine::AgentInfo, wsl::WslError};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        Ok,
+        Fail,
+        Hang,
+    }
+
+    impl Step {
+        async fn run(self) -> Result<(), AgentError> {
+            tokio::task::yield_now().await;
+            match self {
+                Self::Ok => Ok(()),
+                Self::Fail => Err(AgentError::Failed("dockerd crashed".to_owned())),
+                Self::Hang => std::future::pending().await,
+            }
+        }
+    }
+
+    struct Script {
+        wsl_missing: bool,
+        installed: bool,
+        bundled: Option<Release>,
+        in_guest: Option<Release>,
+        upgrade_applies: bool,
+        handshake: Step,
+        ready: Step,
+        shutdown: Step,
+        exit_on_shutdown: bool,
+        calls: Vec<&'static str>,
+        anchor: Option<watch::Sender<Option<AnchorExit>>>,
+    }
+
+    impl Default for Script {
+        fn default() -> Self {
+            Self {
+                wsl_missing: false,
+                installed: true,
+                bundled: Some(release("0.1.0")),
+                in_guest: Some(release("0.1.0")),
+                upgrade_applies: true,
+                handshake: Step::Ok,
+                ready: Step::Ok,
+                shutdown: Step::Ok,
+                exit_on_shutdown: true,
+                calls: Vec::new(),
+                anchor: None,
+            }
+        }
+    }
+
+    fn release(version: &str) -> Release {
+        Release::parse(&format!("WISP_DISTRO_VERSION={version}\n")).unwrap()
+    }
+
+    #[derive(Clone, Default)]
+    struct Fake(Arc<StdMutex<Script>>);
+
+    impl Fake {
+        fn with(edit: impl FnOnce(&mut Script)) -> Self {
+            let fake = Self::default();
+            edit(&mut fake.script());
+            fake
+        }
+
+        fn script(&self) -> std::sync::MutexGuard<'_, Script> {
+            self.0.lock().unwrap()
+        }
+
+        fn call(&self, name: &'static str) {
+            self.script().calls.push(name);
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            self.script().calls.clone()
+        }
+
+        fn crash(&self, code: i32) {
+            let anchor = self.script().anchor.clone().unwrap();
+            anchor.send_replace(Some(AnchorExit { code: Some(code) }));
+        }
+    }
+
+    struct FakeLink(Fake);
+
+    impl AgentLink for FakeLink {
+        async fn handshake(&mut self, _deadline: Instant) -> Result<AgentInfo, AgentError> {
+            self.0.call("handshake");
+            let step = self.0.script().handshake;
+            step.run().await.map(|()| AgentInfo {
+                version: "0.1.0".to_owned(),
+            })
+        }
+
+        async fn wait_ready(&mut self, _deadline: Instant) -> Result<(), AgentError> {
+            self.0.call("ready");
+            let step = self.0.script().ready;
+            step.run().await
+        }
+
+        async fn shutdown(&mut self, _timeout: Duration) -> Result<(), AgentError> {
+            self.0.call("shutdown");
+            let (step, exit) = {
+                let script = self.0.script();
+                (script.shutdown, script.exit_on_shutdown)
+            };
+            let result = step.run().await;
+            if exit {
+                self.0.crash(0);
+            }
+            result
+        }
+    }
+
+    struct FakeAnchor {
+        fake: Fake,
+        exit: watch::Sender<Option<AnchorExit>>,
+    }
+
+    impl Anchor for FakeAnchor {
+        async fn exited(&mut self) -> AnchorExit {
+            let mut exit = self.exit.subscribe();
+            let result = exit.wait_for(Option::is_some).await.map(|e| *e);
+            match result {
+                Ok(Some(exit)) => exit,
+                _ => std::future::pending().await,
+            }
+        }
+
+        async fn kill(&mut self) {
+            self.fake.call("kill");
+            self.exit.send_replace(Some(AnchorExit { code: None }));
+        }
+    }
+
+    impl Backend for Fake {
+        type Link = FakeLink;
+        type Anchor = FakeAnchor;
+
+        async fn preflight(&self) -> Result<(), HostError> {
+            self.call("preflight");
+            if self.script().wsl_missing {
+                return Err(WslError::NotInstalled.into());
+            }
+            Ok(())
+        }
+
+        async fn is_installed(&self) -> Result<bool, HostError> {
+            tokio::task::yield_now().await;
+            if self.script().wsl_missing {
+                return Err(WslError::NotInstalled.into());
+            }
+            Ok(self.script().installed)
+        }
+
+        async fn bundled_release(&self) -> Result<Option<Release>, HostError> {
+            Ok(self.script().bundled.clone())
+        }
+
+        async fn installed_release(&self) -> Result<Option<Release>, HostError> {
+            Ok(self.script().in_guest.clone())
+        }
+
+        async fn install(&self) -> Result<(), HostError> {
+            self.call("install");
+            tokio::task::yield_now().await;
+            let mut script = self.script();
+            script.installed = true;
+            script.in_guest = script.bundled.clone();
+            Ok(())
+        }
+
+        async fn upgrade(&self) -> Result<(), HostError> {
+            self.call("upgrade");
+            let mut script = self.script();
+            if script.upgrade_applies {
+                script.in_guest = script.bundled.clone();
+            }
+            Ok(())
+        }
+
+        async fn launch(&self) -> Result<Launched<FakeLink, FakeAnchor>, HostError> {
+            self.call("launch");
+            let exit = watch::Sender::new(None);
+            self.script().anchor = Some(exit.clone());
+            Ok(Launched {
+                link: FakeLink(self.clone()),
+                anchor: FakeAnchor {
+                    fake: self.clone(),
+                    exit,
+                },
+            })
+        }
+
+        async fn halt(&self) -> Result<(), HostError> {
+            self.call("halt");
+            tokio::task::yield_now().await;
+            Ok(())
+        }
+    }
+
+    fn supervisor(fake: &Fake) -> Supervisor<Fake> {
+        Supervisor::new(fake.clone(), Timeouts::default())
+    }
+
+    fn record(supervisor: &Supervisor<Fake>) -> Arc<StdMutex<Vec<&'static str>>> {
+        let seen = Arc::new(StdMutex::new(vec![supervisor.state().as_str()]));
+        let mut states = supervisor.subscribe();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while states.changed().await.is_ok() {
+                let state = states.borrow_and_update().as_str();
+                log.lock().unwrap().push(state);
+            }
+        });
+        seen
+    }
+
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn failure_code(state: &EngineState) -> ErrorCode {
+        match state {
+            EngineState::Failed { code, .. } => *code,
+            other => panic!("expected a failed state, got {other}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn installs_starts_and_stops() {
+        let fake = Fake::with(|s| s.installed = false);
+        let supervisor = supervisor(&fake);
+        let seen = record(&supervisor);
+        assert_eq!(supervisor.refresh().await, EngineState::NotInstalled);
+        settle().await;
+        supervisor.start().await.unwrap();
+        settle().await;
+        assert_eq!(supervisor.state(), EngineState::Running);
+        supervisor.stop().await.unwrap();
+        settle().await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "stopped",
+                "not_installed",
+                "starting",
+                "running",
+                "stopping",
+                "stopped",
+            ],
+        );
+        assert_eq!(
+            fake.calls(),
+            [
+                "preflight",
+                "install",
+                "launch",
+                "handshake",
+                "ready",
+                "shutdown",
+                "halt",
+            ],
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upgrades_when_the_release_differs() {
+        let fake = Fake::with(|s| s.in_guest = Some(release("0.0.9")));
+        let supervisor = supervisor(&fake);
+        assert_eq!(
+            supervisor.ensure_installed().await.unwrap(),
+            Installed::Upgraded {
+                from: Some(release("0.0.9")),
+                to: release("0.1.0"),
+            },
+        );
+        assert_eq!(fake.calls(), ["upgrade"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upgrades_a_guest_without_release_file() {
+        let fake = Fake::with(|s| s.in_guest = None);
+        let supervisor = supervisor(&fake);
+        assert!(matches!(
+            supervisor.ensure_installed().await.unwrap(),
+            Installed::Upgraded { from: None, .. },
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_a_current_install() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        assert_eq!(
+            supervisor.ensure_installed().await.unwrap(),
+            Installed::Current(release("0.1.0")),
+        );
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_the_install_without_a_bundle() {
+        let fake = Fake::with(|s| {
+            s.bundled = None;
+            s.in_guest = Some(release("0.0.1"));
+        });
+        let supervisor = supervisor(&fake);
+        assert_eq!(
+            supervisor.ensure_installed().await.unwrap(),
+            Installed::Unverified,
+        );
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upgrade_that_does_not_apply_fails_the_start() {
+        let fake = Fake::with(|s| {
+            s.in_guest = Some(release("0.0.9"));
+            s.upgrade_applies = false;
+        });
+        let supervisor = supervisor(&fake);
+        let err = supervisor.start().await.unwrap_err();
+        assert!(matches!(err, HostError::UpgradeMismatch { .. }));
+        assert_eq!(failure_code(&supervisor.state()), ErrorCode::DistroCorrupt);
+        assert!(!fake.calls().contains(&"launch"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_wsl_fails_before_touching_the_guest() {
+        let fake = Fake::with(|s| s.wsl_missing = true);
+        let supervisor = supervisor(&fake);
+        assert_eq!(
+            failure_code(&supervisor.refresh().await),
+            ErrorCode::WslMissing,
+        );
+        let err = supervisor.start().await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::WslMissing);
+        assert_eq!(fake.calls(), ["preflight"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn handshake_timeout_kills_the_anchor_and_halts() {
+        let fake = Fake::with(|s| s.handshake = Step::Hang);
+        let supervisor = supervisor(&fake);
+        let started = Instant::now();
+        let err = supervisor.start().await.unwrap_err();
+        assert!(matches!(
+            err,
+            HostError::Agent(AgentError::Timeout {
+                phase: AgentPhase::Handshake,
+                ..
+            }),
+        ));
+        assert_eq!(started.elapsed(), Timeouts::default().handshake);
+        assert_eq!(
+            failure_code(&supervisor.state()),
+            ErrorCode::EngineStartTimeout,
+        );
+        assert_eq!(
+            fake.calls(),
+            ["preflight", "launch", "handshake", "kill", "halt"],
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_failure_is_reported() {
+        let fake = Fake::with(|s| s.ready = Step::Fail);
+        let supervisor = supervisor(&fake);
+        let err = supervisor.start().await.unwrap_err();
+        assert!(err.to_string().contains("dockerd crashed"));
+        assert_eq!(failure_code(&supervisor.state()), ErrorCode::EngineFailed);
+        assert!(fake.calls().ends_with(&["ready", "kill", "halt"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_timeout_uses_its_own_deadline() {
+        let fake = Fake::with(|s| s.ready = Step::Hang);
+        let supervisor = supervisor(&fake);
+        let started = Instant::now();
+        let err = supervisor.start().await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::EngineStartTimeout);
+        assert_eq!(started.elapsed(), Timeouts::default().ready);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn anchor_exit_during_startup_fails_fast() {
+        let fake = Fake::with(|s| s.handshake = Step::Hang);
+        let supervisor = Arc::new(supervisor(&fake));
+        let start = tokio::spawn({
+            let supervisor = supervisor.clone();
+            async move { supervisor.start().await }
+        });
+        settle().await;
+        assert_eq!(supervisor.state(), EngineState::Starting);
+        fake.crash(1);
+        let err = start.await.unwrap().unwrap_err();
+        assert!(matches!(
+            err,
+            HostError::AnchorExited(AnchorExit { code: Some(1) }),
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unexpected_exit_while_running_marks_failed_and_allows_restart() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        fake.crash(137);
+        settle().await;
+        assert_eq!(failure_code(&supervisor.state()), ErrorCode::EngineFailed);
+        assert_eq!(
+            failure_code(&supervisor.refresh().await),
+            ErrorCode::EngineFailed,
+        );
+        supervisor.start().await.unwrap();
+        assert_eq!(supervisor.state(), EngineState::Running);
+        assert_eq!(
+            fake.calls()
+                .iter()
+                .filter(|call| **call == "launch")
+                .count(),
+            2,
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_after_a_crash_halts_and_resets() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        fake.crash(1);
+        settle().await;
+        supervisor.stop().await.unwrap();
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert_eq!(fake.calls().last(), Some(&"halt"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_timeout_is_an_error_but_the_guest_stops() {
+        let fake = Fake::with(|s| {
+            s.shutdown = Step::Hang;
+            s.exit_on_shutdown = false;
+        });
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        let err = supervisor.stop().await.unwrap_err();
+        assert!(matches!(
+            err,
+            HostError::Agent(AgentError::Timeout {
+                phase: AgentPhase::Shutdown,
+                ..
+            }),
+        ));
+        assert_eq!(err.code(), ErrorCode::EngineFailed);
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+        assert!(fake.calls().ends_with(&["shutdown", "kill", "halt"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn agent_that_does_not_exit_after_shutdown_is_killed() {
+        let fake = Fake::with(|s| s.exit_on_shutdown = false);
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        supervisor.stop().await.unwrap();
+        assert!(fake.calls().ends_with(&["shutdown", "kill", "halt"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn start_and_stop_are_idempotent() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor.stop().await.unwrap();
+        supervisor.start().await.unwrap();
+        supervisor.start().await.unwrap();
+        supervisor.stop().await.unwrap();
+        supervisor.stop().await.unwrap();
+        assert_eq!(
+            fake.calls(),
+            [
+                "preflight",
+                "launch",
+                "handshake",
+                "ready",
+                "shutdown",
+                "halt"
+            ],
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_starts_launch_once() {
+        let fake = Fake::default();
+        let supervisor = Arc::new(supervisor(&fake));
+        let starts: Vec<_> = (0..3)
+            .map(|_| {
+                let supervisor = supervisor.clone();
+                tokio::spawn(async move { supervisor.start().await })
+            })
+            .collect();
+        for start in starts {
+            start.await.unwrap().unwrap();
+        }
+        assert_eq!(
+            fake.calls()
+                .iter()
+                .filter(|call| **call == "launch")
+                .count(),
+            1,
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_after_a_failed_start_resets_to_stopped() {
+        let fake = Fake::with(|s| s.ready = Step::Fail);
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap_err();
+        supervisor.stop().await.unwrap();
+        assert_eq!(supervisor.state(), EngineState::Stopped);
+    }
+}

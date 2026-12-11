@@ -7,3 +7,4 @@
 *.zip binary
 *.msi binary
 *.exe binary
+crates/wisp-platform/src/wsl/fixtures/** binary
