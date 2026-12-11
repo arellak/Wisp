@@ -6420,6 +6420,7 @@ dependencies = [
  "sha2",
  "similar",
  "tar",
+ "tempfile",
  "toml",
  "wisp-agent-proto",
  "wisp-platform",

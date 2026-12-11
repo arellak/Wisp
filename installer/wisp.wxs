@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Wisp's per-user MSI (GH-58), built by `cargo xtask package` with WiX 5. The xtask defines
+  Version, UpgradeCode, MinWslVersion and LicenseRtf, and generates files.wxs (WispFiles) from
+  the staged files. See docs/install.md.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Wisp"
+           Manufacturer="arellak"
+           Version="$(var.Version)"
+           UpgradeCode="$(var.UpgradeCode)"
+           Scope="perUser"
+           Language="1033"
+           Compressed="yes"
+           InstallerVersion="500">
+    <SummaryInformation Description="Wisp $(var.Version) (x64)" Manufacturer="arellak" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Wisp is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Launch Condition="VersionNT64" Message="Wisp needs 64-bit Windows." />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/arellak/Wisp" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/arellak/Wisp/blob/main/docs/install.md" />
+
+    <!-- Choices of the options page; for a silent install pass WISP_USE_CONTEXT= or WISP_AUTOSTART=1. -->
+    <Property Id="WISP_USE_CONTEXT" Value="1" Secure="yes" />
+    <Property Id="WISP_AUTOSTART" Secure="yes" />
+    <SetProperty Id="WISP_USE_CONTEXT" Value="[WISP_UNSET]" After="FindRelatedProducts" Sequence="first"
+                 Condition="WIX_UPGRADE_DETECTED" />
+
+    <!-- WSL 2 from the Store/MSI package, at least the version Wisp needs. -->
+    <Property Id="WISP_WSL">
+      <RegistrySearch Id="WslInstallLocation" Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\MSI"
+                      Name="InstallLocation" Type="file" Bitness="always64">
+        <FileSearch Id="WslExe" Name="wsl.exe" MinVersion="$(var.MinWslVersion)" />
+      </RegistrySearch>
+    </Property>
+    <!-- The Virtual Machine Platform feature, which WSL 2 runs on, installs the HCS service. -->
+    <Property Id="WISP_VMP">
+      <RegistrySearch Id="VmCompute" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\vmcompute"
+                      Name="ImagePath" Type="raw" Bitness="always64" />
+    </Property>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Wisp">
+        <Directory Id="BINDIR" Name="bin">
+          <Directory Id="PLUGINDIR" Name="cli-plugins" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Component Id="UserPath" Directory="BINDIR">
+      <RegistryValue Root="HKCU" Key="Software\Wisp\Installer" Name="UserPath" Type="integer" Value="1" KeyPath="yes" />
+      <Environment Id="UserPathEntry" Name="PATH" Value="[BINDIR]" Part="first" Action="set" System="no" Permanent="no" />
+      <RemoveRegistryKey Root="HKCU" Key="Software\Wisp\Installer" Action="removeOnUninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+      <RegistryValue Root="HKCU" Key="Software\Wisp\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      <Shortcut Id="WispShortcut" Name="Wisp" Description="Open Wisp" Target="[BINDIR]wispd.exe"
+                Arguments="--show" WorkingDirectory="BINDIR" />
+    </Component>
+
+    <Feature Id="Wisp" Title="Wisp" AllowAbsent="no">
+      <ComponentGroupRef Id="WispFiles" />
+      <ComponentRef Id="UserPath" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <!--
+      Per-user steps run the installed wisp.exe without a console window (WixQuietExec), as the
+      user, and never fail the install: a failure is in the MSI log and `wisp doctor` reports it.
+    -->
+    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[BINDIR]wisp.exe&quot; shutdown" Before="WispShutdown"
+                 Sequence="execute" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+    <CustomAction Id="WispShutdown" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+
+    <SetProperty Id="WispPlugins" Value="&quot;[BINDIR]wisp.exe&quot; context plugins" Before="WispPlugins" Sequence="execute" />
+    <CustomAction Id="WispPlugins" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <SetProperty Id="WispUseContext" Value="&quot;[BINDIR]wisp.exe&quot; context use wisp" Before="WispUseContext" Sequence="execute" />
+    <CustomAction Id="WispUseContext" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <SetProperty Id="WispAutostartOn" Value="&quot;[BINDIR]wisp.exe&quot; autostart on" Before="WispAutostartOn" Sequence="execute" />
+    <CustomAction Id="WispAutostartOn" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <SetProperty Id="WispAutostartOff" Value="&quot;[BINDIR]wisp.exe&quot; autostart off" Before="WispAutostartOff" Sequence="execute" />
+    <CustomAction Id="WispAutostartOff" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="WispShutdown" Before="InstallValidate" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+      <Custom Action="WispAutostartOff" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="WispPlugins" Before="InstallFinalize" Condition="NOT REMOVE" />
+      <Custom Action="WispUseContext" After="WispPlugins" Condition="NOT REMOVE AND WISP_USE_CONTEXT" />
+      <Custom Action="WispAutostartOn" After="WispUseContext" Condition="NOT REMOVE AND WISP_AUTOSTART" />
+    </InstallExecuteSequence>
+
+    <CustomAction Id="WispLaunch" Directory="BINDIR" ExeCommand="&quot;[BINDIR]wispd.exe&quot; --show" Return="asyncNoWait" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Wisp" />
+    <Property Id="WISP_PREREQUISITE_TEXT"
+              Value="Wisp needs WSL $(var.MinWslVersion) or later and the Virtual Machine Platform. Setup does not change Windows features. To add them, run `wsl --install --no-distribution` in an administrator terminal, restart Windows, then run `wisp doctor`. Help: https://github.com/arellak/Wisp/blob/main/docs/install.md" />
+    <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="[WISP_PREREQUISITE_TEXT]" After="AppSearch" Sequence="ui"
+                 Condition="NOT (WISP_WSL AND WISP_VMP)" />
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <UI Id="WispUI">
+      <Dialog Id="WispOptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Set up Wisp" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="Wisp installs for your account only and needs no administrator rights." />
+        <Control Id="WslReady" Type="Text" X="20" Y="56" Width="330" Height="30" NoPrefix="yes" Hidden="yes"
+                 ShowCondition="WISP_WSL AND WISP_VMP"
+                 Text="WSL $(var.MinWslVersion) or later and the Virtual Machine Platform are installed. Wisp runs its engine in its own WSL distro." />
+        <Control Id="WslMissing" Type="Text" X="20" Y="56" Width="330" Height="72" NoPrefix="yes" Hidden="yes"
+                 ShowCondition="NOT (WISP_WSL AND WISP_VMP)"
+                 Text="Wisp needs WSL $(var.MinWslVersion) or later and the Virtual Machine Platform, and this PC does not have them yet. Setup installs Wisp anyway but changes no Windows features. Afterwards, run `wsl --install --no-distribution` in an administrator terminal and restart Windows. Help: https://github.com/arellak/Wisp/blob/main/docs/install.md" />
+        <Control Id="UseContext" Type="CheckBox" X="20" Y="140" Width="330" Height="18" Property="WISP_USE_CONTEXT" CheckBoxValue="1"
+                 Text="Make docker commands use Wisp (switch the docker context to wisp)" />
+        <Control Id="Autostart" Type="CheckBox" X="20" Y="162" Width="330" Height="18" Property="WISP_AUTOSTART" CheckBoxValue="1"
+                 Text="Start Wisp when I sign in to Windows" />
+        <Control Id="Unsigned" Type="Text" X="20" Y="190" Width="330" Height="30" NoPrefix="yes"
+                 Text="Wisp is not code-signed yet, so Windows SmartScreen may warn about it. Compare the SHA256 of the download with the one on the release page." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Disabled="yes" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="WispLaunch" Order="1"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+
+      <InstallUISequence>
+        <Show Dialog="WispOptionsDlg" Before="WelcomeEulaDlg" Condition="NOT Installed" />
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>

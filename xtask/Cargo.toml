@@ -22,5 +22,8 @@ wisp-agent-proto.workspace = true
 wisp-platform.workspace = true
 zip.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

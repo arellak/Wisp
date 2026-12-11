@@ -1,0 +1,115 @@
+# Installing Wisp
+
+Wisp ships as a per-user MSI, `Wisp-<version>-x64.msi` ([#58](https://github.com/arellak/Wisp/issues/58)). It installs for your Windows account only and never asks for administrator rights.
+
+## Requirements
+
+- 64-bit Windows 10 or 11.
+- WSL 2.0.0 or later, with the Virtual Machine Platform feature, and hardware virtualization enabled in the firmware.
+
+Setup checks the first two and shows a notice when one is missing, but it never turns on Windows features. To add them, open a terminal **as administrator**, run the command below and restart Windows:
+
+```powershell
+wsl --install --no-distribution
+```
+
+Then run `wisp doctor` in a new terminal. It also checks hardware virtualization, which setup cannot see.
+
+## Download and verify
+
+Wisp is **not code-signed yet** ([#56](https://github.com/arellak/Wisp/issues/56)), so Microsoft Defender SmartScreen warns when you open the MSI ("Windows protected your PC"). Check the download before you run it:
+
+```powershell
+Get-FileHash .\Wisp-0.1.0-x64.msi -Algorithm SHA256
+```
+
+Compare the hash with the one in `Wisp-0.1.0-x64.msi.sha256` on the release page. If it matches, choose **More info → Run anyway**.
+
+## What setup does
+
+| Change | Where |
+|---|---|
+| Programs and the engine image | `%LOCALAPPDATA%\Wisp\bin`: `wispd.exe`, `wisp.exe`, `wisp-gui.exe`, `docker.exe`, `docker-credential-wincred.exe`, `wisp-distro.tar.gz` |
+| Docker CLI plugins | `%LOCALAPPDATA%\Wisp\bin\cli-plugins`: `docker-compose.exe`, `docker-buildx.exe` |
+| License texts | `%LOCALAPPDATA%\Wisp`: `LICENSE.txt`, `NOTICE.txt`, `THIRD_PARTY_NOTICES.md` |
+| `PATH` | `%LOCALAPPDATA%\Wisp\bin` goes first in your **user** `PATH`. Windows puts the system `PATH` before the user `PATH`, so a Docker Desktop install in the system `PATH` still wins; `wisp doctor` tells you which `docker.exe` runs. |
+| Start Menu | A **Wisp** shortcut that opens the app (`wispd.exe --show`). |
+| Docker CLI plugins | `wisp context plugins` adds `%LOCALAPPDATA%\Wisp\bin\cli-plugins` to `cliPluginsExtraDirs` in `%USERPROFILE%\.docker\config.json`, after keeping a backup. It never overwrites a plugin in `%USERPROFILE%\.docker\cli-plugins`, and it does not put Wisp's folder ahead of a newer compose or buildx. |
+| Add/Remove Programs | An entry for your account. |
+
+The options page offers two choices:
+
+- **Make docker commands use Wisp** (on by default for a new install, off for an upgrade): runs `wisp context use wisp`. Other contexts, such as Docker Desktop's `desktop-linux`, stay. Switch back with `docker context use <name>`.
+- **Start Wisp when I sign in to Windows** (off by default): runs `wisp autostart on`, which writes the `Wisp` value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` and sets `general.start_at_login` ([#59](https://github.com/arellak/Wisp/issues/59)). Change it later with `wisp autostart on|off`.
+
+The final page can open Wisp. The engine distro is imported the first time it starts.
+
+Silent install, with the same choices as properties:
+
+```powershell
+msiexec /i Wisp-0.1.0-x64.msi /qn WISP_AUTOSTART=1 WISP_USE_CONTEXT=""
+```
+
+Steps that run `wisp.exe` never fail the install. If one fails, it is in the MSI log (`msiexec /i ... /l*v setup.log`), and `wisp doctor` shows what is missing.
+
+## Upgrade
+
+A newer MSI replaces the installed version; every Wisp MSI shares one upgrade code. Setup stops wispd and the engine first (`wisp shutdown`). Your settings, the engine distro with its images, containers and volumes, the docker context and the login entry stay. Installing the same version again replaces the install, which is useful for test builds. An older MSI refuses to install over a newer one.
+
+## Uninstall
+
+Remove Wisp in **Settings → Apps**, or run `msiexec /x Wisp-0.1.0-x64.msi`. Uninstall stops Wisp and removes:
+
+- the files under `%LOCALAPPDATA%\Wisp\bin` and the license texts
+- the `PATH` entry and the Start Menu shortcut
+- the login entry (`wisp autostart off`)
+
+It keeps your data, so a reinstall picks up where you left off:
+
+- the `wisp` WSL distro and its disk under `%LOCALAPPDATA%\Wisp\distro`, with all images, containers and volumes
+- logs and state under `%LOCALAPPDATA%\Wisp`, settings under `%APPDATA%\Wisp`
+- the `wisp` docker context and `currentContext` in `%USERPROFILE%\.docker\config.json` (run `docker context use default` to switch back), and the `cliPluginsExtraDirs` entry, which docker skips once the folder is gone
+
+Removing the data is [#61](https://github.com/arellak/Wisp/issues/61). Until then, `wsl --unregister wisp` deletes the engine distro **and every image, container and volume in it**.
+
+## Building the installer
+
+```powershell
+cargo xtask build-distro      # once: dist\wisp-distro-<version>.tar.gz
+cargo xtask package -j 4      # -> dist\Wisp-<version>-x64.msi and .msi.sha256
+```
+
+`cargo xtask package`:
+
+1. builds `wispd`, `wisp` and `wisp-gui` in release mode (`--no-build` reuses `target\release`)
+2. runs `cargo xtask fetch-cli` for docker, compose, buildx and the credential helper
+3. writes `THIRD_PARTY_NOTICES.md`: the programs in [installer/third-party.toml](../installer/third-party.toml) with their license texts fetched at their pinned tags, the Alpine packages read from the distro's apk database, and every Rust crate the shipped binaries link, with the license files each crate ships
+4. stages the layout above in `.cache\package\stage` and generates `files.wxs` from it; [installer/wisp.wxs](../installer/wisp.wxs) holds the rest
+5. builds the MSI with the WiX Toolset pinned in [installer/versions.toml](../installer/versions.toml)
+6. validates it without installing anything (`--no-validate` skips this):
+   - ICE validation through Windows Installer (`wix msi validate`); ICE61 and ICE91 are suppressed on purpose, see `xtask/src/package/wix.rs`
+   - `wix msi decompile` and checks for the upgrade code, per-user scope, PATH entry, shortcut and the conditions of the custom actions
+   - an administrative extraction (`msiexec /a`), which copies the files into `.cache\package\admin-image`, runs no custom action and registers nothing, compared with the stage byte for byte
+
+**Tool choice.** The MSI is plain WiX source, built with **WiX Toolset 5.0.2**. Its nuget packages are downloaded into `.cache\downloads`, checked against their SHA256 and unpacked into `.cache\wix`, so no global install or `dotnet tool` is needed, only a .NET runtime 6 or later. WiX 5 is the last release under the plain MS-RL; WiX 6 and later add the Open Source Maintenance Fee EULA. `cargo-wix` drives the older WiX 3 and adds nothing that the xtask does not already do. WiX is a build tool and not a Rust dependency, so `cargo deny` is unaffected. The MSI contains WiX's dialog definitions and its `WixUtilCA` custom action DLL (for running `wisp.exe` without a console window); both are listed under MS-RL in `THIRD_PARTY_NOTICES.md`.
+
+## Manual test plan (needs the owner's go-ahead)
+
+Installing changes the user `PATH`, `%LOCALAPPDATA%` and the registry, so agents only build and validate the MSI. Run these on a test VM, or on the dev machine after the owner agrees. Save the `config.json`, the Run key and the user `PATH` first:
+
+```powershell
+Copy-Item $env:USERPROFILE\.docker\config.json $env:TEMP\config.json.before
+reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run $env:TEMP\run.before.reg
+[Environment]::GetEnvironmentVariable('Path', 'User') | Set-Content $env:TEMP\path.before.txt
+```
+
+1. **Install.** Double-click the MSI, with logging: `msiexec /i Wisp-0.1.0-x64.msi /l*v $env:TEMP\wisp-install.log`. Expect a SmartScreen warning and no UAC prompt. The options page shows that WSL is ready; leave the context option on and autostart off; finish with **Open Wisp** checked.
+   - `%LOCALAPPDATA%\Wisp\bin` holds the files listed above; Start Menu has **Wisp**.
+   - In a **new** terminal: `where.exe docker` lists `%LOCALAPPDATA%\Wisp\bin\docker.exe` (after any system `PATH` entry), `docker context show` prints `wisp`, `docker compose version` and `docker buildx version` print the pinned versions, `docker run --rm hello-world` works.
+   - `config.json` lists the plugin folder in `cliPluginsExtraDirs`, a `config.json.wisp-backup-<time>` backup exists, and `%USERPROFILE%\.docker\cli-plugins` is unchanged.
+   - The Run key has no `Wisp` value.
+2. **Autostart.** Run the same MSI again with `WISP_AUTOSTART=1` (`msiexec /i ... WISP_AUTOSTART=1`). The Run key has `Wisp` = `"%LOCALAPPDATA%\Wisp\bin\wispd.exe" --background`, and `wisp autostart status` agrees. After signing out and in, wispd runs with only the tray.
+3. **Upgrade.** Bump the workspace version, build again, and install the new MSI while wispd runs. No files-in-use prompt (or one that closes Wisp), one entry in Add/Remove Programs, the Run value and the context stay, `docker run --rm hello-world` still works and keeps earlier images.
+4. **No WSL.** On a VM without WSL: setup shows the WSL notice on the options page and the final page, installs, and changes no Windows feature.
+5. **Uninstall.** Remove Wisp in Settings → Apps. `%LOCALAPPDATA%\Wisp\bin`, the license files, the shortcut, the `PATH` entry and the Run value are gone; `%LOCALAPPDATA%\Wisp\distro` and `wsl -l` still show the `wisp` distro; `HKCU\Software\Wisp\Installer` is gone.
+6. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.

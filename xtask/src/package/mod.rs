@@ -1,0 +1,260 @@
+mod alpine;
+mod crates;
+mod notices;
+mod rtf;
+mod stage;
+mod third_party;
+mod validate;
+mod versions;
+mod wix;
+mod wxs;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, bail};
+use wisp_platform::wsl::MIN_WSL_VERSION;
+
+use crate::{
+    distro::{self, versions::Versions as DistroVersions},
+    download::sha256_file,
+    fetch_cli::{self, FetchCliArgs},
+    util::{cargo, run_status, set_jobs, workspace_root},
+};
+use notices::{NamedText, Notices, Program};
+use stage::Sources;
+use third_party::{Pins, ThirdParty};
+use validate::Difference;
+use versions::InstallerVersions;
+use wix::WixToolset;
+use wxs::{MsiVersion, UPGRADE_CODE};
+
+#[derive(clap::Args)]
+pub struct PackageArgs {
+    /// Use this distro tarball [default: dist/wisp-distro-<version>.tar.gz from build-distro]
+    #[arg(long, value_name = "PATH")]
+    distro: Option<PathBuf>,
+    /// Package the binaries already in target/release instead of building them
+    #[arg(long)]
+    no_build: bool,
+    /// Skip the ICE validation, the decompile check and the administrative extraction
+    #[arg(long)]
+    no_validate: bool,
+    /// Output directory [default: <workspace>/dist]
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Limit cargo build parallelism (sets CARGO_BUILD_JOBS)
+    #[arg(short, long)]
+    jobs: Option<u16>,
+}
+
+/// The release binaries the MSI ships.
+const PACKAGES: [&str; 3] = ["wispd", "wisp-cli", "wisp-gui"];
+
+pub fn run(args: PackageArgs) -> anyhow::Result<()> {
+    if !cfg!(windows) {
+        bail!("the MSI is built on Windows");
+    }
+    if let Some(jobs) = args.jobs {
+        set_jobs(jobs);
+    }
+    let root = workspace_root();
+    let out_dir = match args.out {
+        Some(dir) => std::path::absolute(dir)?,
+        None => root.join("dist"),
+    };
+    let cache = root.join(".cache");
+    let downloads = cache.join("downloads");
+    let work = cache.join("package");
+    let version = env!("CARGO_PKG_VERSION");
+    let msi_version = MsiVersion::from_cargo(version)?;
+    let distro_tarball = match args.distro {
+        Some(path) => std::path::absolute(path)?,
+        None => distro::default_tarball()?,
+    };
+    if !distro_tarball.is_file() {
+        bail!(
+            "{} is missing: run `cargo xtask build-distro` or pass --distro",
+            distro_tarball.display(),
+        );
+    }
+    fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
+
+    let release = crates::metadata(None)?.target_directory.join("release");
+    if args.no_build {
+        step("use the release binaries in target/release");
+    } else {
+        step("build release binaries");
+        let mut cmd = cargo();
+        cmd.args(["build", "--release", "--locked"]);
+        for package in PACKAGES {
+            cmd.args(["-p", package]);
+        }
+        if !run_status(cmd)? {
+            bail!("the release build failed");
+        }
+    }
+
+    step("fetch the docker CLI bundle");
+    fetch_cli::run(FetchCliArgs::into_dir(out_dir.clone()))?;
+
+    step("write THIRD_PARTY_NOTICES.md");
+    let notices_path = work.join("THIRD_PARTY_NOTICES.md");
+    let notices = gather_notices(&root, &downloads, &distro_tarball, version)?;
+    fs::write(&notices_path, notices::render(&notices))
+        .with_context(|| format!("cannot write {}", notices_path.display()))?;
+
+    step("stage the install layout");
+    let stage_dir = work.join("stage");
+    let entries = stage::plan(&Sources {
+        workspace: root.clone(),
+        release,
+        cli: out_dir.clone(),
+        distro: distro_tarball,
+        notices: notices_path,
+    });
+    stage::stage(&entries, &stage_dir)?;
+    let staged = stage::scan(&stage_dir)?;
+
+    step("generate the WiX source");
+    let files_wxs = work.join("files.wxs");
+    fs::write(&files_wxs, wxs::render_files(&staged)?)
+        .with_context(|| format!("cannot write {}", files_wxs.display()))?;
+    let license_rtf = work.join("License.rtf");
+    let license = format!(
+        "{}\n\n{}",
+        read(&root.join("NOTICE"))?,
+        read(&root.join("LICENSE"))?,
+    );
+    fs::write(&license_rtf, rtf::from_text(&license))
+        .with_context(|| format!("cannot write {}", license_rtf.display()))?;
+
+    step("build the MSI");
+    let installer = InstallerVersions::load(&root.join("installer").join("versions.toml"))?;
+    let toolset = WixToolset::prepare(&installer.wix, &downloads, &cache)?;
+    fs::create_dir_all(&out_dir)?;
+    let msi = out_dir.join(format!("Wisp-{msi_version}-x64.msi"));
+    toolset.build(
+        &[root.join("installer").join("wisp.wxs"), files_wxs],
+        &[
+            ("Version", msi_version.to_string()),
+            ("UpgradeCode", UPGRADE_CODE.to_owned()),
+            ("MinWslVersion", MIN_WSL_VERSION.to_string()),
+            ("LicenseRtf", license_rtf.display().to_string()),
+        ],
+        &work.join("obj"),
+        &msi,
+    )?;
+
+    if args.no_validate {
+        println!("skipping validation (--no-validate)");
+    } else {
+        validate(&toolset, &msi, &msi_version, &staged, &work)?;
+    }
+
+    let size = fs::metadata(&msi)?.len();
+    let sha256 = sha256_file(&msi)?;
+    let checksum = msi.with_extension("msi.sha256");
+    let file_name = msi
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    fs::write(&checksum, format!("{sha256}  {file_name}\n"))?;
+    println!();
+    println!("{}", validate::layout_listing(&staged));
+    println!("msi       {}", msi.display());
+    println!("size      {:.1} MB ({size} bytes)", size as f64 / 1e6);
+    println!("sha256    {sha256}");
+    println!("unsigned  SmartScreen will warn until the code signing of GH-56 exists");
+    Ok(())
+}
+
+fn gather_notices(
+    root: &Path,
+    downloads: &Path,
+    distro_tarball: &Path,
+    version: &str,
+) -> anyhow::Result<Notices> {
+    let pins = Pins::load(root)?;
+    let third_party = ThirdParty::load(&root.join("installer").join("third-party.toml"))?;
+    third_party.validate(&pins)?;
+    let programs = third_party
+        .component
+        .iter()
+        .map(|component| {
+            Ok(Program {
+                name: component.name.clone(),
+                version: component.version_label(&pins),
+                license: component.license.clone(),
+                source: component.source.clone(),
+                texts: third_party::fetch_texts(&component.texts, downloads)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let licenses = third_party
+        .license
+        .iter()
+        .map(|license| {
+            Ok(NamedText {
+                name: license.id.clone(),
+                text: third_party::fetch_text(&license.url, &license.sha256, downloads)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let distro = DistroVersions::load(&root.join("distro").join("versions.toml"))?;
+    Ok(Notices {
+        wisp_version: version.to_owned(),
+        programs,
+        alpine_version: distro.alpine.version,
+        apk_packages: alpine::packages_in_tarball(distro_tarball)?,
+        licenses,
+        crates: crates::shipped_crates()?,
+    })
+}
+
+fn validate(
+    toolset: &WixToolset,
+    msi: &Path,
+    version: &MsiVersion,
+    staged: &[stage::StagedFile],
+    work: &Path,
+) -> anyhow::Result<()> {
+    step("validate: ICE checks");
+    toolset.validate(msi)?;
+
+    step("validate: decompiled package");
+    let xml = toolset.decompile(msi, &work.join("decompiled.wxs"))?;
+    let missing = validate::check_decompiled(&xml, &version.to_string());
+    if !missing.is_empty() {
+        bail!("the MSI lacks: {}", missing.join(", "));
+    }
+
+    step("validate: administrative extraction (msiexec /a, installs nothing)");
+    let image = work.join("admin-image");
+    let root = validate::admin_extract(msi, &image, &work.join("admin-extract.log"))?;
+    let differences = validate::compare(staged, &root)?;
+    fs::remove_dir_all(&image).ok();
+    if !differences.is_empty() {
+        let lines: Vec<String> = differences
+            .iter()
+            .map(|difference| match difference {
+                Difference::Missing(path) => format!("missing    {}", path.display()),
+                Difference::Unexpected(path) => format!("unexpected {}", path.display()),
+                Difference::Changed(path) => format!("changed    {}", path.display()),
+            })
+            .collect();
+        bail!("the MSI does not match the stage:\n{}", lines.join("\n"),);
+    }
+    println!("    the extracted files match the stage byte for byte");
+    Ok(())
+}
+
+fn read(path: &Path) -> anyhow::Result<String> {
+    fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+fn step(message: &str) {
+    println!("==> {message}");
+}

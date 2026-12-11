@@ -135,6 +135,8 @@ pub enum ContextCommand {
     },
     /// Show the context docker uses
     Show(JsonArgs),
+    /// Let docker find Wisp's compose and buildx through cliPluginsExtraDirs
+    Plugins,
 }
 
 #[derive(Debug, Subcommand)]

@@ -44,6 +44,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Diag(args) => diag::run(&session, args.json).await?,
         Command::Context(ContextCommand::Use { name }) => context::use_context(&name)?,
         Command::Context(ContextCommand::Show(args)) => context::show(args.json)?,
+        Command::Context(ContextCommand::Plugins) => context::plugins(&session.paths)?,
         Command::Config(ConfigCommand::Get { key, json }) => {
             config::run_get(&session, key.as_deref(), json).await?;
         }

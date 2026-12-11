@@ -3,6 +3,7 @@ mod check;
 mod distro;
 mod download;
 mod fetch_cli;
+mod package;
 mod roadmap;
 mod util;
 mod wsl;
@@ -28,6 +29,8 @@ enum Command {
     FetchCli(fetch_cli::FetchCliArgs),
     /// Run wisp-agent in a throwaway wisp-test-agent distro and check GH-23's acceptance criteria
     AgentAcceptance(agent_acceptance::AgentAcceptanceArgs),
+    /// Build the per-user MSI into dist/ and validate it without installing it
+    Package(package::PackageArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -37,5 +40,6 @@ fn main() -> anyhow::Result<()> {
         Command::RoadmapSync(args) => roadmap::run(args),
         Command::FetchCli(args) => fetch_cli::run(args),
         Command::AgentAcceptance(args) => agent_acceptance::run(args),
+        Command::Package(args) => package::run(args),
     }
 }

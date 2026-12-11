@@ -1,6 +1,10 @@
+use std::path::Path;
+
+use anyhow::bail;
+use wisp_core::Paths;
 use wisp_engine::context::{
-    self, EffectiveContext, EnsureOutcome, EnvOverrides, SaveOutcome, WISP_CONTEXT,
-    WISP_ENGINE_HOST,
+    self, BundledPlugin, EffectiveContext, EnsureOutcome, EnvOverrides, MetadataProbe,
+    PluginReport, SaveOutcome, WISP_CONTEXT, WISP_ENGINE_HOST,
 };
 
 use crate::output::{Painter, Tone, print, print_json};
@@ -125,6 +129,118 @@ pub fn render_use(
     out
 }
 
+/// The install's plugin directory: `<resources>\cli-plugins`, next to `docker.exe`.
+pub const PLUGIN_DIR: &str = "cli-plugins";
+
+pub fn plugins(paths: &Paths) -> anyhow::Result<()> {
+    let config_dir = context::docker_config_dir()?;
+    let wisp_dir = paths.resources_dir.join(PLUGIN_DIR);
+    let probe = MetadataProbe::default();
+    let bundled = context::bundled_plugins(&wisp_dir, &probe);
+    if bundled.is_empty() {
+        bail!("no docker CLI plugins answer in {}", wisp_dir.display());
+    }
+    let report = context::configure_plugins(
+        &config_dir,
+        &wisp_dir,
+        &bundled,
+        &context::default_system_plugin_dirs(),
+        &probe,
+    )?;
+    print(&render_plugins(
+        &wisp_dir,
+        &bundled,
+        &report,
+        Painter::ansi(),
+    ));
+    Ok(())
+}
+
+pub fn render_plugins(
+    wisp_dir: &Path,
+    bundled: &[BundledPlugin],
+    report: &PluginReport,
+    painter: Painter,
+) -> String {
+    let mut out = String::new();
+    let listed = report
+        .plan
+        .extra_dirs
+        .iter()
+        .any(|dir| dir.as_path() == wisp_dir);
+    for plugin in bundled {
+        let kept = report
+            .plan
+            .kept
+            .iter()
+            .find(|kept| kept.name == plugin.name);
+        let file_name = context::plugin_file_name(&plugin.name);
+        let copied = report
+            .installed
+            .iter()
+            .find(|path| path.file_name() == Some(file_name.as_ref()));
+        let line = match (kept, copied) {
+            (Some(kept), _) => {
+                let version = kept
+                    .version
+                    .as_ref()
+                    .map_or_else(|| "unknown version".to_owned(), ToString::to_string);
+                let reason = if kept.blocked {
+                    "; Wisp's newer copy would shadow a newer plugin, so it stays unused"
+                } else {
+                    ""
+                };
+                painter.paint(
+                    if kept.blocked { Tone::Warn } else { Tone::Dim },
+                    &format!(
+                        "{}: docker keeps {} ({version}){reason}.",
+                        plugin.name,
+                        kept.path.display(),
+                    ),
+                )
+            }
+            (None, Some(path)) => format!(
+                "{} {}: copied to {}.",
+                plugin.name,
+                plugin.version,
+                path.display(),
+            ),
+            (None, None) if listed => format!(
+                "{} {}: docker uses Wisp's copy.",
+                plugin.name, plugin.version,
+            ),
+            (None, None) => format!(
+                "{} {}: not reachable by docker.",
+                plugin.name, plugin.version,
+            ),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if listed {
+        out.push_str(&format!(
+            "{}\n",
+            painter.paint(
+                Tone::Dim,
+                &format!("cliPluginsExtraDirs lists {}.", wisp_dir.display()),
+            ),
+        ));
+    }
+    if let SaveOutcome::Written {
+        backup: Some(backup),
+    } = &report.config
+    {
+        out.push_str(&format!(
+            "{}\n",
+            painter.paint(
+                Tone::Dim,
+                &format!("The previous config.json is saved as {}.", backup.display()),
+            ),
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -134,6 +250,31 @@ mod tests {
     fn list_in(dir: &std::path::Path, env: &EnvOverrides) -> ContextReport {
         let list = context::list_contexts(dir, env).unwrap();
         ContextReport::from_list(&list, dir.to_path_buf(), env)
+    }
+
+    #[test]
+    fn plugins_report_names_the_extra_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let wisp_dir = dir.path().join("wisp").join(PLUGIN_DIR);
+        let report = PluginReport {
+            plan: context::PluginPlan {
+                install: Vec::new(),
+                extra_dirs: vec![wisp_dir.clone()],
+                kept: Vec::new(),
+            },
+            installed: Vec::new(),
+            config: SaveOutcome::Written { backup: None },
+        };
+        let bundled = [BundledPlugin {
+            name: "compose".to_owned(),
+            version: context::PluginVersion::parse("v5.8.1").unwrap(),
+        }];
+        let text = render_plugins(&wisp_dir, &bundled, &report, Painter::plain());
+        assert!(
+            text.starts_with("compose v5.8.1: docker uses Wisp's copy.\n"),
+            "{text}",
+        );
+        assert!(text.contains("cliPluginsExtraDirs lists"), "{text}");
     }
 
     #[test]

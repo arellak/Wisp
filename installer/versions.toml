@@ -1,0 +1,11 @@
+# The WiX Toolset that builds the MSI (GH-58), consumed by `cargo xtask package`.
+# WiX 5 is the last release under the plain MS-RL; WiX 6 and later add the Open Source
+# Maintenance Fee EULA. The tool runs on any .NET runtime 6 or later (rollForward: Major).
+# Each sha256 is of the .nupkg from nuget.org; it was checked against nuget's SHA512
+# packageHash when pinning.
+
+[wix]
+version = "5.0.2"
+tool = { url = "https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg", sha256 = "f30ef0c74e2a986126539c5780be93ac24e8136eaf723b1937b26272703ae173" }
+ui = { url = "https://api.nuget.org/v3-flatcontainer/wixtoolset.ui.wixext/5.0.2/wixtoolset.ui.wixext.5.0.2.nupkg", sha256 = "5ef2c707614b9f70b6bbadd2d4abcb4124efee215e9b16bfbc80113079a604c7" }
+util = { url = "https://api.nuget.org/v3-flatcontainer/wixtoolset.util.wixext/5.0.2/wixtoolset.util.wixext.5.0.2.nupkg", sha256 = "dda1cc1b4d3b2305b1246f167c6af6fcded5000be84b3bbff3dda4f442bf4740" }

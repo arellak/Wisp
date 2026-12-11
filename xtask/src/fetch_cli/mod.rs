@@ -1,4 +1,4 @@
-mod versions;
+pub mod versions;
 
 use std::{
     fs::{self, File},
@@ -23,6 +23,15 @@ pub struct FetchCliArgs {
     /// Do not run the placed binaries to check their versions
     #[arg(long)]
     no_verify: bool,
+}
+
+impl FetchCliArgs {
+    pub fn into_dir(out: PathBuf) -> Self {
+        Self {
+            out: Some(out),
+            no_verify: false,
+        }
+    }
 }
 
 struct Placed {

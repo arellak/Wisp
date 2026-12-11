@@ -94,6 +94,14 @@ cargo xtask fetch-cli   # -> dist\bin\docker.exe, docker-credential-wincred.exe;
 
 It checks every download against its SHA256 and then runs each binary with a throwaway `DOCKER_CONFIG`, never your own `%USERPROFILE%\.docker`.
 
+Build the per-user installer (needs a .NET runtime 6 or later for the pinned WiX Toolset, and the distro tarball from `build-distro`):
+
+```powershell
+cargo xtask package -j 4   # -> dist\Wisp-<version>-x64.msi, validated without installing it
+```
+
+What the MSI installs, how to verify the unsigned download and the manual test plan are in [docs/install.md](docs/install.md).
+
 Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).
 
 ## License

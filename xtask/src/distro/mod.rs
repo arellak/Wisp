@@ -2,7 +2,7 @@ mod agent;
 mod manifest;
 mod normalize;
 mod stage;
-mod versions;
+pub mod versions;
 mod wsl_builder;
 
 use std::{

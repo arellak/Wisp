@@ -271,7 +271,8 @@ pub struct KeptPlugin {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginPlan {
-    /// Bundled plugins to copy into `<docker config dir>/cli-plugins`.
+    /// Bundled plugins that exist nowhere else and cannot be served from Wisp's directory,
+    /// so they are copied into `<docker config dir>/cli-plugins`. Nothing there is overwritten.
     pub install: Vec<String>,
     /// The `cliPluginsExtraDirs` to write. Foreign entries keep their order.
     pub extra_dirs: Vec<PathBuf>,
@@ -285,11 +286,23 @@ struct Winner {
     version: Option<PluginVersion>,
 }
 
-/// Decides where each bundled plugin goes so that the newest copy wins.
+/// Where Wisp's directory may go among the foreign `cliPluginsExtraDirs`: slot `i` puts it
+/// just before the `i`-th foreign entry, and the slot after the last one still precedes the
+/// user and system directories.
+struct Slots {
+    earliest: usize,
+    latest: usize,
+    forbidden: bool,
+}
+
+/// Decides how each bundled plugin reaches the docker CLI so that the newest copy wins,
+/// without overwriting any file.
 ///
-/// A plugin goes into the user directory when that makes it win. `cliPluginsExtraDirs`
-/// precede the user directory, so when an older plugin sits in one of them, Wisp's plugin
-/// directory is inserted just before it instead, but never ahead of a newer plugin.
+/// Wisp's plugin directory goes into `cliPluginsExtraDirs`, as late as possible but ahead
+/// of every older copy, and never ahead of a newer or unknown one: one directory entry
+/// serves all bundled plugins, so it cannot shadow some and not others. A plugin that
+/// exists nowhere else is copied into the user directory only when the entry cannot be
+/// placed. An older copy that cannot be outranked is kept and reported as blocked.
 pub fn plan_plugins(
     dirs: &[PluginDir],
     wisp_dir: &Path,
@@ -306,50 +319,57 @@ pub fn plan_plugins(
         .map(|dir| dir.path.clone())
         .collect();
 
-    let mut install = Vec::new();
+    let mut slots = Slots {
+        earliest: 0,
+        latest: extra_dirs.len(),
+        forbidden: false,
+    };
     let mut kept = Vec::new();
-    let mut needs_slot_before: Vec<(usize, &BundledPlugin, Winner)> = Vec::new();
-    let mut earliest_slot = 0;
-    let mut extra_forbidden = false;
+    let mut missing = Vec::new();
+    let mut outdated = Vec::new();
 
     for plugin in bundled {
         let Some(winner) = find_winner(&foreign, &plugin.name, probe) else {
-            install.push(plugin.name.clone());
+            missing.push(plugin.name.clone());
             continue;
         };
         let ordering = winner
             .version
             .as_ref()
             .map(|version| version.cmp(&plugin.version));
-        match ordering {
-            Some(Ordering::Less) if winner.kind == PluginDirKind::Extra => {
-                needs_slot_before.push((winner.extra_index, plugin, winner));
+        match (ordering, winner.kind) {
+            (Some(Ordering::Less), PluginDirKind::Extra) => {
+                slots.latest = slots.latest.min(winner.extra_index);
+                outdated.push((plugin, winner));
             }
-            Some(Ordering::Less) => install.push(plugin.name.clone()),
-            Some(Ordering::Equal) => kept.push(kept_plugin(plugin, winner, false)),
-            Some(Ordering::Greater) | None => {
-                match winner.kind {
-                    PluginDirKind::Extra => {
-                        earliest_slot = earliest_slot.max(winner.extra_index + 1);
-                    }
-                    PluginDirKind::User | PluginDirKind::System => extra_forbidden = true,
-                }
+            (Some(Ordering::Less), _) => outdated.push((plugin, winner)),
+            (Some(Ordering::Equal), _) => kept.push(kept_plugin(plugin, winner, false)),
+            (Some(Ordering::Greater) | None, PluginDirKind::Extra) => {
+                slots.earliest = slots.earliest.max(winner.extra_index + 1);
+                kept.push(kept_plugin(plugin, winner, false));
+            }
+            (Some(Ordering::Greater) | None, _) => {
+                slots.forbidden = true;
                 kept.push(kept_plugin(plugin, winner, false));
             }
         }
     }
 
-    if let Some(slot) = needs_slot_before.iter().map(|(index, ..)| *index).min() {
-        if !extra_forbidden && earliest_slot <= slot {
-            extra_dirs.insert(slot, wisp_dir.to_path_buf());
-        } else {
-            kept.extend(
-                needs_slot_before
-                    .into_iter()
-                    .map(|(_, plugin, winner)| kept_plugin(plugin, winner, true)),
-            );
-        }
-    }
+    let wanted = !missing.is_empty() || !outdated.is_empty();
+    let placeable = !slots.forbidden && slots.earliest <= slots.latest;
+    let install = if !wanted {
+        Vec::new()
+    } else if placeable {
+        extra_dirs.insert(slots.latest, wisp_dir.to_path_buf());
+        Vec::new()
+    } else {
+        kept.extend(
+            outdated
+                .into_iter()
+                .map(|(plugin, winner)| kept_plugin(plugin, winner, true)),
+        );
+        missing
+    };
 
     PluginPlan {
         install,
@@ -408,8 +428,8 @@ pub struct PluginReport {
     pub config: SaveOutcome,
 }
 
-/// Plans with [`plan_plugins`] and applies the plan: copies plugins from `wisp_dir` into the
-/// user directory and updates `cliPluginsExtraDirs` (with a backup of `config.json`).
+/// Plans with [`plan_plugins`] and applies the plan: updates `cliPluginsExtraDirs` (with a
+/// backup of `config.json`) and copies plugins that exist nowhere else into the user directory.
 ///
 /// Probing can take seconds, so `config.json` is reloaded afterwards and only
 /// `cliPluginsExtraDirs` is changed; edits made in the meantime survive. When
@@ -451,6 +471,31 @@ pub fn configure_plugins(
         installed,
         config,
     })
+}
+
+/// The plugins in `dir` (`docker-<name>[.exe]`) that answer the metadata handshake.
+pub fn bundled_plugins(dir: &Path, probe: &dyn PluginProbe) -> Vec<BundledPlugin> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut plugins: Vec<BundledPlugin> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let file_name = entry.file_name().into_string().ok()?;
+            let name = file_name
+                .strip_prefix("docker-")?
+                .strip_suffix(std::env::consts::EXE_SUFFIX)?;
+            if name.is_empty() || name.contains('.') || !entry.path().is_file() {
+                return None;
+            }
+            Some(BundledPlugin {
+                name: name.to_owned(),
+                version: probe.version(&entry.path())?,
+            })
+        })
+        .collect();
+    plugins.sort_by(|a, b| a.name.cmp(&b.name));
+    plugins
 }
 
 fn copy_atomic(source: &Path, dest: &Path) -> Result<(), ContextError> {
@@ -622,29 +667,40 @@ mod tests {
     }
 
     #[test]
-    fn installs_into_the_user_dir_over_docker_desktop_system_plugins() {
+    fn serves_plugins_from_the_wisp_dir_over_docker_desktop_system_plugins() {
         let mut fx = Fixture::new(0);
         let system = fx.system_dir.clone();
         fx.plugin(&system, "compose", "v2.23.3-desktop.2");
         fx.plugin(&system, "buildx", "v0.12.0-desktop.2");
         let plan = fx.plan(&DockerConfig::default());
-        assert_eq!(plan.install, ["compose", "buildx"]);
-        assert!(plan.extra_dirs.is_empty());
+        assert!(plan.install.is_empty());
+        assert_eq!(plan.extra_dirs, [fx.wisp_dir.clone()]);
         assert!(plan.kept.is_empty());
     }
 
     #[test]
-    fn keeps_a_newer_user_plugin_and_does_not_shadow_it() {
+    fn a_fresh_machine_gets_the_wisp_dir_and_no_copies() {
+        let fx = Fixture::new(0);
+        let plan = fx.plan(&DockerConfig::default());
+        assert!(plan.install.is_empty());
+        assert_eq!(plan.extra_dirs, std::slice::from_ref(&fx.wisp_dir));
+    }
+
+    #[test]
+    fn never_overwrites_an_older_user_plugin_next_to_a_newer_one() {
         let mut fx = Fixture::new(0);
         let user = fx.user_dir();
         fx.plugin(&user, "compose", "v9.0.0");
         fx.plugin(&user, "buildx", "v0.1.0");
         let plan = fx.plan(&DockerConfig::default());
-        assert_eq!(plan.install, ["buildx"]);
+        assert!(plan.install.is_empty());
         assert!(plan.extra_dirs.is_empty());
-        assert_eq!(plan.kept.len(), 1);
-        assert_eq!(plan.kept[0].name, "compose");
-        assert!(!plan.kept[0].blocked);
+        let kept: Vec<(&str, bool)> = plan
+            .kept
+            .iter()
+            .map(|kept| (kept.name.as_str(), kept.blocked))
+            .collect();
+        assert_eq!(kept, [("compose", false), ("buildx", true)]);
     }
 
     #[test]
@@ -654,7 +710,31 @@ mod tests {
         fx.plugin(&second, "compose", "v2.23.3-desktop.2");
         let plan = fx.plan(&fx.config(&[first.clone(), second.clone()]));
         assert_eq!(plan.extra_dirs, [first, fx.wisp_dir.clone(), second]);
-        assert_eq!(plan.install, ["buildx"]);
+        assert!(plan.install.is_empty());
+    }
+
+    #[test]
+    fn goes_after_an_extra_dir_with_a_newer_plugin_and_before_older_ones() {
+        let mut fx = Fixture::new(2);
+        let (newer, older) = (fx.extra[0].clone(), fx.extra[1].clone());
+        fx.plugin(&newer, "buildx", "v1.0.0");
+        fx.plugin(&older, "compose", "v2.0.0");
+        let plan = fx.plan(&fx.config(&[newer.clone(), older.clone()]));
+        assert_eq!(plan.extra_dirs, [newer, fx.wisp_dir.clone(), older]);
+        assert_eq!(plan.kept.len(), 1);
+        assert_eq!(plan.kept[0].name, "buildx");
+    }
+
+    #[test]
+    fn equal_versions_elsewhere_need_no_wisp_entry() {
+        let mut fx = Fixture::new(0);
+        let user = fx.user_dir();
+        fx.plugin(&user, "compose", "v5.8.1");
+        fx.plugin(&user, "buildx", "v0.39.1");
+        let plan = fx.plan(&fx.config(std::slice::from_ref(&fx.wisp_dir)));
+        assert!(plan.extra_dirs.is_empty());
+        assert!(plan.install.is_empty());
+        assert!(plan.kept.iter().all(|kept| !kept.blocked));
     }
 
     #[test]
@@ -685,16 +765,16 @@ mod tests {
     }
 
     #[test]
-    fn an_obsolete_wisp_entry_is_dropped_and_foreign_entries_kept() {
+    fn the_wisp_entry_moves_behind_foreign_entries_that_do_not_compete() {
         let fx = Fixture::new(1);
         let foreign = fx.extra[0].clone();
         let plan = fx.plan(&fx.config(&[fx.wisp_dir.clone(), foreign.clone()]));
-        assert_eq!(plan.extra_dirs, [foreign]);
-        assert_eq!(plan.install, ["compose", "buildx"]);
+        assert_eq!(plan.extra_dirs, [foreign, fx.wisp_dir.clone()]);
+        assert!(plan.install.is_empty());
     }
 
     #[test]
-    fn configure_copies_plugins_and_updates_config_with_backup() {
+    fn configure_updates_config_with_backup_and_copies_nothing() {
         let mut fx = Fixture::new(1);
         let extra = fx.extra[0].clone();
         fx.plugin(&extra, "compose", "v2.23.3-desktop.2");
@@ -714,9 +794,8 @@ mod tests {
         )
         .unwrap();
 
-        let buildx = fx.user_dir().join(plugin_file_name("buildx"));
-        assert_eq!(report.installed, std::slice::from_ref(&buildx));
-        assert_eq!(fs::read_to_string(buildx).unwrap(), "buildx v0.39.1");
+        assert!(report.installed.is_empty());
+        assert!(!fx.user_dir().exists());
         let SaveOutcome::Written {
             backup: Some(backup),
         } = report.config
@@ -733,8 +812,11 @@ mod tests {
     }
 
     #[test]
-    fn configure_without_changes_leaves_config_untouched() {
+    fn configure_copies_only_missing_plugins_when_the_entry_cannot_be_placed() {
         let fx = Fixture::new(0);
+        let user = fx.user_dir();
+        fs::create_dir_all(&user).unwrap();
+        fs::write(user.join(plugin_file_name("compose")), "unknown").unwrap();
         let report = configure_plugins(
             &fx.config_dir,
             &fx.wisp_dir,
@@ -743,9 +825,53 @@ mod tests {
             &FakeProbe(fx.versions.clone()),
         )
         .unwrap();
-        assert_eq!(report.installed.len(), 2);
+        let buildx = user.join(plugin_file_name("buildx"));
+        assert_eq!(report.installed, std::slice::from_ref(&buildx));
+        assert_eq!(fs::read_to_string(buildx).unwrap(), "buildx v0.39.1");
+        assert_eq!(
+            fs::read_to_string(user.join(plugin_file_name("compose"))).unwrap(),
+            "unknown",
+        );
         assert_eq!(report.config, SaveOutcome::Unchanged);
         assert!(!fx.config_dir.join(CONFIG_FILE).exists());
+    }
+
+    #[test]
+    fn configure_twice_changes_nothing_the_second_time() {
+        let fx = Fixture::new(0);
+        let run = || {
+            configure_plugins(
+                &fx.config_dir,
+                &fx.wisp_dir,
+                &bundled(),
+                std::slice::from_ref(&fx.system_dir),
+                &FakeProbe(fx.versions.clone()),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            run().config,
+            SaveOutcome::Written { backup: None }
+        ));
+        let second = run();
+        assert_eq!(second.config, SaveOutcome::Unchanged);
+        assert!(second.installed.is_empty());
+        let saved = ConfigFile::load(&fx.config_dir).unwrap();
+        assert_eq!(
+            saved.config.extra_plugin_dirs(),
+            std::slice::from_ref(&fx.wisp_dir),
+        );
+    }
+
+    #[test]
+    fn lists_the_plugins_of_a_directory_by_their_metadata() {
+        let fx = Fixture::new(0);
+        fs::write(fx.wisp_dir.join("docker-compose.exe.part"), "partial").unwrap();
+        fs::write(fx.wisp_dir.join("README.txt"), "not a plugin").unwrap();
+        let found = bundled_plugins(&fx.wisp_dir, &FakeProbe(fx.versions.clone()));
+        let names: Vec<&str> = found.iter().map(|plugin| plugin.name.as_str()).collect();
+        assert_eq!(names, ["buildx", "compose"]);
+        assert_eq!(found[1].version, v("v5.8.1"));
     }
 
     /// Runs the real `docker-cli-plugin-metadata` handshake; needs `cargo xtask fetch-cli`.

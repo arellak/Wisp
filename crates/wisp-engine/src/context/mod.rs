@@ -21,7 +21,7 @@ pub use meta::{
 };
 pub use plugins::{
     BundledPlugin, DEFAULT_PROBE_TIMEOUT, KeptPlugin, MetadataProbe, PluginDir, PluginDirKind,
-    PluginPlan, PluginProbe, PluginReport, PluginVersion, configure_plugins,
+    PluginPlan, PluginProbe, PluginReport, PluginVersion, bundled_plugins, configure_plugins,
     default_system_plugin_dirs, plan_plugins, plugin_dirs, plugin_file_name,
 };
 
