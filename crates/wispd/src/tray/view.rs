@@ -10,16 +10,20 @@ pub enum Action {
     Stop,
     Restart,
     Troubleshoot,
+    Pause,
+    Resume,
     Quit,
 }
 
 impl Action {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Open,
         Self::Start,
         Self::Stop,
         Self::Restart,
         Self::Troubleshoot,
+        Self::Pause,
+        Self::Resume,
         Self::Quit,
     ];
 
@@ -31,6 +35,8 @@ impl Action {
             Self::Restart => 4,
             Self::Troubleshoot => 5,
             Self::Quit => 6,
+            Self::Pause => 7,
+            Self::Resume => 8,
         }
     }
 
@@ -46,6 +52,8 @@ impl Action {
             Self::Restart => "Restart engine",
             Self::Troubleshoot => "Troubleshoot",
             Self::Quit => "Quit Wisp",
+            Self::Pause => "Pause idle shutdown for 1 h",
+            Self::Resume => "Resume idle shutdown",
         }
     }
 
@@ -53,6 +61,8 @@ impl Action {
         use EngineState as S;
         match self {
             Self::Open | Self::Troubleshoot | Self::Quit => true,
+            Self::Pause => matches!(state, S::Running),
+            Self::Resume => true,
             Self::Start => matches!(state, S::NotInstalled | S::Stopped | S::Failed { .. }),
             Self::Stop => matches!(state, S::Starting | S::Running | S::Failed { .. }),
             Self::Restart => matches!(state, S::Running | S::Failed { .. }),
@@ -113,7 +123,7 @@ fn memory_text(memory: EngineMemory) -> String {
 
 const STATUS_MENU_CHARS: usize = 60;
 
-pub fn menu(state: &EngineState) -> Vec<MenuEntry> {
+pub fn menu(state: &EngineState, paused: bool) -> Vec<MenuEntry> {
     let item = |action: Action| MenuEntry::Item {
         id: action.id(),
         label: action.label().to_owned(),
@@ -128,6 +138,11 @@ pub fn menu(state: &EngineState) -> Vec<MenuEntry> {
         item(Action::Start),
         item(Action::Stop),
         item(Action::Restart),
+        item(if paused {
+            Action::Resume
+        } else {
+            Action::Pause
+        }),
         MenuEntry::Separator,
         item(Action::Troubleshoot),
         MenuEntry::Separator,
@@ -167,7 +182,7 @@ mod tests {
     }
 
     fn enabled(state: &EngineState) -> Vec<Action> {
-        menu(state)
+        menu(state, false)
             .into_iter()
             .filter_map(|entry| match entry {
                 MenuEntry::Item {
@@ -203,7 +218,7 @@ mod tests {
         );
         assert_eq!(
             enabled(&EngineState::Running),
-            [Open, Stop, Restart, Troubleshoot, Quit],
+            [Open, Stop, Restart, Pause, Troubleshoot, Quit],
         );
         assert_eq!(enabled(&EngineState::Stopping), [Open, Troubleshoot, Quit],);
         assert_eq!(
@@ -215,7 +230,7 @@ mod tests {
     #[test]
     fn the_menu_starts_with_the_status_and_opens_wisp_by_default() {
         for state in all_states() {
-            let entries = menu(&state);
+            let entries = menu(&state, false);
             assert_eq!(entries[0], MenuEntry::Label(status(&state)));
             let defaults: Vec<_> = entries
                 .iter()
@@ -259,12 +274,20 @@ mod tests {
     }
 
     #[test]
+    fn paused_menu_offers_resume_even_when_the_engine_has_stopped() {
+        let entries = menu(&EngineState::Stopped, true);
+        assert!(entries.iter().any(|entry| matches!(entry,
+            MenuEntry::Item { id, enabled: true, .. } if *id == Action::Resume.id()
+        )));
+    }
+
+    #[test]
     fn long_failures_are_shortened_in_the_menu() {
         let state = EngineState::Failed {
             code: ErrorCode::EngineFailed,
             message: "x".repeat(200),
         };
-        let MenuEntry::Label(label) = &menu(&state)[0] else {
+        let MenuEntry::Label(label) = &menu(&state, false)[0] else {
             panic!("the first entry is the status");
         };
         assert_eq!(label.chars().count(), STATUS_MENU_CHARS + 1);

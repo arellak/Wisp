@@ -23,7 +23,7 @@ use wisp_platform::{
     tray::{Notice, NoticeLevel, Tray, TrayEvent, TrayModel},
 };
 
-use crate::{gui::OpenGui, resources::EngineMemory};
+use crate::{gui::OpenGui, idle::IdlePause, resources::EngineMemory};
 
 pub use notices::{NoticeSettings, Notifier, SLOW_START};
 pub use view::{Action, IconKind};
@@ -55,16 +55,22 @@ impl TrayShell for Tray {
 /// open dialog never delays wispd's exit.
 pub type Confirm = fn(&str, &str) -> bool;
 
-pub fn model(state: &EngineState, memory: Option<EngineMemory>, icon_size: u32) -> TrayModel {
+pub fn model(
+    state: &EngineState,
+    memory: Option<EngineMemory>,
+    icon_size: u32,
+    paused: bool,
+) -> TrayModel {
     TrayModel {
         icon: icon::render(IconKind::from(state), icon_size),
         tooltip: view::tooltip(state, memory),
-        menu: view::menu(state),
+        menu: view::menu(state, paused),
     }
 }
 
 /// What the tray follows besides the engine state.
 pub struct TraySources {
+    pub pause: IdlePause,
     pub idle_stops: watch::Receiver<u64>,
     pub memory: watch::Receiver<Option<EngineMemory>>,
     /// The `oom` topic of the IPC event bus.
@@ -80,6 +86,7 @@ pub struct TrayController<H, S> {
     notifier: Notifier,
     confirm: Confirm,
     state: EngineState,
+    pause: IdlePause,
     memory: Option<EngineMemory>,
 }
 
@@ -103,13 +110,18 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             notifier,
             confirm,
             state,
+            pause: IdlePause::default(),
             memory: None,
         }
     }
 
     fn redraw(&self) {
-        self.shell
-            .update(model(&self.state, self.memory, self.shell.icon_size()));
+        self.shell.update(model(
+            &self.state,
+            self.memory,
+            self.shell.icon_size(),
+            self.pause.deadline().is_some(),
+        ));
     }
 
     fn settings(&self) -> NoticeSettings {
@@ -168,6 +180,10 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                 engine.stop().await?;
                 engine.start().await
             }),
+            Action::Pause | Action::Resume => {
+                self.pause.set(action == Action::Pause);
+                self.redraw();
+            }
             Action::Quit => self.quit(),
         }
     }
@@ -226,6 +242,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         mut sources: TraySources,
     ) {
         let mut states = self.engine.subscribe();
+        self.pause = sources.pause;
         self.memory = *sources.memory.borrow_and_update();
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
@@ -233,7 +250,13 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         let mut check = tokio::time::interval(std::time::Duration::from_secs(60));
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            let until = self.pause.deadline();
             tokio::select! {
+                () = async {
+                    if let Some(end) = until {
+                        tokio::time::sleep_until(end).await;
+                    }
+                }, if until.is_some() => self.redraw(),
                 changed = states.changed() => {
                     if changed.is_err() {
                         return;
@@ -449,11 +472,14 @@ mod tests {
 
     #[test]
     fn the_model_follows_the_state() {
-        let running = model(&EngineState::Running, None, 20);
+        let running = model(&EngineState::Running, None, 20, false);
         assert_eq!(running.icon, icon::render(IconKind::Running, 20));
         assert_eq!(running.tooltip, "Wisp: Engine running");
-        assert_eq!(running.menu, view::menu(&EngineState::Running));
-        assert_ne!(model(&EngineState::Stopped, None, 20).icon, running.icon);
+        assert_eq!(running.menu, view::menu(&EngineState::Running, false));
+        assert_ne!(
+            model(&EngineState::Stopped, None, 20, false).icon,
+            running.icon
+        );
     }
 
     #[tokio::test]
@@ -580,6 +606,7 @@ mod tests {
         let (memory, memory_updates) = watch::channel(None);
         let bus = wisp_ipc::EventBus::new();
         let sources = TraySources {
+            pause: IdlePause::default(),
             idle_stops,
             memory: memory_updates,
             oom: bus.subscribe(wisp_ipc::Topic::Oom),
