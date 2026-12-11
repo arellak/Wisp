@@ -1,0 +1,70 @@
+# Wisp
+
+Wisp is a lightweight replacement for Docker Desktop on Windows, written in Rust.
+
+Docker Desktop keeps an Electron GUI, several backend processes and its VM running all the time. Wisp keeps only a tiny daemon and a tray icon. It starts the Docker engine when you use Docker, and stops it again when you don't. The engine itself is upstream Moby (`dockerd`, `containerd`, `runc`) in a dedicated WSL2 distro, so `docker`, `docker compose` and every tool that speaks the Docker API work unchanged.
+
+The roadmap and all planned work live in GitHub issues: start at [#1](https://github.com/arellak/Wisp/issues/1).
+
+## Budgets
+
+| State | Target |
+|---|---|
+| wispd idle, engine stopped | ≤ 15 MB, ~0% CPU, 0 MB VM memory |
+| Engine running, 0 containers | ≤ 200 MB in the WSL VM |
+| GUI open / closed | ≤ 60 MB / 0 MB |
+| Warm / cold start to the first `docker ps` | ≤ 1.5 s / ≤ 4 s |
+
+Measured numbers are in [docs/benchmarks.md](docs/benchmarks.md) once [#42](https://github.com/arellak/Wisp/issues/42) lands.
+
+## Architecture
+
+```
+crates/
+  wisp-core/        config (TOML), paths, errors, tracing/log setup, shared types
+  wisp-ipc/         control protocol + named-pipe client/server (wispd <-> GUI/CLI)
+  wisp-platform/    platform traits; `wsl` backend, later `macos`
+  wisp-engine/      Docker API relay, Windows path translation, host.docker.internal, docker contexts
+  wispd/            per-user host daemon: engine supervisor, \\.\pipe\wisp_engine, \\.\pipe\wisp, tray icon
+  wisp-cli/         `wisp`: start/stop/status/logs/doctor/disk/migrate/config
+  wisp-gui/         Slint app, started on demand
+  wisp-agent/       musl binary inside the distro: supervises containerd + dockerd
+  wisp-migrate/     Docker Desktop detection and import
+xtask/              cargo xtask: check, build-distro, fetch-cli, bench, dist, roadmap-sync
+distro/             rootfs recipe for the `wisp` WSL distro
+installer/          MSI sources
+docs/               ARCHITECTURE.md, adr/, research/, guide/
+```
+
+```
+docker.exe / docker compose / IDEs ──▶ \\.\pipe\wisp_engine ──────────────┐
+wisp-gui (Slint, on demand) ──┬── bollard ───────────────────────────────┤
+                              └── wisp-ipc ──▶ \\.\pipe\wisp ─┐           │
+wisp CLI ──────────────────────── wisp-ipc ───────────────────┤           │
+                                                              ▼           ▼
+                 wispd (tray · engine supervisor · relay with path rewrite · idle timer · metrics)
+                                                              │
+                                                              ▼
+        WSL2 VM ─ distro "wisp": wisp-agent ─▶ containerd + dockerd ─▶ containers
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/README.md).
+
+## Development
+
+Prerequisites:
+
+- Windows 10 22H2+ or Windows 11 with WSL2 (`wsl --install --no-distribution`)
+- Rust via [rustup](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` and installs itself.
+- Zig for cross-building `wisp-agent` to Linux musl: `pip install ziglang` (or a Zig on `PATH`), plus `cargo install cargo-zigbuild`
+- `cargo install cargo-deny` for the license and advisory check
+
+Build and check:
+
+```powershell
+cargo build --workspace
+cargo xtask check          # fmt, clippy, tests, deny, slint
+cargo xtask check --fast   # fmt + clippy only
+```
+
+Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).

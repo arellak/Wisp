@@ -1,0 +1,13 @@
+[package]
+name = "wisp-ipc"
+description = "Control protocol between wispd and its clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

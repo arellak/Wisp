@@ -1,0 +1,9 @@
+/target/
+/dist/
+/.cache/
+*.log
+*.pdb
+.env*
+!.env.example
+.idea/
+.vscode/
