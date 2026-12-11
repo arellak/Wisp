@@ -304,7 +304,8 @@ pub enum LogLevel {
 pub enum ReclaimMode {
     /// `memory.reclaim` of the unmapped page cache in `/wisp`, with `swappiness=0`.
     Light,
-    /// `light`, then `/proc/sys/vm/compact_memory` (VM-wide).
+    /// `light`, then `/proc/sys/vm/compact_memory`. That is VM-wide, so an agent in a VM
+    /// shared with other distros (WSL) refuses it with `unsupported`.
     Full,
 }
 

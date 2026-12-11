@@ -81,6 +81,16 @@ An idle keep-alive connection without a request does not count, so connection po
 - **Applying.** A change takes effect at once on a running engine, without a restart: wispd sends the new limits to wisp-agent, which writes the cgroup files. Lowering `memory_max` below what the engine uses makes the kernel reclaim page cache first and OOM-kill a container when that is not enough. At each start wispd sends the limits for that VM again.
 - **OOM kills.** wispd checks `/wisp`'s `oom_kill` counter every 10 s. When it rises, wispd logs a warning and publishes an `oom` event over IPC for the tray and the GUI ([ipc.md](ipc.md#topics-and-events)). `wisp status` shows `memory.current`, the limit and the kills since the engine started.
 
+### Memory reclaim
+
+Linux keeps freed memory as page cache, so after a pull or a build the WSL VM (`vmmemWSL` in Task Manager) stays large. `resources.reclaim` makes wispd give the engine's page cache back ([ADR-012](adr/012-resource-limits-and-reclaim.md)):
+
+- `gentle` (default): 60 s after the last pull, build, image load or prune, with no Docker API request since, wisp-agent writes the unmapped page cache of `/wisp` minus 64 MiB to `memory.reclaim` (`swappiness=0`, so nothing is swapped). WSL returns the freed pages to Windows within seconds. Only Wisp's cache is touched, never other distros'. Containers keep running.
+- `aggressive`: as `gentle`, plus every 5 min while more than 256 MiB of cache could be freed, for containers that read a lot of files.
+- `off`: never.
+
+There is no reclaim while a pull, build, image load, save, push, commit, export, archive copy or prune is in flight, none when less than 192 MiB could be freed, and at most one per minute. wispd logs `memory.current` before and after each run and the `vmmemWSL` working set before and 10 s after. `vmmemWSL` holds all running WSL distros, not only Wisp. `get_stats` reports the last run ([ipc.md](ipc.md#methods)). The VM-wide `full` reclaim (`compact_memory`) is not used on WSL because the VM is shared with the user's other distros. WSL's own `autoMemoryReclaim` stays as it is.
+
 Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
 
 ## Engine settings (`[docker.daemon]`)

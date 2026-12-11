@@ -13,7 +13,8 @@ use tokio::{
 use wisp_agent_proto::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ApplyMode, ComponentState,
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
-    PROTOCOL_VERSION, Ready, Reply, Request, RequestId, Stats, Target, Token, Versions,
+    PROTOCOL_VERSION, Ready, ReclaimMode, Reply, Request, RequestId, Stats, Target, Token,
+    Versions,
     daemon::{DATA_ROOT, DOCKER_SOCKET},
 };
 
@@ -77,6 +78,7 @@ type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
 
 pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let (logger, mut logs) = Logger::new(true);
+    let shared_vm = options.control == ControlChannel::Stdio;
     let control = match (options.control, &options.control_secret) {
         (ControlChannel::Stdio, secret) => {
             if let Some(source) = secret {
@@ -113,7 +115,13 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let mem_total = fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| meminfo::mem_total(&text));
-    let mut agent = Agent::new(logger.clone(), outbox.clone(), options.cgroup_root, boot_id);
+    let mut agent = Agent::new(
+        logger.clone(),
+        outbox.clone(),
+        options.cgroup_root,
+        boot_id,
+        shared_vm,
+    );
     agent
         .send(&AgentMessage::Hello(AgentHello {
             protocol_version: PROTOCOL_VERSION,
@@ -220,6 +228,8 @@ struct Agent {
     outbox: Outbox,
     cgroup_root: PathBuf,
     boot_id: Option<String>,
+    /// WSL's utility VM runs the user's other distros too, so nothing VM-wide is touched.
+    shared_vm: bool,
     daemon_file: DaemonFile<DockerdValidator>,
     streams: Streams<DockerSocket>,
     engine: Option<Engine>,
@@ -229,13 +239,20 @@ struct Agent {
 }
 
 impl Agent {
-    fn new(logger: Logger, outbox: Outbox, cgroup_root: PathBuf, boot_id: Option<String>) -> Self {
+    fn new(
+        logger: Logger,
+        outbox: Outbox,
+        cgroup_root: PathBuf,
+        boot_id: Option<String>,
+        shared_vm: bool,
+    ) -> Self {
         Self {
             streams: Streams::new(DockerSocket, outbox.clone()),
             logger,
             outbox,
             cgroup_root,
             boot_id,
+            shared_vm,
             daemon_file: DaemonFile::new(env::DOCKER_CONFIG_DIR, DockerdValidator),
             engine: None,
             health: None,
@@ -413,6 +430,11 @@ impl Agent {
                     });
                 Ok(Reply::Stats(Stats { memory, cpu, disk }))
             }
+            Request::Reclaim(ReclaimMode::Full) if self.shared_vm => Err(AgentError::new(
+                AgentErrorCode::Unsupported,
+                "full reclaim compacts the memory of the whole VM, which WSL shares with other \
+                 distros; use light",
+            )),
             Request::Reclaim(mode) => {
                 let report = self.cgroups()?.reclaim(mode).map_err(cgroup_error)?;
                 self.logger.info(format!(

@@ -83,14 +83,15 @@ OOM events come from the `oom_kill` counter in `/wisp/memory.events`. The agent 
 The agent's `Reclaim { mode }` has two modes:
 
 - **`light`**: write `"<file − file_mapped − 64 MiB> swappiness=0"` to `/wisp/memory.reclaim`, and only if that amount is over 128 MiB. Treat `EAGAIN` as success.
-- **`full`**: `light`, then `echo 1 > /proc/sys/vm/compact_memory`.
+- **`full`**: `light`, then `echo 1 > /proc/sys/vm/compact_memory`. Amended by #39: compaction is VM-wide, and on WSL the VM runs the user's other distros, so an agent on the stdio carrier (WSL) refuses `full` with `unsupported` and wispd never asks for it. `full` stays for an own VM (ADR-013), where the VM is Wisp's alone.
 
 `drop_caches` is not used: it is VM-wide and evicts other distros' cache, and in our tests it worked no better.
 
 Policy in wispd (`resources.reclaim = off|gentle|aggressive`, default `gentle`):
 
 - **`gentle`**: run `light` 60 s after the last pull, build, load or prune with no API activity.
-- **`aggressive`**: as `gentle`, plus `light` every 5 min while reclaimable file cache is over 256 MiB, plus `full` when idle shutdown is skipped because containers still run.
+- **`aggressive`**: as `gentle`, plus `light` every 5 min while reclaimable file cache is over 256 MiB, plus `full` when idle shutdown is skipped because containers still run (own VM only, see above).
+- **Never during heavy I/O**: no reclaim while a pull, build (including BuildKit sessions), image load, save, push, commit, export, archive copy or prune is in flight. Each needs at least 192 MiB of reclaimable cache (`light` keeps 64 MiB and skips less than 128 MiB). [#39]
 - **Rate limits**: at most one `light` per 60 s and one `full` per 10 min.
 - **Logging**: each run logs `memory.current` before and after, and the `vmmemWSL` working set 10 s later.
 
@@ -120,7 +121,7 @@ WSL's own `autoMemoryReclaim` stays as it is and acts as a backstop.
 - **Global `drop_caches` + `compact_memory` as the main reclaim (#39's first draft of `full`).** Rejected:
   - it evicts other distros' caches;
   - cgroup-scoped `memory.reclaim` returns memory just as fast [M].
-  - Compaction stays in `full` because it is harmless and helps on fragmented VMs.
+  - Compaction stays in `full` because it is harmless and helps on fragmented VMs; #39 limits it to an own VM, because on WSL it would act on the user's other distros too.
 - **Rely on WSL's `autoMemoryReclaim` (default `dropCache`, or opt-in `gradual`).** Rejected as the main mechanism: any CPU activity in the VM blocks its VM-wide idle gate [M][S].
 - **`systemd` delegation.** Rejected: there is no systemd in the `wisp` distro (ADR-010), and the cgroupfs layout above is enough.
 - **Reading other distros' cgroups through the root cgroup namespace (`nsenter -t 1 -C`).** Rejected:

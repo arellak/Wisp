@@ -16,7 +16,8 @@ use tracing::{debug, warn};
 use wisp_platform::engine::EngineStream;
 
 use crate::rewrite::{
-    ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, is_event_stream, is_ping, rewrite_body,
+    ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, is_event_stream, is_heavy, is_ping,
+    rewrite_body,
 };
 use http::{Framing, HttpError};
 
@@ -51,6 +52,7 @@ fn request_kind(head: &[u8]) -> RequestKind {
     match http::parse_request(head) {
         Ok(request) if is_ping(&request.method, &request.target) => RequestKind::Probe,
         Ok(request) if is_event_stream(&request.method, &request.target) => RequestKind::Observer,
+        Ok(request) if is_heavy(&request.method, &request.target) => RequestKind::Heavy,
         _ => RequestKind::Usage,
     }
 }
@@ -414,7 +416,11 @@ async fn forward_responses<C: AsyncWrite + Send>(
         if framing == Framing::UntilClose {
             client.flush().await?;
             let _ = verdict.send(Verdict::Raw);
-            let _stream = (kind != RequestKind::Observer).then(|| activity.stream());
+            let _stream = match kind {
+                RequestKind::Observer => None,
+                RequestKind::Heavy => Some(activity.heavy_stream()),
+                RequestKind::Usage | RequestKind::Probe => Some(activity.stream()),
+            };
             tokio::io::copy_buf(&mut upstream, &mut client).await?;
             client.flush().await?;
             return Ok(());

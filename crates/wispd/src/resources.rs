@@ -1,25 +1,52 @@
 //! Engine limits and stats (#38): applies `[resources]` to a running engine without a
-//! restart, watches the `oom_kill` counter and answers `get_stats`.
+//! restart, watches the `oom_kill` counter and answers `get_stats`. Also runs the memory
+//! reclaim that `reclaim::ReclaimScheduler` asks for (#39).
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tokio::{sync::watch, time::sleep};
-use tracing::{info, warn};
-use wisp_agent_proto::{Limits, Reply as AgentReply, Request, Stats};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep},
+};
+use tracing::{debug, info, warn};
+use wisp_agent_proto::{Limits, ReclaimMode, Reply as AgentReply, Request, Stats};
 use wisp_core::{
     Config, EngineState,
     resources::{EngineStats, OomEvent, ReclaimRecord, ResourcesConfig, ResourcesError},
 };
+use wisp_engine::relay::Activity;
 use wisp_ipc::{Event, EventBus};
 use wisp_platform::{
     EngineHost,
     engine::{AgentControl, AgentError},
 };
 
+use crate::reclaim::{ReclaimScheduler, Snapshot, Trigger};
+
 const STATS_POLL: Duration = Duration::from_secs(10);
+/// WSL hands freed pages back to Windows within 2–6 s (ADR-012).
+const WORKING_SET_DELAY: Duration = Duration::from_secs(10);
+
+pub type WorkingSetReader = fn() -> Option<u64>;
+
+fn vmmem_working_set() -> Option<u64> {
+    match wisp_platform::vm_memory::vm_working_set() {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            debug!(error = %e, "cannot read the vmmemWSL working set");
+            None
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 /// What wispd knows about the engine's resources between requests.
 #[derive(Debug, Default)]
@@ -46,6 +73,22 @@ impl ResourceState {
     pub fn set_vm_memory(&self, vm_memory: Option<u64>) {
         if vm_memory.is_some() {
             self.lock().vm_memory = vm_memory;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn last_reclaim(&self) -> Option<ReclaimRecord> {
+        self.lock().last_reclaim
+    }
+
+    fn record_reclaim(&self, record: ReclaimRecord) {
+        self.lock().last_reclaim = Some(record);
+    }
+
+    fn record_working_set_after(&self, at: u64, working_set: Option<u64>) {
+        let mut known = self.lock();
+        if let Some(record) = known.last_reclaim.as_mut().filter(|r| r.at == at) {
+            record.vm_working_set_after = working_set;
         }
     }
 
@@ -106,6 +149,8 @@ pub struct ResourceMonitor<H> {
     config: watch::Receiver<Config>,
     state: Arc<ResourceState>,
     events: EventBus,
+    activity: Arc<Activity>,
+    working_set: WorkingSetReader,
 }
 
 impl<H: EngineHost> ResourceMonitor<H> {
@@ -114,13 +159,22 @@ impl<H: EngineHost> ResourceMonitor<H> {
         config: watch::Receiver<Config>,
         state: Arc<ResourceState>,
         events: EventBus,
+        activity: Arc<Activity>,
     ) -> Self {
         Self {
             engine,
             config,
             state,
             events,
+            activity,
+            working_set: vmmem_working_set,
         }
+    }
+
+    #[cfg(test)]
+    fn with_working_set(mut self, reader: WorkingSetReader) -> Self {
+        self.working_set = reader;
+        self
     }
 
     pub async fn run(mut self) {
@@ -152,6 +206,7 @@ impl<H: EngineHost> ResourceMonitor<H> {
         let mut applied = None;
         self.apply(control, &resources, &mut applied).await;
         let mut oom = OomWatch::default();
+        let mut scheduler = ReclaimScheduler::default();
         loop {
             tokio::select! {
                 () = sleep(STATS_POLL) => {}
@@ -185,10 +240,62 @@ impl<H: EngineHost> ResourceMonitor<H> {
                         );
                         self.events.publish(Event::Oom(event));
                     }
+                    let snapshot = Snapshot {
+                        now: Instant::now(),
+                        usage: self.activity.usage(),
+                        reclaimable: stats.memory.file.saturating_sub(stats.memory.file_mapped),
+                    };
+                    let mode = self.config.borrow().resources.reclaim;
+                    if let Some(trigger) = scheduler.decide(mode, &snapshot) {
+                        self.reclaim(control, trigger).await;
+                    }
                 }
                 Err(e) => warn!(error = %e, "cannot read the engine's stats"),
             }
         }
+    }
+
+    async fn reclaim(&self, control: &dyn AgentControl, trigger: Trigger) {
+        let read = self.working_set;
+        let before = tokio::task::spawn_blocking(read).await.ok().flatten();
+        let report = match control.request(Request::Reclaim(ReclaimMode::Light)).await {
+            Ok(AgentReply::Reclaim(report)) => report,
+            Ok(other) => {
+                warn!(reply = ?other, "unexpected reply to reclaim");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, "memory reclaim failed");
+                return;
+            }
+        };
+        let record = ReclaimRecord {
+            at: unix_now(),
+            memory_before: report.memory_before,
+            memory_after: report.memory_after,
+            vm_working_set_before: before,
+            vm_working_set_after: None,
+        };
+        info!(
+            ?trigger,
+            requested = report.requested_bytes,
+            memory_before = report.memory_before,
+            memory_after = report.memory_after,
+            reclaimed = record.reclaimed(),
+            "reclaimed the engine's page cache",
+        );
+        self.state.record_reclaim(record);
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            sleep(WORKING_SET_DELAY).await;
+            let after = tokio::task::spawn_blocking(read).await.ok().flatten();
+            info!(
+                vm_working_set_before = before,
+                vm_working_set_after = after,
+                "vmmemWSL after the reclaim; it includes the user's other WSL distros",
+            );
+            state.record_working_set_after(record.at, after);
+        });
     }
 
     /// Sends the limits for `resources` unless the agent already has them. A config that does
@@ -222,7 +329,8 @@ impl<H: EngineHost> ResourceMonitor<H> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use wisp_agent_proto::{CpuStats, MemoryStats};
+    use wisp_agent_proto::{CpuStats, MemoryStats, ReclaimReport};
+    use wisp_engine::relay::RequestKind;
     use wisp_ipc::Topic;
     use wisp_platform::{
         HostError,
@@ -257,8 +365,21 @@ pub(crate) mod tests {
         fn request(&self, request: Request) -> RequestFuture<'_> {
             Box::pin(async move {
                 self.requests.lock().unwrap().push(request.clone());
+                let mut stats = self.stats.lock().unwrap();
                 Ok(match request {
-                    Request::Stats => AgentReply::Stats(self.stats.lock().unwrap().clone()),
+                    Request::Stats => AgentReply::Stats(stats.clone()),
+                    Request::Reclaim(mode) => {
+                        let before = stats.memory.current;
+                        stats.memory.current -= stats.memory.file;
+                        stats.memory.file = 0;
+                        AgentReply::Reclaim(ReclaimReport {
+                            mode,
+                            requested_bytes: before - stats.memory.current,
+                            memory_before: before,
+                            memory_after: stats.memory.current,
+                            compacted: false,
+                        })
+                    }
                     _ => AgentReply::Ok,
                 })
             })
@@ -351,6 +472,7 @@ pub(crate) mod tests {
                 config.subscribe(),
                 state.clone(),
                 EventBus::new(),
+                Arc::default(),
             )
             .run(),
         );
@@ -390,6 +512,7 @@ pub(crate) mod tests {
                 config.subscribe(),
                 Arc::default(),
                 EventBus::new(),
+                Arc::default(),
             )
             .run(),
         );
@@ -409,7 +532,14 @@ pub(crate) mod tests {
         let mut received = events.subscribe(Topic::Oom);
         let config = watch::Sender::new(Config::default());
         let task = tokio::spawn(
-            ResourceMonitor::new(engine.clone(), config.subscribe(), Arc::default(), events).run(),
+            ResourceMonitor::new(
+                engine.clone(),
+                config.subscribe(),
+                Arc::default(),
+                events,
+                Arc::default(),
+            )
+            .run(),
         );
         sleep(STATS_POLL * 3).await;
         assert!(received.try_recv().is_err());
@@ -428,6 +558,61 @@ pub(crate) mod tests {
             received.try_recv().is_err(),
             "the same kills are reported once"
         );
+        task.abort();
+    }
+
+    fn reclaims(control: &FakeControl) -> usize {
+        control
+            .sent()
+            .iter()
+            .filter(|r| matches!(r, Request::Reclaim(ReclaimMode::Light)))
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_engine_gives_the_cache_of_a_pull_back() {
+        let engine = FakeEngine::running();
+        engine.control.stats.lock().unwrap().memory.file = GIB / 2;
+        let activity = Arc::new(Activity::default());
+        let state = Arc::new(ResourceState::default());
+        let config = watch::Sender::new(Config::default());
+        let task = tokio::spawn(
+            ResourceMonitor::new(
+                engine.clone(),
+                config.subscribe(),
+                state.clone(),
+                EventBus::new(),
+                activity.clone(),
+            )
+            .with_working_set(|| Some(3 * GIB))
+            .run(),
+        );
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(reclaims(&engine.control), 0, "no pull or build yet");
+
+        let pull = activity.enter(RequestKind::Heavy).await;
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(reclaims(&engine.control), 0, "never during a pull");
+        drop(pull);
+        sleep(Duration::from_secs(55)).await;
+        assert_eq!(reclaims(&engine.control), 0, "60 s of quiet first");
+        sleep(Duration::from_secs(20)).await;
+        assert_eq!(reclaims(&engine.control), 1);
+        let record = state.last_reclaim().unwrap();
+        assert_eq!(record.memory_before, GIB);
+        assert_eq!(record.reclaimed(), GIB / 2);
+        assert_eq!(record.vm_working_set_before, Some(3 * GIB));
+        sleep(WORKING_SET_DELAY).await;
+        assert_eq!(
+            state.last_reclaim().unwrap().vm_working_set_after,
+            Some(3 * GIB)
+        );
+
+        engine.control.stats.lock().unwrap().memory.file = GIB / 2;
+        config.send_modify(|c| c.resources.reclaim = wisp_core::config::ReclaimMode::Off);
+        drop(activity.enter(RequestKind::Heavy).await);
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(reclaims(&engine.control), 1, "reclaim = off");
         task.abort();
     }
 

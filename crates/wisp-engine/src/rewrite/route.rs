@@ -40,6 +40,28 @@ pub fn is_event_stream(method: &str, target: &str) -> bool {
     method == "GET" && path_is(target, "/events")
 }
 
+/// Requests that read or write image layers and leave page cache behind (#39): pulls, pushes,
+/// builds and BuildKit sessions, image loads, saves and imports, commits, exports, archives
+/// and prunes.
+pub fn is_heavy(method: &str, target: &str) -> bool {
+    let raw = target.split_once('?').map_or(target, |(path, _)| path);
+    let Some(path) = percent_decode(raw) else {
+        return false;
+    };
+    let path = strip_api_version(&path);
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(
+        (method, segments.as_slice()),
+        ("POST", ["images", "create" | "load"])
+            | ("POST", ["build" | "session" | "grpc" | "commit"])
+            | ("POST", [_, "prune"])
+            | ("GET", ["images", .., "get"])
+            | ("POST", ["images", .., "push"])
+            | ("GET", ["containers", _, "export"])
+            | ("GET" | "PUT", ["containers", _, "archive"]),
+    )
+}
+
 fn path_is(target: &str, expected: &str) -> bool {
     let raw = target.split_once('?').map_or(target, |(path, _)| path);
     percent_decode(raw).is_some_and(|path| strip_api_version(&path) == expected)
@@ -158,6 +180,34 @@ mod tests {
                 expected,
                 "{method} {target}"
             );
+        }
+    }
+
+    #[test]
+    fn heavy_requests_are_recognized() {
+        for (method, target, expected) in [
+            ("POST", "/v1.52/images/create?fromImage=alpine&tag=3", true),
+            ("POST", "/images/load?quiet=1", true),
+            ("POST", "/v1.52/build?t=app", true),
+            ("POST", "/session", true),
+            ("POST", "/grpc", true),
+            ("POST", "/v1.52/build/prune", true),
+            ("POST", "/images/prune", true),
+            ("POST", "/containers/prune", true),
+            ("POST", "/commit?container=abc", true),
+            ("GET", "/images/get?names=alpine", true),
+            ("GET", "/images/registry.example%2Fapp/get", true),
+            ("POST", "/images/registry.example/app/push?tag=1", true),
+            ("GET", "/containers/abc/export", true),
+            ("PUT", "/containers/abc/archive?path=%2Ftmp", true),
+            ("GET", "/images/json", false),
+            ("POST", "/containers/create", false),
+            ("POST", "/containers/abc/start", false),
+            ("GET", "/build", false),
+            ("DELETE", "/images/alpine", false),
+            ("POST", "/images/%zz/push", false),
+        ] {
+            assert_eq!(is_heavy(method, target), expected, "{method} {target}");
         }
     }
 

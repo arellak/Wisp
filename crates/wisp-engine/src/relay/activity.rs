@@ -20,17 +20,29 @@ pub struct Usage {
     pub streams: usize,
     /// The last time a request other than a ping started or ended.
     pub last: Instant,
+    /// Pulls, builds, loads and prunes in flight, including BuildKit sessions.
+    pub heavy: usize,
+    /// When the last of those ended. Memory reclaim waits for them (#39).
+    pub last_heavy: Option<Instant>,
 }
 
 /// Whether a request is real usage or a health probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
     Usage,
+    /// Usage that fills the page cache: pulls, builds, image loads and saves, prunes.
+    Heavy,
     /// `/_ping`: counted while in flight, but it does not keep an idle engine running.
     Probe,
     /// `GET /events`: passive watchers such as the GUI or IDE plugins hold it open for good. It
     /// neither counts as in flight nor as recent activity, so the idle stop ends it.
     Observer,
+}
+
+impl RequestKind {
+    fn is_usage(self) -> bool {
+        matches!(self, Self::Usage | Self::Heavy)
+    }
 }
 
 impl Default for Activity {
@@ -40,6 +52,8 @@ impl Default for Activity {
                 requests: 0,
                 streams: 0,
                 last: Instant::now(),
+                heavy: 0,
+                last_heavy: None,
             }),
             quiesced: watch::Sender::new(false),
         }
@@ -68,8 +82,11 @@ impl Activity {
                         usage.requests += 1;
                         Counter::Requests
                     };
-                    if kind == RequestKind::Usage {
+                    if kind.is_usage() {
                         usage.last = Instant::now();
+                    }
+                    if kind == RequestKind::Heavy {
+                        usage.heavy += 1;
                     }
                     return Tracked {
                         activity: self.clone(),
@@ -85,13 +102,25 @@ impl Activity {
 
     /// A stream opened by a request that is already tracked.
     pub fn stream(self: &Arc<Self>) -> Tracked {
+        self.stream_of(RequestKind::Usage)
+    }
+
+    /// A stream such as a BuildKit session, opened by a `Heavy` request.
+    pub fn heavy_stream(self: &Arc<Self>) -> Tracked {
+        self.stream_of(RequestKind::Heavy)
+    }
+
+    fn stream_of(self: &Arc<Self>, kind: RequestKind) -> Tracked {
         let mut usage = self.lock();
         usage.streams += 1;
         usage.last = Instant::now();
+        if kind == RequestKind::Heavy {
+            usage.heavy += 1;
+        }
         Tracked {
             activity: self.clone(),
             counter: Counter::Streams,
-            kind: RequestKind::Usage,
+            kind,
         }
     }
 
@@ -135,8 +164,12 @@ impl Drop for Tracked {
             Counter::Streams => usage.streams = usage.streams.saturating_sub(1),
             Counter::Uncounted => {}
         }
-        if self.kind == RequestKind::Usage {
+        if self.kind.is_usage() {
             usage.last = Instant::now();
+        }
+        if self.kind == RequestKind::Heavy {
+            usage.heavy = usage.heavy.saturating_sub(1);
+            usage.last_heavy = Some(usage.last);
         }
     }
 }
@@ -207,6 +240,26 @@ mod tests {
         drop(stream);
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(activity.quiesce(Duration::from_secs(1)).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn heavy_requests_and_streams_are_counted_until_they_end() {
+        let activity = Arc::new(Activity::default());
+        let pull = activity.enter(RequestKind::Heavy).await;
+        let session = activity.heavy_stream();
+        let usage = activity.usage();
+        assert_eq!((usage.heavy, usage.requests, usage.streams), (2, 1, 1));
+        assert_eq!(usage.last_heavy, None);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        drop(pull);
+        assert_eq!(activity.usage().heavy, 1);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        drop(session);
+        let usage = activity.usage();
+        assert_eq!(usage.heavy, 0);
+        assert_eq!(usage.last_heavy, Some(usage.last));
+        drop(activity.enter(RequestKind::Usage).await);
+        assert_eq!(activity.usage().last_heavy, usage.last_heavy);
     }
 
     #[tokio::test(start_paused = true)]

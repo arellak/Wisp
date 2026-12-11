@@ -2,6 +2,7 @@ mod containers;
 mod daemon;
 mod docker;
 mod idle;
+mod reclaim;
 mod resources;
 
 use std::{path::PathBuf, sync::Arc};
@@ -197,6 +198,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         )
         .run(),
     );
+    let activity = relay.activity();
     let docker = serve_docker(args, relay);
     let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
     let resource_state = Arc::new(ResourceState::default());
@@ -206,6 +208,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             config.subscribe(),
             resource_state.clone(),
             events.clone(),
+            activity,
         )
         .run(),
     );
