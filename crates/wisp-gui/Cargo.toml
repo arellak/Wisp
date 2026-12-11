@@ -44,6 +44,7 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tracing.workspace = true
+vt100 = "0.18"
 wisp-core.workspace = true
 wisp-doctor.workspace = true
 wisp-engine.workspace = true

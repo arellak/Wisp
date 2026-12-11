@@ -10,6 +10,7 @@ export global Theme {
         : preference == ThemePreference.light ? false
         : Palette.color-scheme == ColorScheme.dark;
 
+    out property <color> terminal-bg: #1b1d22;
     out property <color> bg: dark ? #1b1d22 : #ffffff;
     out property <color> surface: dark ? #23262d : #f5f6f8;
     out property <color> surface-raised: dark ? #2b2f37 : #ffffff;

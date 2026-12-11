@@ -140,6 +140,7 @@ pub fn sync(app: &AppWindow, view: &ResourceView<'_>) {
 }
 
 fn clear_models(app: &AppWindow) {
+    app.global::<ui::TerminalState>().invoke_disconnect();
     let files = app.global::<ui::FileState>();
     files.set_busy(false);
     files.set_path("".into());
