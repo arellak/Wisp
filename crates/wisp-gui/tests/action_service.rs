@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -143,6 +143,7 @@ impl Recorder {
 
 struct Harness {
     api: FakeControl,
+    trims: Rc<Cell<usize>>,
     recorder: Recorder,
     requests: mpsc::UnboundedSender<Request>,
     running: watch::Sender<bool>,
@@ -154,15 +155,19 @@ impl Harness {
         let recorder = Recorder::default();
         let (requests, receiver) = mpsc::unbounded_channel();
         let (running, watch) = watch::channel(running);
+        let trims = Rc::new(Cell::new(0));
+        let counted = trims.clone();
         local.spawn_local(actions::run(
             api.clone(),
             ActionOptions::default(),
             receiver,
             watch,
             recorder.sink(),
+            Box::new(move || counted.set(counted.get() + 1)),
         ));
         Self {
             api,
+            trims,
             recorder,
             requests,
             running,
@@ -295,6 +300,7 @@ async fn prune_run_tag_and_inspect_report_back() {
         .run_until(async {
             let h = Harness::start(&local, true);
             h.send(Request::PruneImages(PruneScope::Unused)).await;
+            assert_eq!(h.trims.get(), 1, "a prune that freed space trims the disk");
             h.send(Request::Run(Box::new(RunSpec {
                 image: "nginx:1.27".to_owned(),
                 ..RunSpec::default()
@@ -336,6 +342,10 @@ async fn prune_run_tag_and_inspect_report_back() {
                     ),
                 ],
             );
+
+            h.api.fail("prune Dangling");
+            h.send(Request::PruneImages(PruneScope::Dangling)).await;
+            assert_eq!(h.trims.get(), 1, "a failed prune does not");
         })
         .await;
 }

@@ -6,7 +6,7 @@ mod control_client;
 pub mod events;
 pub mod feed;
 
-pub use actions::{ActionOptions, ActionUpdate, Request, Target};
+pub use actions::{ActionOptions, ActionUpdate, AfterPrune, Request, Target};
 pub use api::{ApiError, DockerApi, EventStream};
 pub use client::BollardApi;
 pub use control::{ContainerOp, DockerControl, PruneScope, PullMessage, PullStream, RunSpec};

@@ -18,7 +18,7 @@ use wisp_ipc::{Endpoint, EndpointError, GuiPage};
 use crate::{
     services::{
         Command, DaemonLauncher, EngineAction, IpcOptions, Sink, Update,
-        docker::{self, ActionOptions, ActionUpdate, BollardApi, FeedOptions, Request},
+        docker::{self, ActionOptions, ActionUpdate, AfterPrune, BollardApi, FeedOptions, Request},
         ipc,
     },
     state::{
@@ -219,11 +219,21 @@ fn spawn_services(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let trim = commands.clone();
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
             runtime.block_on(async move {
-                let actions = actions(api.clone(), requests, running.clone(), sink.clone());
+                let after_prune: AfterPrune = Box::new(move || {
+                    let _ = trim.send(Command::TrimDisk);
+                });
+                let actions = actions(
+                    api.clone(),
+                    requests,
+                    running.clone(),
+                    sink.clone(),
+                    after_prune,
+                );
                 let feed = async move {
                     if let Some(api) = api {
                         docker::feed::run(api, FeedOptions::default(), running, sink).await;
@@ -240,10 +250,12 @@ async fn actions(
     mut requests: UnboundedReceiver<Request>,
     running: watch::Receiver<bool>,
     sink: Sink,
+    after_prune: AfterPrune,
 ) {
     match api {
         Some(api) => {
-            docker::actions::run(api, ActionOptions::default(), requests, running, sink).await;
+            let options = ActionOptions::default();
+            docker::actions::run(api, options, requests, running, sink, after_prune).await;
         }
         None => {
             while requests.recv().await.is_some() {

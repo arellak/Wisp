@@ -83,6 +83,9 @@ impl Default for ActionOptions {
 
 type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
+/// Called after a prune removed something, so wispd can trim the engine disk (#40).
+pub type AfterPrune = Box<dyn Fn()>;
+
 /// Runs the actions the user starts in the GUI. Requests only reach the Docker API while wispd
 /// reports the engine running: any request on the relay would start a stopped engine (#36), so
 /// the GUI answers with [`ActionUpdate::EngineRequired`] and offers to start it instead.
@@ -93,9 +96,11 @@ pub async fn run(
     mut requests: UnboundedReceiver<Request>,
     running: watch::Receiver<bool>,
     sink: Sink,
+    after_prune: AfterPrune,
 ) {
     let api = &api;
     let sink = &sink;
+    let after_prune = &after_prune;
     let mut tasks: FuturesUnordered<Task<'_>> = FuturesUnordered::new();
     let mut cancel_pull: Option<oneshot::Sender<()>> = None;
     loop {
@@ -121,7 +126,7 @@ pub async fn run(
                         cancel_pull = Some(cancel);
                         tasks.push(Box::pin(pull(api, options, reference, cancelled, sink)));
                     }
-                    request => tasks.push(Box::pin(execute(api, options, request, sink))),
+                    request => tasks.push(Box::pin(execute(api, options, request, sink, after_prune))),
                 }
             }
             Some(()) = tasks.next(), if !tasks.is_empty() => {}
@@ -160,7 +165,13 @@ fn failure(verb: &str, noun: &str, failed: &[(&str, ApiError)]) -> Option<Action
     })
 }
 
-async fn execute(api: &impl DockerControl, options: ActionOptions, request: Request, sink: &Sink) {
+async fn execute(
+    api: &impl DockerControl,
+    options: ActionOptions,
+    request: Request,
+    sink: &Sink,
+    after_prune: &AfterPrune,
+) {
     let update = match request {
         Request::Containers { op, targets } => {
             let results: Vec<(&Target, Result<(), ApiError>)> =
@@ -202,6 +213,9 @@ async fn execute(api: &impl DockerControl, options: ActionOptions, request: Requ
         },
         Request::PruneImages(scope) => Some(match api.prune_images(scope).await {
             Ok(report) => {
+                if report.deleted > 0 || report.reclaimed > 0 {
+                    after_prune();
+                }
                 let plural = if report.deleted == 1 { "" } else { "s" };
                 ActionUpdate::Succeeded {
                     title: format!("Reclaimed {}", size(report.reclaimed)),

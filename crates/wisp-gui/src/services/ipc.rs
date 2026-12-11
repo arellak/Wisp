@@ -50,6 +50,8 @@ impl EngineAction {
 pub enum Command {
     Reconnect,
     Engine(EngineAction),
+    /// Hand space freed in the engine back to Windows (#40), best effort.
+    TrimDisk,
     SaveWindow {
         geometry: WindowGeometry,
         done: SyncSender<()>,
@@ -232,6 +234,7 @@ async fn session(
                     Err(error) => return SessionEnd::Disconnected(Some(error)),
                 },
                 Some(Command::Engine(action)) => spawn_action(client.clone(), action, sink.clone()),
+                Some(Command::TrimDisk) => spawn_trim(client.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
                         warn!(error = %error, "cannot save the window geometry");
@@ -256,6 +259,19 @@ fn spawn_stats(client: Arc<Client>, sink: Sink) {
         match client.get_stats().await {
             Ok(stats) => sink(Update::Stats(Box::new(stats))),
             Err(error) => debug!(error = %error, "cannot read the engine stats"),
+        }
+    });
+}
+
+fn spawn_trim(client: Arc<Client>) {
+    tokio::spawn(async move {
+        match client.disk_trim().await {
+            Ok(trim) => info!(
+                discarded = trim.discarded_bytes,
+                elapsed_ms = trim.elapsed_ms,
+                "trimmed the engine disk",
+            ),
+            Err(error) => warn!(error = %error, "cannot trim the engine disk"),
         }
     });
 }
@@ -308,6 +324,7 @@ async fn wait_offline(
                     action,
                     message: "wispd is not running".to_owned(),
                 }),
+                Some(Command::TrimDisk) => debug!("wispd is not running, not trimming the disk"),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = window::save_geometry_to_file(&options.config_file, geometry) {
                         warn!(error = %error, "cannot save the window geometry");
