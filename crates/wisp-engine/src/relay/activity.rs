@@ -73,31 +73,46 @@ impl Activity {
     /// request either prevents the stop or reaches the engine after it.
     pub async fn enter(self: &Arc<Self>, kind: RequestKind) -> Tracked {
         loop {
-            let mut waiting = {
-                let mut usage = self.lock();
-                if !*self.quiesced.borrow() {
-                    let counter = if kind == RequestKind::Observer {
-                        Counter::Uncounted
-                    } else {
-                        usage.requests += 1;
-                        Counter::Requests
-                    };
-                    if kind.is_usage() {
-                        usage.last = Instant::now();
-                    }
-                    if kind == RequestKind::Heavy {
-                        usage.heavy += 1;
-                    }
-                    return Tracked {
-                        activity: self.clone(),
-                        counter,
-                        kind,
-                    };
-                }
-                self.quiesced.subscribe()
-            };
+            let mut waiting = self.quiesced.subscribe();
+            if let Some(tracked) = self.try_enter(kind) {
+                return tracked;
+            }
             let _ = waiting.wait_for(|quiesced| !quiesced).await;
         }
+    }
+
+    /// Starts a request unless an idle stop is in progress.
+    pub fn try_enter(self: &Arc<Self>, kind: RequestKind) -> Option<Tracked> {
+        let mut usage = self.lock();
+        if *self.quiesced.borrow() {
+            return None;
+        }
+        let counter = if kind == RequestKind::Observer {
+            Counter::Uncounted
+        } else {
+            usage.requests += 1;
+            Counter::Requests
+        };
+        if kind.is_usage() {
+            usage.last = Instant::now();
+        }
+        if kind == RequestKind::Heavy {
+            usage.heavy += 1;
+        }
+        Some(Tracked {
+            activity: self.clone(),
+            counter,
+            kind,
+        })
+    }
+
+    /// Waits until no idle stop is in progress, without starting a request.
+    pub async fn settled(&self) {
+        let _ = self
+            .quiesced
+            .subscribe()
+            .wait_for(|quiesced| !quiesced)
+            .await;
     }
 
     /// A stream opened by a request that is already tracked.
@@ -278,5 +293,26 @@ mod tests {
         assert_eq!(activity.usage().requests, 1);
         drop(tracked);
         assert_eq!(activity.usage().requests, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn try_enter_refuses_while_quiesced() {
+        let activity = Arc::new(Activity::default());
+        let gate = activity.quiesce(Duration::ZERO).unwrap();
+        assert!(activity.try_enter(RequestKind::Usage).is_none());
+        let settled = tokio::spawn({
+            let activity = activity.clone();
+            async move { activity.settled().await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!settled.is_finished());
+        drop(gate);
+        settled.await.unwrap();
+        assert_eq!(
+            activity.usage().requests,
+            0,
+            "settling does not start a request"
+        );
+        assert!(activity.try_enter(RequestKind::Usage).is_some());
     }
 }

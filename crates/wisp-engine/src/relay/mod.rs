@@ -72,6 +72,21 @@ enum Verdict {
     Close,
 }
 
+#[derive(Debug)]
+enum RequestsEnd {
+    Done,
+    /// The next request could not use this upstream connection: it closed, or an idle stop
+    /// began. It goes to a new connection (GH-81).
+    Reconnect(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesEnd {
+    Done,
+    /// dockerd closed the connection between two responses.
+    UpstreamClosed,
+}
+
 enum Exchange {
     Forwarded {
         head_request: bool,
@@ -117,7 +132,7 @@ impl<U: Upstream> Relay<U> {
     {
         let (client_read, mut client_write) = tokio::io::split(client);
         let mut client_read = BufReader::with_capacity(COPY_BUFFER, client_read);
-        let mut first = match http::read_head(&mut client_read).await {
+        let mut head = match http::read_head(&mut client_read).await {
             Ok(Some(head)) => head,
             Ok(None) => return,
             Err(e) => {
@@ -128,17 +143,40 @@ impl<U: Upstream> Relay<U> {
                 return;
             }
         };
-        while let Some(answer) = self.answer_ping(&first) {
+        while let Some(next) = self
+            .session(head, &mut client_read, &mut client_write)
+            .await
+        {
+            head = next;
+        }
+    }
+
+    /// Relays requests over one upstream connection, starting with `head`. Returns the request
+    /// that has to go to a new upstream connection, if any.
+    async fn session<C>(
+        &self,
+        mut head: Vec<u8>,
+        client_read: &mut ClientReader<C>,
+        client_write: &mut WriteHalf<C>,
+    ) -> Option<Vec<u8>>
+    where
+        C: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        loop {
+            self.activity.settled().await;
+            let Some(answer) = self.answer_ping(&head) else {
+                break;
+            };
             if client_write.write_all(&answer).await.is_err() || client_write.flush().await.is_err()
             {
-                return;
+                return None;
             }
-            first = match http::read_head(&mut client_read).await {
+            head = match http::read_head(client_read).await {
                 Ok(Some(head)) => head,
-                Ok(None) | Err(_) => return,
+                Ok(None) | Err(_) => return None,
             };
         }
-        let request = self.activity.enter(request_kind(&first)).await;
+        let request = self.activity.enter(request_kind(&head)).await;
         let upstream = match self.upstream.connect().await {
             Ok(upstream) => upstream,
             Err(e) => {
@@ -146,14 +184,14 @@ impl<U: Upstream> Relay<U> {
                 let _ = client_write
                     .write_all(&docker_error(e.status(), &e.to_string(), true))
                     .await;
-                return;
+                return None;
             }
         };
         let (upstream_read, upstream_write) = tokio::io::split(upstream);
         let upstream_read = BufReader::with_capacity(COPY_BUFFER, upstream_read);
         let (exchanges, pending) = mpsc::channel(1);
         let requests = forward_requests(
-            (first, request),
+            (head, request),
             client_read,
             upstream_write,
             self.rewriter.clone(),
@@ -168,14 +206,30 @@ impl<U: Upstream> Relay<U> {
             self.pings.clone(),
         );
         tokio::pin!(requests, responses);
-        tokio::select! {
-            result = &mut responses => log_end("response", result),
-            result = &mut requests => {
-                let failed = result.is_err();
-                log_end("request", result);
-                if !failed {
-                    log_end("response", responses.await);
+        // The response side goes first, so a request that arrives together with an upstream
+        // close is sent over a new connection instead of the closed one.
+        let ended = tokio::select! {
+            biased;
+            result = &mut responses => match result {
+                Ok(ResponsesEnd::UpstreamClosed) => requests.await,
+                result => {
+                    log_end("response", result.map(drop));
+                    return None;
                 }
+            },
+            result = &mut requests => {
+                if matches!(result, Ok(RequestsEnd::Done)) {
+                    log_end("response", responses.await.map(drop));
+                }
+                result
+            }
+        };
+        match ended {
+            Ok(RequestsEnd::Reconnect(next)) => Some(next),
+            Ok(RequestsEnd::Done) => None,
+            Err(e) => {
+                log_end("request", Err(e));
+                None
             }
         }
     }
@@ -205,21 +259,16 @@ fn log_end(side: &str, result: Result<(), HttpError>) {
 
 async fn forward_requests<C: AsyncRead + Send>(
     first: (Vec<u8>, Tracked),
-    mut client: ClientReader<C>,
+    client: &mut ClientReader<C>,
     mut upstream: WriteHalf<EngineStream>,
     rewriter: Arc<dyn RequestRewriter>,
     exchanges: mpsc::Sender<Exchange>,
     activity: Arc<Activity>,
-) -> Result<(), HttpError> {
-    let (mut head, request) = first;
-    let mut first_request = Some(request);
+) -> Result<RequestsEnd, HttpError> {
+    let (mut head, mut request) = first;
     loop {
-        let request = match first_request.take() {
-            Some(request) => request,
-            None => activity.enter(request_kind(&head)).await,
-        };
         let (verdict, mut answer) = oneshot::channel();
-        match prepare(&head, &mut client, rewriter.as_ref()).await {
+        match prepare(&head, client, rewriter.as_ref()).await {
             Prepared::Local { response, close } => {
                 let _ = exchanges
                     .send(Exchange::Local {
@@ -237,13 +286,13 @@ async fn forward_requests<C: AsyncRead + Send>(
             Prepared::Streamed { framing } => {
                 send_forwarded(&exchanges, &head, verdict).await?;
                 upstream.write_all(&head).await?;
-                http::copy_body(framing, &mut client, &mut upstream).await?;
+                http::copy_body(framing, client, &mut upstream).await?;
             }
         }
         upstream.flush().await?;
         let verdict = tokio::select! {
             verdict = &mut answer => verdict.unwrap_or(Verdict::Close),
-            gone = connection_closed(&mut client) => {
+            gone = connection_closed(client) => {
                 gone?;
                 return Err(HttpError::UnexpectedEof);
             }
@@ -251,20 +300,35 @@ async fn forward_requests<C: AsyncRead + Send>(
         drop(request);
         match verdict {
             Verdict::Next => {}
-            Verdict::Close => return Ok(()),
+            Verdict::Close => return Ok(RequestsEnd::Done),
             Verdict::Raw => {
-                tokio::io::copy_buf(&mut client, &mut upstream).await?;
+                tokio::io::copy_buf(client, &mut upstream).await?;
                 upstream.shutdown().await?;
-                return Ok(());
+                return Ok(RequestsEnd::Done);
             }
         }
-        head = match http::read_head(&mut client).await? {
-            Some(head) => head,
-            None => {
-                upstream.shutdown().await?;
-                return Ok(());
-            }
+        let more = tokio::select! {
+            biased;
+            data = client.fill_buf() => !data?.is_empty(),
+            () = exchanges.closed() => return Ok(RequestsEnd::Done),
         };
+        let next = if more {
+            http::read_head(client).await?
+        } else {
+            None
+        };
+        let Some(next) = next else {
+            upstream.shutdown().await?;
+            return Ok(RequestsEnd::Done);
+        };
+        if exchanges.is_closed() {
+            return Ok(RequestsEnd::Reconnect(next));
+        }
+        let Some(tracked) = activity.try_enter(request_kind(&next)) else {
+            return Ok(RequestsEnd::Reconnect(next));
+        };
+        head = next;
+        request = tracked;
     }
 }
 
@@ -360,18 +424,21 @@ async fn prepare<C: AsyncRead>(
 async fn forward_responses<C: AsyncWrite + Send>(
     mut exchanges: mpsc::Receiver<Exchange>,
     mut upstream: UpstreamReader,
-    mut client: WriteHalf<C>,
+    client: &mut WriteHalf<C>,
     activity: Arc<Activity>,
     pings: Arc<PingCache>,
-) -> Result<(), HttpError> {
+) -> Result<ResponsesEnd, HttpError> {
     loop {
         let exchange = tokio::select! {
             biased;
             exchange = exchanges.recv() => match exchange {
                 Some(exchange) => exchange,
-                None => return Ok(()),
+                None => return Ok(ResponsesEnd::Done),
             },
-            closed = connection_closed(&mut upstream) => return closed,
+            closed = connection_closed(&mut upstream) => {
+                closed?;
+                return Ok(ResponsesEnd::UpstreamClosed);
+            }
         };
         let (head_request, kind, verdict) = match exchange {
             Exchange::Local {
@@ -384,7 +451,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
                 let next = if close { Verdict::Close } else { Verdict::Next };
                 let _ = verdict.send(next);
                 if close {
-                    return Ok(());
+                    return Ok(ResponsesEnd::Done);
                 }
                 continue;
             }
@@ -397,7 +464,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
         let response = loop {
             let Some(raw) = http::read_head(&mut upstream).await? else {
                 let _ = verdict.send(Verdict::Close);
-                return Ok(());
+                return Ok(ResponsesEnd::Done);
             };
             client.write_all(&raw).await?;
             let response = http::parse_response(&raw)?;
@@ -421,11 +488,11 @@ async fn forward_responses<C: AsyncWrite + Send>(
                 RequestKind::Heavy => Some(activity.heavy_stream()),
                 RequestKind::Usage | RequestKind::Probe => Some(activity.stream()),
             };
-            tokio::io::copy_buf(&mut upstream, &mut client).await?;
+            tokio::io::copy_buf(&mut upstream, client).await?;
             client.flush().await?;
-            return Ok(());
+            return Ok(ResponsesEnd::Done);
         }
-        http::copy_body(framing, &mut upstream, &mut client).await?;
+        http::copy_body(framing, &mut upstream, client).await?;
         client.flush().await?;
         let _ = verdict.send(Verdict::Next);
     }

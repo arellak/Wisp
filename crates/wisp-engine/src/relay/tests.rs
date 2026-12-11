@@ -1,4 +1,11 @@
-use std::{sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncReadExt, DuplexStream, duplex},
@@ -395,20 +402,22 @@ async fn an_upstream_close_between_requests_closes_the_client() {
     );
 }
 
-/// Hands out queued dockerd connections and reports a switchable availability.
+/// Hands out queued dockerd connections in order and reports a switchable availability.
 #[derive(Clone, Default)]
 struct LazyUpstream {
-    streams: Arc<Mutex<Vec<EngineStream>>>,
+    streams: Arc<Mutex<VecDeque<EngineStream>>>,
     running: Arc<Mutex<bool>>,
+    connects: Arc<AtomicUsize>,
 }
 
 impl Upstream for LazyUpstream {
     async fn connect(&self) -> Result<EngineStream, UpstreamError> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
         *self.running.lock().unwrap() = true;
         self.streams
             .lock()
             .unwrap()
-            .pop()
+            .pop_front()
             .ok_or(UpstreamError::Stopped)
     }
 
@@ -424,8 +433,15 @@ impl Upstream for LazyUpstream {
 impl LazyUpstream {
     fn dockerd(&self) -> DuplexStream {
         let (relay_upstream, dockerd) = duplex(1 << 16);
-        self.streams.lock().unwrap().push(Box::new(relay_upstream));
+        self.streams
+            .lock()
+            .unwrap()
+            .push_back(Box::new(relay_upstream));
         dockerd
+    }
+
+    fn connects(&self) -> usize {
+        self.connects.load(Ordering::SeqCst)
     }
 
     fn client(&self, relay: &Arc<Relay<Self>>) -> DuplexStream {
@@ -440,16 +456,65 @@ impl LazyUpstream {
     }
 }
 
-const PING_ANSWER: &[u8] =
-    b"HTTP/1.1 200 OK\r\nApi-Version: 1.52\r\nOstype: linux\r\nContent-Length: 2\r\n\r\nOK";
-
-#[tokio::test]
-async fn a_stopped_engine_answers_pings_like_dockerd_did_without_starting() {
+fn lazy_relay() -> (LazyUpstream, Arc<Relay<LazyUpstream>>) {
     let upstream = LazyUpstream::default();
     let relay = Arc::new(Relay::new(
         upstream.clone(),
         Arc::new(PathRewriter::new(WslHostPaths::default())),
     ));
+    (upstream, relay)
+}
+
+#[tokio::test]
+async fn a_keep_alive_request_during_the_idle_stop_reaches_the_restarted_engine() {
+    let (upstream, relay) = lazy_relay();
+    let activity = relay.activity();
+    let mut dockerd = upstream.dockerd();
+    let mut client = upstream.client(&relay);
+    client
+        .write_all(b"GET /a HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+        .await
+        .unwrap();
+    read_message(&mut client).await;
+    eventually("the first request ended", || activity.usage().requests == 0).await;
+
+    let stop = activity.quiesce(Duration::ZERO).unwrap();
+    client
+        .write_all(
+            b"POST /containers/x/start HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    drop(dockerd);
+    upstream.stop();
+    let mut restarted = upstream.dockerd();
+    drop(stop);
+
+    let (head, _) = read_message(&mut restarted).await;
+    assert!(
+        head.starts_with(b"POST /containers/x/start "),
+        "the request waited for the stop and went to a new connection (GH-81 TC-1)",
+    );
+    restarted
+        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut client).await;
+    assert!(head.starts_with(b"HTTP/1.1 204 "));
+    assert_eq!(upstream.connects(), 2);
+}
+
+const PING_ANSWER: &[u8] =
+    b"HTTP/1.1 200 OK\r\nApi-Version: 1.52\r\nOstype: linux\r\nContent-Length: 2\r\n\r\nOK";
+
+#[tokio::test]
+async fn a_stopped_engine_answers_pings_like_dockerd_did_without_starting() {
+    let (upstream, relay) = lazy_relay();
     let activity = relay.activity();
 
     let mut dockerd = upstream.dockerd();
