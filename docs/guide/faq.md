@@ -1,0 +1,255 @@
+# FAQ
+
+- [Memory and idle behaviour](#memory-and-idle-behaviour)
+- [Disk](#disk)
+- [Bind mounts: performance and file watching](#bind-mounts-performance-and-file-watching)
+- [Ports](#ports)
+- [host.docker.internal](#hostdockerinternal)
+- [Firewall backend](#firewall-backend)
+- [.wslconfig](#wslconfig)
+- [Autostart](#autostart)
+- [Tools that ignore docker contexts](#tools-that-ignore-docker-contexts)
+- [Does Wisp need administrator rights?](#does-wisp-need-administrator-rights)
+
+All settings below are keys of `%APPDATA%\Wisp\config.toml`. Change them with `wisp config set <key> <value>` or `wisp config edit`. The full reference is [config.md](../config.md).
+
+## Memory and idle behaviour
+
+### Why is nothing running when I have not used Docker?
+
+Wisp starts the engine lazily. While the engine is stopped, only wispd and the tray run on Windows, and the `wisp` distro is not running. The first Docker API request starts the engine and waits until it is ready. A `docker` command after an idle stop therefore takes a few seconds longer.
+
+Some requests do not start the engine:
+
+- `/_ping`, which IDEs poll. wispd answers it from its cache.
+- `docker events` and other event watchers. wispd holds them until something else starts the engine.
+
+To start the engine yourself, run `wisp start` or use *Start engine* in the tray. To make the engine start whenever wispd starts at login, set `engine.start_at_login = true`.
+
+With `engine.lazy_start = false`, a request to a stopped engine fails with "Wisp engine is stopped. Run `wisp start`."
+
+### When does the engine stop by itself?
+
+After `engine.idle_timeout` (default `5m`) during which all of these hold:
+
+- no running, paused or restarting containers;
+- no Docker API request in flight (a pull, a build or `docker logs -f` keeps it running);
+- no open attach, exec or BuildKit session.
+
+An open `docker events` stream or an idle keep-alive connection does not keep the engine running. Before stopping, wispd trims the engine disk.
+
+Control it:
+
+| What | How |
+|---|---|
+| Longer timeout | `wisp config set engine.idle_timeout 30m` |
+| Never stop when idle | `wisp config set engine.idle_timeout 0` |
+| Pause for one hour | Tray menu: *Pause idle shutdown for 1 h* |
+| Notify on each idle stop | `wisp config set ui.notify_idle_stop true` |
+
+Containers with a restart policy (`always`, `unless-stopped`, `on-failure`) keep running, so they keep the engine running too. If they were running when wispd last looked, wispd starts the engine at its next start, as Docker Desktop would after a reboot (`engine.keep_running_with_restart_policies`, default `true`).
+
+### How much memory can the engine use?
+
+`resources.memory_max` caps the engine and all its containers together. The default is half of the WSL VM's memory, at least 2 GiB. A container that goes over is killed by the kernel; the engine survives. You get a notification, and `wisp status` counts the kills.
+
+```powershell
+wisp config set resources.memory_max 4GiB
+wisp config set resources.cpus 2
+```
+
+Limits apply at once to a running engine. They only affect Wisp's engine, not your other WSL distros. `resources.swap_max` (default `0`) and `resources.memory_high` are described in [config.md](../config.md#memory-and-cpu-limits).
+
+### Why does `vmmemWSL` stay large after a build or pull?
+
+Linux keeps freed memory as page cache. Wisp gives the engine's cache back to Windows (`resources.reclaim`):
+
+- `gentle` (default): 60 s after the last pull, build, image load or prune, if no request came since.
+- `aggressive`: as `gentle`, plus every 5 minutes while more than 256 MiB could be freed.
+- `off`: never.
+
+Only Wisp's own cache is reclaimed. `vmmemWSL` in Task Manager holds all running WSL distros, not only Wisp, so other distros also count there. `wisp status` and `wisp stats` show the engine's own use.
+
+## Disk
+
+### Where are my images and volumes stored?
+
+In one virtual disk, `%LOCALAPPDATA%\Wisp\distro\ext4.vhdx`. It grows on demand. Wisp makes it sparse, so space freed inside the engine is given back to Windows.
+
+```powershell
+wisp disk usage
+```
+
+shows the disk's size on the host, the free space of the drive, the use inside the engine, and images, containers, volumes and build cache.
+
+### How do I get disk space back?
+
+First delete what you do not need inside the engine, for example with `docker image prune` or `docker builder prune`. Then:
+
+| Command | What it does |
+|---|---|
+| `wisp disk trim` | Hands space freed inside the running engine back to Windows. The idle stop does this too. |
+| `wisp disk compact` | Shrinks the disk. A disk that is not sparse yet (from an older Wisp install) needs one engine stop for this; the command lists the running containers and asks first. `--yes` skips the question. |
+
+The app's Dashboard has the same action as *Reclaim*.
+
+`wisp doctor` warns when the drive has less than 10 GiB free (or less than a tenth of a smaller drive).
+
+### How do I move the disk to another drive?
+
+```powershell
+wisp shutdown
+wisp disk move D:\Wisp
+wisp start
+wisp disk usage
+```
+
+Stop your containers first. The target must be a directory on a local drive, and its parent must exist. Wisp moves the disk with `wsl --manage wisp --move`; nothing is exported or re-imported. `wisp disk usage` shows the new path.
+
+## Bind mounts: performance and file watching
+
+### Which host paths can I mount?
+
+Windows paths work as they do with Docker Desktop. `docker run -v C:\src\app:/app` and `-v c:/src/app:/app` reach the engine as `/mnt/c/src/app`. Paths in compose files work the same way.
+
+Wisp rejects, with an explanation:
+
+- relative paths such as `-v ./src:/app` from older docker CLIs (use `"${PWD}\src"` in PowerShell);
+- paths that Git Bash rewrote (set `MSYS_NO_PATHCONV=1`, or use `//var/run/docker.sock` for Linux paths);
+- network shares (UNC paths);
+- paths inside another WSL distro, such as `\\wsl.localhost\Ubuntu\home\alice\app`. Paths inside the `wisp` distro, `\\wsl.localhost\wisp\...`, work.
+
+### Why is my bind mount slow?
+
+Files on `C:\` reach the engine through WSL's drive mount. Reading or writing many small files that way is much slower than on the engine's own disk. Docker Desktop's WSL backend has the same limit.
+
+- Keep busy directories such as `node_modules` or `vendor` in a named volume:
+
+  ```yaml
+  services:
+    web:
+      volumes:
+        - .:/app
+        - node_modules:/app/node_modules
+  volumes:
+    node_modules:
+  ```
+
+- For Linux-speed I/O, keep the project inside the `wisp` distro, under `\\wsl.localhost\wisp\...`. Back it up: removing or resetting the engine deletes it.
+
+`wisp doctor` warns when running containers bind-mount Windows folders of 512 MiB or more. Change the threshold with `docker.bind_mount_warn_mib`, or set it to `0` to turn the check off.
+
+### Why does hot reload not see my changes?
+
+When a Windows editor saves a file on `C:\`, the container does not get a Linux file-change event. Watchers based on inotify miss the change. Turn on polling in the container's environment:
+
+- `CHOKIDAR_USEPOLLING=true` for chokidar (webpack-dev-server, many Node tools);
+- `WATCHPACK_POLLING=true` for watchpack (webpack 5).
+
+Polling costs CPU, so exclude generated directories from the watcher.
+
+## Ports
+
+### Does `docker run -p 8080:80` work on `localhost:8080`?
+
+That is the intended path: dockerd listens on the port inside the WSL VM, and WSL forwards it to Windows `localhost`. Two engines (for example Wisp and Docker Desktop) cannot publish the same port at the same time.
+
+`wisp doctor` checks published TCP ports while the engine runs: it connects to each from Windows over loopback and reports the ones that fail. It does not test UDP ports or ports bound to other addresses; check those with the application's own client. See [Published ports](troubleshooting.md#published-ports).
+
+Not measured yet: the full matrix of TCP and UDP, IPv4 and IPv6, and NAT and mirrored WSL networking ([#21](https://github.com/arellak/Wisp/issues/21), [ports.md](../research/ports.md)).
+
+## host.docker.internal
+
+### Can containers reach services on my Windows host?
+
+Yes, as `host.docker.internal` (and `gateway.docker.internal`), as with Docker Desktop. Wisp adds both names to every new container. To turn that off, set `docker.inject_host_docker_internal = false`; `--add-host host.docker.internal:host-gateway` still works then.
+
+Two limits:
+
+- **Builds.** `RUN` steps in `docker build` do not get the names. Pass `--add-host host.docker.internal:host-gateway` to `docker build`, or `extra_hosts` under `build:` in compose.
+- **Windows firewall.** In WSL's default NAT mode, connections from containers arrive on the `vEthernet (WSL…)` adapter, and the Windows firewall treats them like traffic from another machine. A server bound only to `127.0.0.1` cannot be reached. A server on `0.0.0.0` needs an inbound allow rule. Add one once, as administrator:
+
+  ```powershell
+  New-NetFirewallRule -DisplayName "Wisp: host port 8080" -Direction Inbound `
+    -InterfaceAlias "vEthernet (WSL (Hyper-V firewall))" -Protocol TCP -LocalPort 8080 -Action Allow
+  ```
+
+  On older WSL versions the alias is `vEthernet (WSL)`; `Get-NetIPInterface` lists it.
+
+In mirrored mode (`networkingMode = mirrored` in `.wslconfig`), WSL needs `hostAddressLoopback = true` in the `[experimental]` section. Mirrored mode has not been verified with Wisp yet. Details: [config.md](../config.md#hostdockerinternal).
+
+## Firewall backend
+
+Wisp runs dockerd with the `iptables` firewall backend, Docker's default. Swarm, the `DOCKER-USER` chain and IPv6 networks work as usual.
+
+The `nftables` backend is opt-in. It made the engine's firewall setup faster in our measurements (about 0.6 s to 0.25 s per start). Turn it on with `wisp config edit`:
+
+```toml
+[docker.daemon]
+firewall-backend = "nftables"
+```
+
+It applies at the next engine start (`wisp restart`). With it:
+
+- `docker swarm init` fails;
+- there is no `DOCKER-USER` chain;
+- IPv6 networks (`docker network create --ipv6`, `enable_ipv6` in compose) fail.
+
+It is experimental in Docker Engine 29. See [config.md](../config.md#firewall-backend).
+
+## .wslconfig
+
+`%USERPROFILE%\.wslconfig` configures the WSL VM that **all** your WSL 2 distros share. Wisp never changes it without asking.
+
+For Wisp-only limits, use `[resources]` in Wisp's config instead ([above](#how-much-memory-can-the-engine-use)).
+
+To change a shared WSL setting through Wisp:
+
+```powershell
+wisp config wsl memory 8GB            # preview only, writes nothing
+wisp config wsl memory 8GB --apply    # shows the diff again; type APPLY to save
+```
+
+Supported keys: `memory`, `swap`, `processors`, `vmIdleTimeout`, `networkingMode`, `autoMemoryReclaim` and `hostAddressLoopback`. Wisp backs up the old file as `.wslconfig.wisp-backup-<timestamp>`.
+
+The change applies when the WSL VM restarts. `wsl --shutdown` stops **every** distro, so save your work in all of them first. Wisp never runs it for you.
+
+`wisp doctor` shows the configured values as *Shared WSL settings*.
+
+## Autostart
+
+Wisp does not start at login by default.
+
+```powershell
+wisp autostart on       # start wispd at login, in the tray
+wisp autostart off
+wisp autostart status   # also shows if Windows turned the entry off
+```
+
+The entry is the value `Wisp` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no administrator rights are needed. At login, wispd starts in the tray without a window, and the engine starts on the first docker command. *Settings > Apps > Startup* and Task Manager's *Startup apps* can turn the entry off; Wisp respects that and never changes it back.
+
+## Tools that ignore docker contexts
+
+Some tools, such as some IDE plugins and Testcontainers, do not read the docker context and connect to `\\.\pipe\docker_engine` directly. Wisp serves its own pipe, `\\.\pipe\wisp_engine`. Two options:
+
+- Set `DOCKER_HOST` for the tool:
+
+  ```powershell
+  $env:DOCKER_HOST = "npipe:////./pipe/wisp_engine"
+  ```
+
+- Or let Wisp also serve the default pipe:
+
+  ```powershell
+  wisp config set docker.serve_default_pipe true
+  wisp shutdown
+  wisp start
+  ```
+
+  Wisp takes `docker_engine` only when no other program owns it, so it does not work while Docker Desktop runs. While Wisp owns the pipe, quit Wisp before you start Docker Desktop.
+
+`wisp doctor` shows who serves `docker_engine`. Wisp never listens on TCP.
+
+## Does Wisp need administrator rights?
+
+Not for itself. Wisp installs and runs per user. Administrator rights are needed only to install WSL (`wsl --install --no-distribution`) and to add Windows firewall rules.

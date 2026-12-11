@@ -6,6 +6,14 @@ Docker Desktop keeps an Electron GUI, several backend processes and its VM runni
 
 The roadmap and all planned work live in GitHub issues: start at [#1](https://github.com/arellak/Wisp/issues/1).
 
+## User guide
+
+- [Getting started](docs/guide/getting-started.md): requirements, install, first run, the `wisp` docker context, the tray and the app
+- [Switching from Docker Desktop](docs/guide/switching-from-docker-desktop.md): `wisp migrate`, credentials, contexts and running both side by side
+- [FAQ](docs/guide/faq.md): memory and idle stop, disk, bind mounts, ports, `host.docker.internal`, `.wslconfig`, autostart
+- [Troubleshooting](docs/guide/troubleshooting.md): every `wisp doctor` check and the diagnostics bundle
+- [Configuration reference](docs/config.md)
+
 ## Budgets
 
 | State | Target |
