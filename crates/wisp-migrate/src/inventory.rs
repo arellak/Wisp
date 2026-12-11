@@ -18,6 +18,10 @@ pub struct EngineInfo {
     pub operating_system: String,
     pub os_type: String,
     pub server_version: String,
+    /// The engine's own API version, such as `1.43` for Docker Desktop 4.26.
+    pub api_version: String,
+    /// Go's name for the engine's CPU architecture, such as `amd64`.
+    pub arch: String,
     /// Images live in containerd's store, so their IDs are manifest digests (GH-55, 5.2).
     pub containerd_store: bool,
 }
@@ -25,6 +29,21 @@ pub struct EngineInfo {
 impl EngineInfo {
     pub fn is_docker_desktop(&self) -> bool {
         self.operating_system == "Docker Desktop"
+    }
+
+    pub fn api_at_least(&self, major: u32, minor: u32) -> bool {
+        let mut parts = self.api_version.split('.').map(str::parse::<u32>);
+        match (parts.next(), parts.next()) {
+            (Some(Ok(have_major)), Some(Ok(have_minor))) => {
+                (have_major, have_minor) >= (major, minor)
+            }
+            _ => false,
+        }
+    }
+
+    /// The OCI platform JSON that `GET /images/get?platform=` takes.
+    pub fn platform_json(&self) -> String {
+        serde_json::json!({"os": "linux", "architecture": self.arch}).to_string()
     }
 }
 
@@ -97,6 +116,8 @@ pub struct Volume {
     pub options: BTreeMap<String, String>,
     /// From `/system/df`; `None` when the engine did not report it.
     pub size: Option<u64>,
+    /// Tells a volume apart from a later one of the same name.
+    pub created_at: Option<String>,
 }
 
 impl Volume {
@@ -157,14 +178,14 @@ impl Inventory {
         self.images.iter().find(|image| image.id == id)
     }
 
-    pub fn volume(&self, name: &str) -> Option<&Volume> {
-        self.volumes.iter().find(|volume| volume.name == name)
-    }
-
-    pub fn has_tag(&self, tag: &str) -> bool {
+    pub fn image_with_tag(&self, tag: &str) -> Option<&Image> {
         self.images
             .iter()
-            .any(|image| image.tags().any(|t| t == tag))
+            .find(|image| image.tags().any(|t| t == tag))
+    }
+
+    pub fn volume(&self, name: &str) -> Option<&Volume> {
+        self.volumes.iter().find(|volume| volume.name == name)
     }
 
     pub fn running_users(&self, volume: &str) -> Vec<String> {
@@ -175,9 +196,11 @@ impl Inventory {
             .collect()
     }
 
-    /// The smallest image, a cheap base for helper containers that never start.
-    pub fn smallest_image(&self) -> Option<&Image> {
-        self.images.iter().min_by_key(|image| image.size)
+    /// Images by size, smallest first: candidates for helper containers that never start.
+    pub fn images_by_size(&self) -> Vec<&Image> {
+        let mut images: Vec<&Image> = self.images.iter().collect();
+        images.sort_by_key(|image| image.size);
+        images
     }
 }
 
@@ -224,6 +247,7 @@ pub(crate) mod tests {
             labels: BTreeMap::new(),
             options: BTreeMap::new(),
             size: Some(size),
+            created_at: Some("2026-12-01T10:00:00Z".to_owned()),
         }
     }
 
@@ -268,6 +292,29 @@ pub(crate) mod tests {
             "/run/desktop/mnt/host/c/src".to_owned(),
         );
         assert_eq!(bind.mount_device(), Some("/run/desktop/mnt/host/c/src"));
+    }
+
+    #[test]
+    fn api_versions_compare_numerically() {
+        let mut info = EngineInfo {
+            id: String::new(),
+            name: String::new(),
+            operating_system: String::new(),
+            os_type: "linux".to_owned(),
+            server_version: String::new(),
+            api_version: "1.43".to_owned(),
+            arch: "amd64".to_owned(),
+            containerd_store: true,
+        };
+        assert!(!info.api_at_least(1, 48));
+        info.api_version = "1.100".to_owned();
+        assert!(info.api_at_least(1, 48));
+        info.api_version = "garbage".to_owned();
+        assert!(!info.api_at_least(1, 0));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&info.platform_json()).unwrap(),
+            json!({"os": "linux", "architecture": "amd64"}),
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Migration from Docker Desktop to Wisp (GH-57): images, volumes and settings are copied
 //! through the Docker API of both engines (Path A in `docs/research/docker-desktop-layout.md`).
-//! Docker Desktop's engine is only read; helper containers are created there but never started.
+//! Docker Desktop's engine is only read: the only writes it gets are the creation and removal
+//! of never-started helper containers from images it already has (GH-95).
 
 pub mod endpoint;
 pub mod engine;

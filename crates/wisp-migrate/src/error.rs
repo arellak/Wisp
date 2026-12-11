@@ -1,5 +1,7 @@
 use std::{io, path::PathBuf};
 
+use crate::manifest::Manifest;
+
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     #[error("invalid Docker host {host:?}: {reason}")]
@@ -39,13 +41,20 @@ pub enum MigrateError {
         #[source]
         source: io::Error,
     },
-    #[error("the migration state {path} is damaged: {reason}")]
+    #[error("the migration state {path} is damaged ({reason}); pass --fresh to start over")]
     StateParse { path: PathBuf, reason: String },
     #[error(
-        "the migration state belongs to another source engine ({recorded}, now {current}); \
-         pass --fresh to start over"
+        "the migration state belongs to another pair of engines (recorded {recorded}, now \
+         {current}); pass --fresh to start over"
     )]
     StateMismatch { recorded: String, current: String },
+    #[error("another `wisp migrate` is running (it holds {path})")]
+    Locked { path: PathBuf },
+    #[error(
+        "the source engine has no image to create a helper container from, and the migration \
+         never adds one to it; pull any small image there (`docker pull busybox`) and run again"
+    )]
+    NoHelperImage,
     #[error("the target did not load image {image}: {reason}")]
     Load { image: String, reason: String },
     #[error(
@@ -53,8 +62,8 @@ pub enum MigrateError {
     )]
     Verify {
         volume: String,
-        source_manifest: String,
-        target_manifest: String,
+        source_manifest: Box<Manifest>,
+        target_manifest: Box<Manifest>,
     },
     #[error("cannot read the tar stream of volume {volume}: {source}")]
     Manifest {

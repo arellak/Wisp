@@ -162,7 +162,7 @@ fn detect_docker_desktop() -> DdDetection:
 ## 5. Path A procedure (MVP)
 
 ### 5.0 Preflight
-1. Detect (section 3). Connect to DD and to Wisp (`\\.\pipe\wisp_engine`). Record `src.info.ID` and the version in the state file. If the state file already has a different `src.ID`, refuse to resume and offer a fresh run.
+1. Detect (section 3). Connect to DD and to Wisp (`\\.\pipe\wisp_engine`). A run that writes takes the exclusive lock `migration\migrate.lock` first; a second `wisp migrate` refuses to start (`--dry-run` takes no lock). The state file is keyed by both engine IDs: if it names another source or another target (Wisp after a reset), the run refuses and asks for `--fresh`. `--fresh` does not read the file at all, so a damaged state does not block it.
 2. Inventory:
    - `GET /images/json` (top-level only), `GET /volumes`, `GET /containers/json?all=1`, `GET /networks`, and `GET /system/df` for sizes (on API ≥ 1.42 `?type=volume` and `type=image` make it faster).
 3. Classify:
@@ -179,41 +179,47 @@ fn detect_docker_desktop() -> DdDetection:
 6. Warn if a selected volume is used by a *running* DD container (the copy can be inconsistent, e.g. databases). Offer to stop those containers. This is the only change to DD's state, and it needs explicit consent.
 
 ### 5.1 State file (resumable)
-`%LOCALAPPDATA%\Wisp\migration\state.json` is written atomically (temp file, then rename) after every item transition:
+`<data dir>\migration\state.json`, as implemented in `crates/wisp-migrate/src/state.rs`. It is written after every item transition to a temporary file named after the process and a counter, then renamed over the state. Only the run that holds `migrate.lock` writes it.
 ```json
 {
-  "schema": 1, "runId": "...", "source": {"engineId": "...", "ddVersion": "4.26.1", "apiVersion": "1.43"},
-  "items": [
-    {"kind": "image",  "key": "sha256:<id>", "refs": ["postgres:16"], "status": "done", "bytes": 0},
-    {"kind": "volume", "key": "pgdata", "status": "inProgress", "createdByMigration": true,
-     "verify": {"entries": 0, "bytes": 0, "sha256": "<manifest hash>"}},
-    {"kind": "container", "key": "<src id>", "targetId": "...", "status": "pending"}
-  ],
-  "helpers": {"source": ["<container id>"], "target": ["<container id>"]}
+  "schema": 2,
+  "source_engine_id": "<DD /info ID>",
+  "target_engine_id": "<Wisp /info ID>",
+  "images": {
+    "sha256:<source id>": {"status": "done", "refs": ["postgres:16"], "bytes": 0,
+                           "target_id": "sha256:<id on Wisp>"}
+  },
+  "volumes": {
+    "pgdata": {"status": "in_progress", "created_by_migration": true,
+               "target_created_at": "2026-12-11T10:00:00Z", "bytes": 0,
+               "manifest": "<digest>", "error": null}
+  }
 }
 ```
-Statuses are `pending`, `inProgress`, `done`, `failed` (with `error`), and `skipped` (with `reason`). On resume:
-- Delete helper containers listed in `helpers`.
-- Redo `inProgress` items. A volume is emptied or recreated **only if** `createdByMigration` is true.
-- Re-check `done` items against Wisp so that deleted items are redone.
+Statuses are `in_progress`, `done` and `failed` (with `error`). Skipped items are not recorded. On resume:
+- Helper containers are found by the `dev.wisp.migration` label and removed at the start of every run and on Ctrl+C; their IDs are not stored.
+- A volume is removed and copied again **only if** `created_by_migration` is true **and** the target volume's `CreatedAt` still equals `target_created_at`. A volume the user removed and recreated under the same name is therefore left alone without `--overwrite`.
+- `target_id` lets a containerd-store source recognize an image it loaded earlier, whose ID differs on Wisp.
+- A schema-1 file (written before GH-95) is refused as damaged; `--fresh` starts over.
 
 ### 5.2 Images
 1. Skip rule, per source image:
    - Same store type on both sides (overlay2 → overlay2, the owner's case): skip if `GET /images/{id}/json` succeeds on Wisp. The ID is the config digest, so it is identical on both engines. Re-tag missing `RepoTags` with `POST /images/{id}/tag`.
-   - Source uses the containerd store: its `Id` is the manifest/index digest and does not match Wisp's graphdriver ID. Skip if every `RepoTag` exists on Wisp and its `RepoDigests` intersect the source's. Otherwise load it.
-2. Batching:
-   - Group the remaining images into batches of about 2–4 GB by `Size`. Put images that share `RepoTags` families or base layers together; `docker save` deduplicates layers within one tar.
-   - Request: `GET /images/get?names=<ref1>&names=<ref2>...`, using a `repo:tag` or, for untagged images, the ID.
-   - On a containerd-store source with API ≥ 1.48, add `&platform=linux/amd64`. Otherwise multi-platform images whose other platforms are not local can fail with "content digest not found".
+   - Source uses the containerd store: its `Id` is the manifest/index digest and does not match Wisp's graphdriver ID. An image on Wisp counts as the same if its `RepoDigests` intersect the source's or its ID is the `target_id` an earlier run recorded. Skip if every `RepoTag` is on such an image. Otherwise load it.
+   - A tag the target already gives to **another** image is never moved without `--overwrite`, because `/images/load` and `/images/{id}/tag` move tags silently. The plan skips such images (`tag_taken`), and the run checks every tag on the target again right before the load or tag request, in case it appeared after the plan.
+2. One image per request (batching is a later optimization):
+   - Request: `GET /images/get?names=<tag1>&names=<tag2>...` with all tags of one image, or the ID for an untagged image.
+   - On a containerd-store source with API ≥ 1.48, add `&platform={"os":"linux","architecture":"<Wisp's arch>"}`. Below 1.48 the parameter does not exist, the plan warns, and multi-platform images whose other platforms are not local can fail with "content digest not found".
 3. Stream:
    - Pipe the response body straight into `POST /images/load?quiet=1` on Wisp (`Content-Type: application/x-tar`). Nothing is written to a Windows temp file, so memory use stays constant.
-   - Parse the JSON message stream. A `{"stream":"Loaded image: ..."}` or `"Loaded image ID: ..."` line counts as success. Any `errorDetail` fails the batch.
-   - If a batch fails, retry its images one by one to isolate the bad image.
-4. Progress is bytes streamed against the batch `Size` sum (an upper bound).
+   - Parse the JSON message stream. Any `errorDetail` fails the image.
+   - Check afterwards that every requested name resolves on Wisp to the source's image: by ID when both stores use config digests, else by `RootFS.Layers` and `Created` from `GET /images/{name}/json` on both sides. A tag that existed before the load and still names another image fails the check. An untagged image from a containerd source is found through the `Loaded image ID:` line.
+4. Progress is bytes streamed against the image's `Size` (an upper bound).
 5. Bollard: use `export_images` and `import_image_stream`. Bollard's timeout covers the time until the response headers arrive, and `/images/load` answers only after the whole upload, so these calls use a timeout of days (#57).
 6. Speed, measured by #57 between two Wisp test engines (release build, both capped at 1 GiB, same WSL VM, one image per request, `crates/wisp-cli/tests/migrate_wsl.rs`). Docker Desktop itself is not measured yet.
    - Images: 289 MB (alpine, busybox, hello-world and a 256 MiB random layer) at **24–30 MB/s**, export, load and the ID check included. So 20 GB takes about 12–14 min; the 80–250 MB/s estimate did not hold.
    - Volumes: a 384 MiB volume at **72 MB/s**, including the read-back and checksum comparison. Small volumes are dominated by the helper containers (about 1 s per volume).
+   - Rerun after GH-95 (2026-12-11, same setup, while other builds loaded the machine): images 26.1 MB/s; the 64 MiB volume with 500 small files 29.1 MB/s and the resumed 384 MiB volume 44.6 MB/s, both including the extra target inspection and the read-back. The manifest no longer keeps a line per file, so verification memory is constant.
    - Both ends are bound by tar creation and sha256 over uncompressed layers. Data crosses VM → host → VM, both engines in the same WSL VM. Batching several images per request and finding the bottleneck between export and load are follow-ups.
    - A later optimization is a direct in-VM socket path. DD exposes sockets to integrated distros under `/mnt/wsl/docker-desktop/...` **(unverified)**.
 
@@ -221,27 +227,29 @@ Statuses are `pending`, `inProgress`, `done`, `failed` (with `error`), and `skip
 No process runs inside either engine. The `archive` endpoints work on *created, never started* containers, and the daemon mounts the volumes for the copy (unverified for volume paths, see T5).
 
 1. Create the target volume:
-   - `POST /volumes/create {Name, Driver, DriverOpts: Options, Labels}` on Wisp, with the same name and labels, unchanged. Compose reuses a volume only when its `com.docker.compose.project` and `com.docker.compose.volume` labels match.
+   - `GET /volumes/{name}` on Wisp **right before** `POST /volumes/create`, because creating an existing volume succeeds and would hand over a volume the user made after the plan. If it exists, the volume is skipped unless `--overwrite` (remove, then create) or a resume of a volume this migration created (same `CreatedAt`, see 5.1).
+   - `POST /volumes/create {Name, Driver, DriverOpts: Options, Labels}` on Wisp, with the same name and labels, unchanged. Compose reuses a volume only when its `com.docker.compose.project` and `com.docker.compose.volume` labels match. Its `CreatedAt` goes into the state file.
    - Wisp adds no labels of its own; ownership is tracked in the state file.
-   - Non-`local` drivers: skip with a warning.
-   - `local` volumes with `type`/`o`/`device` options are bind- or NFS-backed. Recreate them only, without copying data. Translate DD host paths (`/run/desktop/mnt/host/c/...` and `/host_mnt/c/...` become `/mnt/c/...`), and leave NFS and CIFS options unchanged.
-   - If the name already exists on Wisp and the state file says the migration did not create it, ask the user: skip, merge into it, or migrate under a new name.
+   - Non-`local` drivers: skipped with the reason.
+   - `local` volumes with `type`/`o`/`device` options are bind- or NFS-backed. The MVP skips them with the reason "create it on Wisp by hand". Recreating them with translated DD host paths (`/run/desktop/mnt/host/c/...` and `/host_mnt/c/...` become `/mnt/c/...`) is a follow-up.
 2. Source helper on DD:
-   - `POST /containers/create?name=wisp-migrate-src-<runId>-<n>` with:
-     - `Image`: the smallest image already in DD, so nothing new is added to DD. If DD has no images, load Wisp's bundled helper tar and remove it afterwards.
+   - `POST /containers/create` (random name) with:
+     - `Image`: an image DD already has, the smallest one without `Config.Volumes`. If every image declares `VOLUME`s, the smallest one, with each of those paths covered by `HostConfig.Tmpfs`, so moby creates no anonymous volume (moby skips image volumes whose path has a mount or a tmpfs).
+     - **Nothing is ever imported into DD.** If DD has no image at all, its volumes are skipped with the reason `no_source_image` and the hint to pull any small image there. No read-only alternative exists: every archive read needs a container, and a container needs a local image. Streaming an image from Wisp into DD would change DD's image list.
      - `Entrypoint: ["/wisp-none"]`
      - `Labels: {"dev.wisp.migration": "<runId>"}`
-     - `HostConfig.Mounts: [{Type: "volume", Source: <name>, Target: "/wisp-vol", ReadOnly: true}]`
-     - `NetworkDisabled: true`
+     - `HostConfig.Mounts: [{Type: "volume", Source: <name>, Target: "/wisp-vol", ReadOnly: true, VolumeOptions: {NoCopy: true}}]`
+     - `NetworkDisabled: true`, `NetworkMode: "none"`
    - Never start it.
-3. Target helper on Wisp: the same create body, but with the image `wisp/migrate-helper` (busybox-static, shipped in the distro) and a writable mount at the **same** target `/wisp-vol`.
+3. Target helper on Wisp: the same create body with a writable mount at the **same** target `/wisp-vol`, from an image Wisp has without `VOLUME`s, else from an empty image imported for this run (`wisp-migrate-helper:run-<runId>`, labelled, removed afterwards).
 4. Stream `GET /containers/{src}/archive?path=/wisp-vol` (DD) into `PUT /containers/{dst}/archive?path=/&noOverwriteDirNonDir=true` (Wisp).
    - Tar entries are named `wisp-vol/...`, so extracting at `/` lands inside the target mount. No headers are rewritten.
    - Do **not** set `copyUIDGID`. With it, the daemon chowns everything to the container user. Without it, the tar's numeric owners and modes are kept, including the volume root (e.g. postgres `999:999 0700`).
-   - While streaming, wispd tees the tar through a parser (`tar` crate). It counts entries and regular-file bytes and builds a sha256 manifest of `path, size, mode, uid, gid, sha256(content)`.
+   - While streaming, `wisp migrate` tees the tar through a parser (`tar` crate). It counts entries and regular-file bytes and hashes one line per entry: `path, type, mode, uid:gid, size, link target, device major:minor, xattrs (all SCHILY.xattr.* PAX records, so security.capability), sha256(content)`.
+   - The entry hashes are added up as 256-bit numbers, so the manifest does not depend on entry order and needs constant memory, whatever the file count.
 5. Verify: `GET /containers/{dst}/archive?path=/wisp-vol` on Wisp, compute the same manifest, and compare. This is the #57 checksum criterion, done in Rust without any tool in the images.
-6. Clean up: `DELETE /containers/{id}?v=0&force=1` on both sides.
-   - **Never pass `v=1`.** It deletes anonymous volumes mounted into the helper, which would destroy the user's source volume.
+6. Clean up: `DELETE /containers/{id}?v=1&force=1` on both sides.
+   - `v=1` removes only volumes whose mount spec has no source, i.e. the anonymous volumes the container itself caused (`daemon.removeMountPoints` skips `m.Spec.Source != ""`). The copied volume is always mounted by name, so it stays, also when it is a 64-hex anonymous volume selected with `--include-anonymous`. `v=0` left an anonymous volume per helper whenever the image declared a `VOLUME` (GH-95). The WSL test checks both behaviors on the engine before it relies on them.
 7. What is lost:
    - xattrs other than `security.capability`, ACLs, sockets, and sparseness. Sparse files are expanded.
    - Hardlinks, symlinks, device nodes, and mtimes are kept.
@@ -256,8 +264,15 @@ See section 8.
 ### 5.6 Finish
 1. The run summary lists migrated, skipped, and failed items with their reasons.
 2. Compose projects are listed from the `com.docker.compose.project`, `.project.working_dir` and `.project.config_files` labels, with the command `docker compose -p <p> -f <files> up -d` (or a button that runs it). The working dir can be a Windows path or a `\\wsl$` or `/mnt/c` path.
-3. Settings migration runs after DD has quit (section 7).
-4. The user gets a link to the uninstall guidance. Wisp never deletes DD data.
+3. Settings: `settings.json`/`settings-store.json` and `daemon.json` are only **read**, while DD may still run. A file DD is rewriting at that moment fails to parse and stops the plan with the path, rather than migrating half a file. Only Wisp's `config.toml` is written. The `credsStore` and context switch in `config.json` (section 7) is not implemented; it must wait until DD has quit, which is why the notes tell the user what to change after uninstalling.
+4. The notes end with the uninstall guidance: DD was only read; keep it until the containers run on Wisp; each start of DD resets `credsStore` and `currentContext`; uninstalling deletes `docker-desktop` and `docker-desktop-data` with every image, container and volume, migrated or not. Wisp never deletes DD data.
+5. Credential notes per helper: `desktop` stores into Credential Manager, so Wisp's `wincred` most likely finds the logins, but `docker-credential-desktop` leaves with DD and the entry must become `wincred`; `wincred` keeps working; any other `credHelpers` entry (`ecr-login`, `gcloud`, ...) has its own source and only needs its binary on PATH after DD is gone.
+
+### 5.7 Read-only guarantee for DD (GH-95)
+What the migration sends to DD's engine: `GET` requests (info, version, lists, inspects, `/images/get`, `/containers/{id}/archive`), and for each volume one `POST /containers/create` and one `DELETE /containers/{id}?v=1&force=1` of its own never-started helper. No image, volume, tag or network is created, changed or removed there.
+- Verified against fake engines (`crates/wisp-migrate/tests/read_only.rs`): the API's image, volume and container lists are byte-identical before and after, and the request log holds no other write.
+- Verified with two `wisp-test-mig-*` engines (`crates/wisp-cli/tests/migrate_wsl.rs`): `docker image ls`, `volume ls` and `ps -a` are byte-identical before and after for a source without images (TC-3), a source whose only image declares a `VOLUME` (TC-1), and the full migration.
+- Settings and the plan's JSON output show proxy and mirror URLs with the user info replaced (`http://user:***@proxy`).
 
 ## 6. Path B assessment (DD not running)
 
@@ -440,12 +455,14 @@ Unit tests cover the same function with fixture trees:
 - `builder.gc` has moved into Wisp's daemon config, and `docker info` shows it
 - Start DD again: record what it rewrites (expect `credsStore` and `currentContext`), and check that `wisp doctor` flags it (#12)
 
-**T9 DD integrity.** Restart DD after the migration. Its image, volume and container lists and the volume manifests equal the T2/T3 snapshot, apart from the T3 fixtures and any containers the user agreed to stop. VHDX size and mtime are *expected* to change because DD ran. That is why the #57 criterion should be reworded.
+**T9 DD integrity.** Restart DD after the migration. Its image, volume and container lists (`docker image ls`, `volume ls`, `ps -a` in formats without relative times, byte-identical, as `migrate_wsl.rs` compares them) and the volume manifests equal the T2/T3 snapshot, apart from the T3 fixtures and any containers the user agreed to stop. VHDX size and mtime are *expected* to change because DD ran. That is why the #57 criterion should be reworded.
 
 **T10 Negative cases.**
 - DD in Windows-containers mode: the `/info` `OSType` check refuses.
 - `docker_engine` served by Wisp itself: not detected as DD.
-- Target volume name already exists: the user is asked.
+- Target volume name already exists, also when it appears between plan and run: skipped without `--overwrite`, its contents unchanged.
+- A tag Wisp gives to another image: skipped without `--overwrite`.
+- Two `wisp migrate` at once: the second refuses because of the lock.
 - Disk space too low: refused before any write.
 - DD quits mid-run: clean failure, and the run is resumable.
 

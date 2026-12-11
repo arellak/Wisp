@@ -32,7 +32,8 @@ pub struct Selection {
     pub include_anonymous: bool,
     /// Copy volumes that running source containers use; the copy may be inconsistent.
     pub include_in_use: bool,
-    /// Replace volumes that already exist on the target.
+    /// Replace volumes that already exist on the target, and move tags the target gives to
+    /// another image.
     pub overwrite: bool,
 }
 
@@ -50,22 +51,33 @@ pub enum ImageAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageSkip {
     NotSelected,
     Dangling,
     DesktopSystem,
     OnTarget,
+    /// Loading or tagging would move these tags away from another image on the target.
+    TagTaken {
+        tags: Vec<String>,
+    },
 }
 
 impl fmt::Display for ImageSkip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NotSelected => "not selected",
-            Self::Dangling => "dangling (untagged); pass --include-dangling to copy it",
-            Self::DesktopSystem => "belongs to Docker Desktop itself",
-            Self::OnTarget => "already on Wisp",
-        })
+        match self {
+            Self::NotSelected => f.write_str("not selected"),
+            Self::Dangling => {
+                f.write_str("dangling (untagged); pass --include-dangling to copy it")
+            }
+            Self::DesktopSystem => f.write_str("belongs to Docker Desktop itself"),
+            Self::OnTarget => f.write_str("already on Wisp"),
+            Self::TagTaken { tags } => write!(
+                f,
+                "Wisp has {} on another image; pass --overwrite to move the tag",
+                tags.join(", "),
+            ),
+        }
     }
 }
 
@@ -95,9 +107,17 @@ pub enum VolumeAction {
 pub enum VolumeSkip {
     NotSelected,
     Anonymous,
-    Driver { driver: String },
-    MountBacked { device: String },
-    InUse { containers: Vec<String> },
+    Driver {
+        driver: String,
+    },
+    MountBacked {
+        device: String,
+    },
+    InUse {
+        containers: Vec<String>,
+    },
+    /// The source has no image for a helper container, and the migration never adds one.
+    NoSourceImage,
     ExistsOnTarget,
     AlreadyMigrated,
 }
@@ -118,6 +138,10 @@ impl fmt::Display for VolumeSkip {
                 f,
                 "in use by running container {}; stop it, or pass --include-in-use",
                 containers.join(", "),
+            ),
+            Self::NoSourceImage => f.write_str(
+                "the source has no image to read it through, and the migration never adds one \
+                 there; pull any small image on it (`docker pull busybox`) and run again",
             ),
             Self::ExistsOnTarget => {
                 f.write_str("a volume of this name exists on Wisp; pass --overwrite to replace it")
@@ -164,6 +188,10 @@ pub enum PlanWarning {
         operating_system: String,
     },
     ContainerdStore,
+    /// Below API 1.48 `/images/get` cannot pick one platform of a multi-platform image.
+    NoPlatformSelection {
+        api_version: String,
+    },
     VolumeInUse {
         volume: String,
         containers: Vec<String>,
@@ -180,6 +208,12 @@ impl fmt::Display for PlanWarning {
             Self::ContainerdStore => f.write_str(
                 "the source keeps images in containerd's store, so image IDs differ on Wisp; \
                  images already on Wisp are matched by tag and digest",
+            ),
+            Self::NoPlatformSelection { api_version } => write!(
+                f,
+                "the source speaks API {api_version}, too old to export one platform of a \
+                 multi-platform image; such images fail when other platforms are missing \
+                 locally",
             ),
             Self::VolumeInUse { volume, containers } => write!(
                 f,
@@ -201,6 +235,8 @@ pub struct Plan {
     pub containers: Vec<Container>,
     pub compose_projects: Vec<ComposeProject>,
     pub warnings: Vec<PlanWarning>,
+    /// `--overwrite`: the run may also move tags it finds taken only after planning.
+    pub overwrite: bool,
 }
 
 impl Plan {
@@ -228,13 +264,18 @@ impl Plan {
         }
         if source.info.containerd_store {
             warnings.push(PlanWarning::ContainerdStore);
+            if !source.info.api_at_least(1, 48) {
+                warnings.push(PlanWarning::NoPlatformSelection {
+                    api_version: source.info.api_version.clone(),
+                });
+            }
         }
         let mut images: Vec<ImagePlan> = source
             .images
             .iter()
             .map(|image| ImagePlan {
                 image: image.clone(),
-                action: image_action(image, source, target, selection),
+                action: image_action(image, source, target, state, selection),
             })
             .collect();
         images.sort_by_key(|plan| plan.image.display_name());
@@ -243,7 +284,7 @@ impl Plan {
             .iter()
             .map(|volume| {
                 let running = source.running_users(&volume.name);
-                let action = volume_action(volume, &running, target, state, selection);
+                let action = volume_action(volume, &running, source, target, state, selection);
                 let in_use_by = if matches!(action, VolumeAction::Skip { .. }) {
                     Vec::new()
                 } else {
@@ -277,6 +318,7 @@ impl Plan {
             containers: standalone.into_iter().cloned().collect(),
             compose_projects: compose_projects(&composed),
             warnings,
+            overwrite: selection.overwrite,
         })
     }
 
@@ -323,6 +365,7 @@ fn image_action(
     image: &Image,
     source: &Inventory,
     target: &Inventory,
+    state: &MigrationState,
     selection: &Selection,
 ) -> ImageAction {
     let skip = |reason| ImageAction::Skip { reason };
@@ -336,36 +379,59 @@ fn image_action(
         return skip(ImageSkip::Dangling);
     }
     let same_ids = !source.info.containerd_store && !target.info.containerd_store;
-    if same_ids && let Some(present) = target.image(&image.id) {
-        let missing: Vec<String> = image
-            .tags()
-            .filter(|tag| !present.tags().any(|t| t == *tag))
-            .map(str::to_owned)
-            .collect();
-        return if missing.is_empty() {
-            skip(ImageSkip::OnTarget)
-        } else {
-            ImageAction::Tag { tags: missing }
-        };
-    }
-    if !same_ids && !image.is_dangling() {
-        let tags_present = image.tags().all(|tag| target.has_tag(tag));
-        let digests_shared = target.images.iter().any(|other| {
-            other
+    let loaded_as = state
+        .images
+        .get(&image.id)
+        .filter(|record| record.status == ItemStatus::Done)
+        .and_then(|record| record.target_id.as_deref());
+    let same_image = |other: &Image| {
+        if same_ids {
+            return other.id == image.id;
+        }
+        loaded_as == Some(other.id.as_str())
+            || other
                 .repo_digests
                 .iter()
                 .any(|d| image.repo_digests.contains(d))
-        });
-        if tags_present && digests_shared {
-            return skip(ImageSkip::OnTarget);
-        }
+    };
+    let taken: Vec<String> = image
+        .tags()
+        .filter(|tag| {
+            target
+                .image_with_tag(tag)
+                .is_some_and(|other| !same_image(other))
+        })
+        .map(str::to_owned)
+        .collect();
+    if !taken.is_empty() && !selection.overwrite {
+        return skip(ImageSkip::TagTaken { tags: taken });
     }
-    ImageAction::Copy
+    let present = if same_ids {
+        target.image(&image.id)
+    } else {
+        target.images.iter().find(|other| same_image(other))
+    };
+    match present {
+        Some(present) => {
+            let missing: Vec<String> = image
+                .tags()
+                .filter(|tag| !present.tags().any(|t| t == *tag))
+                .map(str::to_owned)
+                .collect();
+            match (missing.is_empty(), same_ids) {
+                (true, _) => skip(ImageSkip::OnTarget),
+                (false, true) => ImageAction::Tag { tags: missing },
+                (false, false) => ImageAction::Copy,
+            }
+        }
+        None => ImageAction::Copy,
+    }
 }
 
 fn volume_action(
     volume: &Volume,
     running: &[String],
+    source: &Inventory,
     target: &Inventory,
     state: &MigrationState,
     selection: &Selection,
@@ -392,16 +458,22 @@ fn volume_action(
             containers: running.to_vec(),
         });
     }
-    if target.volume(&volume.name).is_none() {
-        return VolumeAction::Copy;
+    if source.images.is_empty() {
+        return skip(VolumeSkip::NoSourceImage);
     }
-    match state.volumes.get(&volume.name) {
-        Some(record) if record.created_by_migration && record.status != ItemStatus::Done => {
-            VolumeAction::Replace { resume: true }
-        }
+    let Some(existing) = target.volume(&volume.name) else {
+        return VolumeAction::Copy;
+    };
+    let owned = state.owns_volume(existing);
+    let done = state
+        .volumes
+        .get(&volume.name)
+        .is_some_and(|record| record.status == ItemStatus::Done);
+    match (owned, done) {
+        (true, false) => VolumeAction::Replace { resume: true },
         _ if selection.overwrite => VolumeAction::Replace { resume: false },
-        Some(record) if record.created_by_migration => skip(VolumeSkip::AlreadyMigrated),
-        _ => skip(VolumeSkip::ExistsOnTarget),
+        (true, true) => skip(VolumeSkip::AlreadyMigrated),
+        (false, _) => skip(VolumeSkip::ExistsOnTarget),
     }
 }
 
@@ -446,6 +518,8 @@ mod tests {
             operating_system: "Docker Desktop".to_owned(),
             os_type: "linux".to_owned(),
             server_version: "24.0.7".to_owned(),
+            api_version: "1.43".to_owned(),
+            arch: "amd64".to_owned(),
             containerd_store: false,
         }
     }
@@ -530,7 +604,7 @@ mod tests {
             ],
             Vec::new(),
         );
-        let state = MigrationState::new("DD");
+        let state = MigrationState::new("DD", "WISP");
         let plan = Plan::compute(&source, &target, &state, &Selection::default()).unwrap();
         assert_eq!(
             actions(&plan),
@@ -571,7 +645,13 @@ mod tests {
             volumes: Scope::Only(BTreeSet::from(["a".repeat(64)])),
             ..Selection::default()
         };
-        let plan = Plan::compute(&source, &target, &MigrationState::new("DD"), &selection).unwrap();
+        let plan = Plan::compute(
+            &source,
+            &target,
+            &MigrationState::new("DD", "WISP"),
+            &selection,
+        )
+        .unwrap();
         assert_eq!(
             actions(&plan),
             [
@@ -594,7 +674,13 @@ mod tests {
             volumes: Scope::Nothing,
             ..Selection::default()
         };
-        let plan = Plan::compute(&source, &target, &MigrationState::new("DD"), &nothing).unwrap();
+        let plan = Plan::compute(
+            &source,
+            &target,
+            &MigrationState::new("DD", "WISP"),
+            &nothing,
+        )
+        .unwrap();
         assert!(!plan.has_work());
     }
 
@@ -608,7 +694,7 @@ mod tests {
         plugin.driver = "rexray".to_owned();
         let mut source = inventory(
             "DD",
-            Vec::new(),
+            vec![image(&"1".repeat(64), &["alpine:latest"], 8)],
             vec![
                 volume("fresh", 100),
                 volume("busy", 50),
@@ -624,21 +710,31 @@ mod tests {
             container("db", true, &["busy"], None),
             container("old", false, &["fresh"], None),
         ];
+        let mut recreated = volume("recreated", 1);
+        recreated.created_at = Some("2026-12-05T09:00:00Z".to_owned());
+        source.volumes.push(volume("recreated", 1));
         let target = inventory(
             "WISP",
             Vec::new(),
-            vec![volume("mine", 1), volume("partial", 1), volume("done", 30)],
+            vec![
+                volume("mine", 1),
+                volume("partial", 1),
+                volume("done", 30),
+                recreated,
+            ],
         );
-        let mut state = MigrationState::new("DD");
+        let mut state = MigrationState::new("DD", "WISP");
         for (name, status) in [
             ("partial", ItemStatus::InProgress),
             ("done", ItemStatus::Done),
+            ("recreated", ItemStatus::InProgress),
         ] {
             state.volumes.insert(
                 name.to_owned(),
                 VolumeRecord {
                     status,
                     created_by_migration: true,
+                    target_created_at: volume(name, 1).created_at,
                     bytes: 0,
                     manifest: None,
                     error: None,
@@ -672,9 +768,13 @@ mod tests {
                     }),
                 ),
                 ("partial".to_owned(), VolumeAction::Replace { resume: true }),
+                (
+                    "recreated".to_owned(),
+                    skip_volume(VolumeSkip::ExistsOnTarget),
+                ),
             ],
         );
-        assert_eq!(plan.bytes_to_copy(), 120);
+        assert_eq!(plan.bytes_to_copy(), 120 + 8);
 
         let eager = Selection {
             include_in_use: true,
@@ -718,7 +818,7 @@ mod tests {
         let plan = Plan::compute(
             &source,
             &target,
-            &MigrationState::new("DD"),
+            &MigrationState::new("DD", "WISP"),
             &Selection::default(),
         )
         .unwrap();
@@ -741,7 +841,7 @@ mod tests {
     #[test]
     fn the_same_engine_and_windows_engines_are_refused() {
         let source = inventory("SAME", Vec::new(), Vec::new());
-        let state = MigrationState::new("SAME");
+        let state = MigrationState::new("SAME", "SAME");
         assert!(matches!(
             Plan::compute(&source, &source, &state, &Selection::default()),
             Err(MigrateError::SameEngine { .. }),
@@ -774,7 +874,7 @@ mod tests {
         let plan = Plan::compute(
             &source,
             &target,
-            &MigrationState::new("DD"),
+            &MigrationState::new("DD", "WISP"),
             &Selection::default(),
         )
         .unwrap();
@@ -782,9 +882,130 @@ mod tests {
             actions(&plan),
             [
                 ("alpine:latest".to_owned(), skip_image(ImageSkip::OnTarget)),
-                ("app:1".to_owned(), ImageAction::Copy),
+                (
+                    "app:1".to_owned(),
+                    skip_image(ImageSkip::TagTaken {
+                        tags: vec!["app:1".to_owned()],
+                    }),
+                ),
             ],
         );
         assert!(plan.warnings.contains(&PlanWarning::ContainerdStore));
+    }
+    #[test]
+    fn a_tag_on_another_target_image_needs_overwrite() {
+        let source = inventory(
+            "DD",
+            vec![
+                image(&"1".repeat(64), &["app:1", "app:latest"], 8),
+                image(&"2".repeat(64), &["tool:1", "tool:2"], 8),
+            ],
+            Vec::new(),
+        );
+        let target = inventory(
+            "WISP",
+            vec![
+                image(&"9".repeat(64), &["app:latest"], 8),
+                image(&"2".repeat(64), &["tool:1"], 8),
+                image(&"8".repeat(64), &["tool:2"], 8),
+            ],
+            Vec::new(),
+        );
+        let state = MigrationState::new("DD", "WISP");
+        let plan = Plan::compute(&source, &target, &state, &Selection::default()).unwrap();
+        assert_eq!(
+            actions(&plan),
+            [
+                (
+                    "app:1".to_owned(),
+                    skip_image(ImageSkip::TagTaken {
+                        tags: vec!["app:latest".to_owned()],
+                    }),
+                ),
+                (
+                    "tool:1".to_owned(),
+                    skip_image(ImageSkip::TagTaken {
+                        tags: vec!["tool:2".to_owned()],
+                    }),
+                ),
+            ],
+        );
+        assert!(!plan.has_work());
+        let overwrite = Selection {
+            overwrite: true,
+            ..Selection::default()
+        };
+        let plan = Plan::compute(&source, &target, &state, &overwrite).unwrap();
+        assert_eq!(
+            actions(&plan),
+            [
+                ("app:1".to_owned(), ImageAction::Copy),
+                (
+                    "tool:1".to_owned(),
+                    ImageAction::Tag {
+                        tags: vec!["tool:2".to_owned()],
+                    },
+                ),
+            ],
+        );
+        assert!(plan.overwrite);
+    }
+
+    #[test]
+    fn a_source_without_images_skips_its_volumes() {
+        let source = inventory("DD", Vec::new(), vec![volume("pgdata", 10)]);
+        let target = inventory("WISP", Vec::new(), Vec::new());
+        let plan = Plan::compute(
+            &source,
+            &target,
+            &MigrationState::new("DD", "WISP"),
+            &Selection::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            volume_actions(&plan),
+            [("pgdata".to_owned(), skip_volume(VolumeSkip::NoSourceImage))],
+        );
+        assert!(!plan.has_work());
+        assert!(
+            VolumeSkip::NoSourceImage
+                .to_string()
+                .contains("docker pull"),
+        );
+    }
+
+    #[test]
+    fn a_containerd_image_loaded_before_is_recognized_by_its_recorded_target_id() {
+        let mut source = inventory(
+            "DD",
+            vec![image(&"9".repeat(64), &["built:1"], 8)],
+            Vec::new(),
+        );
+        source.info.containerd_store = true;
+        let target = inventory(
+            "WISP",
+            vec![image(&"7".repeat(64), &["built:1"], 8)],
+            Vec::new(),
+        );
+        let mut state = MigrationState::new("DD", "WISP");
+        let plan = Plan::compute(&source, &target, &state, &Selection::default()).unwrap();
+        assert!(matches!(
+            plan.images[0].action,
+            ImageAction::Skip {
+                reason: ImageSkip::TagTaken { .. },
+            },
+        ));
+        state.images.insert(
+            format!("sha256:{}", "9".repeat(64)),
+            crate::state::ImageRecord {
+                status: ItemStatus::Done,
+                refs: vec!["built:1".to_owned()],
+                bytes: 8,
+                target_id: Some(format!("sha256:{}", "7".repeat(64))),
+                error: None,
+            },
+        );
+        let plan = Plan::compute(&source, &target, &state, &Selection::default()).unwrap();
+        assert_eq!(plan.images[0].action, skip_image(ImageSkip::OnTarget));
     }
 }

@@ -1,5 +1,7 @@
 //! GH-57 end to end: `wisp migrate` copies images and volumes from a second Wisp engine that
 //! stands in for Docker Desktop's (both speak the Docker API), into a test Wisp engine.
+//! GH-95: the source's image, volume and container lists stay byte-identical, also when its
+//! only image declares a `VOLUME` (TC-1) and when it has no image at all (TC-3).
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
@@ -22,6 +24,10 @@ const PERM_VOLUME: &str = "wisp-test-mig-perm";
 const BUSY_VOLUME: &str = "wisp-test-mig-busy";
 const BIG_VOLUME: &str = "wisp-test-mig-big";
 const BIG_IMAGE: &str = "wisp-test-mig-big:latest";
+const NO_IMAGE_VOLUME: &str = "wisp-test-mig-tc3";
+const VOLUME_IMAGE_VOLUME: &str = "wisp-test-mig-tc1";
+const VOLUME_IMAGE: &str = "wisp-test-mig-volimg:latest";
+const CONTRACT_CONTAINER: &str = "wisp-test-mig-contract";
 /// Directory sizes are left out: ext4 sizes a directory by how its entries were added.
 const CHECKSUM_SCRIPT: &str = "cd /v && find . -exec stat -c '%n %F %a %u:%g %N' {} + | sort \
                                && find . -type f -exec sha256sum {} + | sort";
@@ -211,6 +217,40 @@ impl Docker<'_> {
         self.run(args).lines().map(str::to_owned).collect()
     }
 
+    /// `docker image ls`, `volume ls` and `ps -a` in formats without relative times, so two
+    /// snapshots of an unchanged engine are byte-identical.
+    fn lists(&self) -> String {
+        [
+            self.run(&[
+                "image",
+                "ls",
+                "-a",
+                "--no-trunc",
+                "--digests",
+                "--format",
+                "{{.ID}} {{.Repository}}:{{.Tag}} {{.Digest}} {{.Size}}",
+            ]),
+            self.run(&[
+                "volume",
+                "ls",
+                "--format",
+                "{{.Driver}} {{.Name}} {{.Scope}}",
+            ]),
+            self.run(&[
+                "ps",
+                "-a",
+                "--no-trunc",
+                "--format",
+                "{{.ID}} {{.Names}} {{.Image}} {{.State}} {{.Mounts}}",
+            ]),
+        ]
+        .join("---\n")
+    }
+
+    fn volume_names(&self) -> BTreeSet<String> {
+        self.lines(&["volume", "ls", "-q"])
+    }
+
     fn helpers_left(&self) -> String {
         let containers = self.run(&[
             "ps",
@@ -360,23 +400,132 @@ fn seed(source: &Docker) {
     ]);
 }
 
-fn source_snapshot(
-    source: &Docker,
-) -> (
-    BTreeSet<String>,
-    BTreeSet<String>,
-    BTreeSet<String>,
-    Vec<String>,
-) {
+fn source_snapshot(source: &Docker) -> (String, Vec<String>) {
     (
-        source.image_ids(),
-        source.lines(&["volume", "ls", "--format", "{{.Name}}"]),
-        source.lines(&["ps", "-a", "--format", "{{.ID}} {{.Names}} {{.State}}"]),
+        source.lists(),
         [DATA_VOLUME, PERM_VOLUME]
             .into_iter()
             .map(|v| source.checksums(v))
             .collect(),
     )
+}
+
+/// TC-3: a source without images. Its volume is skipped, and no image is added to it.
+fn source_without_images(src: &Docker, wisp: &Wisp) {
+    src.run(&["volume", "create", NO_IMAGE_VOLUME]);
+    let before = src.lists();
+    assert_eq!(src.run(&["image", "ls", "-aq"]).trim(), "");
+    let plan = wisp.json(&["--dry-run", "--no-settings"]);
+    let volume = plan["plan"]["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["volume"]["name"] == NO_IMAGE_VOLUME)
+        .unwrap()
+        .clone();
+    assert_eq!(volume["action"], "skip", "{volume}");
+    assert_eq!(volume["reason"]["kind"], "no_source_image", "{volume}");
+    let run = wisp.json(&["--yes", "--no-settings", "--volume", NO_IMAGE_VOLUME]);
+    assert_eq!(run["report"]["volumes"]["items"], 0, "{run:#}");
+    let after = src.lists();
+    assert_eq!(after, before, "TC-3: the source lists are byte-identical");
+    assert_eq!(
+        src.run(&["image", "ls", "-aq"]).trim(),
+        "",
+        "TC-3: still no image",
+    );
+    eprintln!("TC-3 source lists before and after:\n{after}");
+    src.run(&["volume", "rm", NO_IMAGE_VOLUME]);
+}
+
+/// TC-1: the source's only image declares a `VOLUME`. First moby's own behavior that the fix
+/// relies on, then a migration that leaves both engines without an anonymous volume.
+fn source_with_a_volume_image(src: &Docker, dst: &Docker, wisp: &Wisp, scratch: &Path) {
+    src.run(&["pull", "-q", "alpine:3.21"]);
+    src.sh(
+        VOLUME_IMAGE_VOLUME,
+        "echo hi > /v/a && mkdir /v/d && chown 999:999 /v/d && chmod 0750 /v/d && echo ok",
+    );
+    let checksums = src.checksums(VOLUME_IMAGE_VOLUME);
+    src.run(&["image", "rm", "alpine:3.21"]);
+    let empty_tar = scratch.join("empty.tar");
+    std::fs::write(&empty_tar, [0u8; 1024]).unwrap();
+    src.run(&[
+        "import",
+        "--change",
+        "VOLUME /data",
+        empty_tar.to_str().unwrap(),
+        VOLUME_IMAGE,
+    ]);
+
+    let volumes = src.volume_names();
+    let mount = format!("type=volume,src={VOLUME_IMAGE_VOLUME},dst=/wisp-vol,readonly");
+    src.run(&[
+        "create",
+        "--name",
+        CONTRACT_CONTAINER,
+        "--mount",
+        &mount,
+        VOLUME_IMAGE,
+        "/none",
+    ]);
+    let with_anonymous = src.volume_names();
+    assert_eq!(
+        with_anonymous.len(),
+        volumes.len() + 1,
+        "moby creates an anonymous volume for an uncovered VOLUME: {with_anonymous:?}",
+    );
+    src.run(&["rm", "-v", CONTRACT_CONTAINER]);
+    assert_eq!(
+        src.volume_names(),
+        volumes,
+        "v=true removes the anonymous volume and keeps the one mounted by name",
+    );
+    src.run(&[
+        "create",
+        "--name",
+        CONTRACT_CONTAINER,
+        "--tmpfs",
+        "/data",
+        "--mount",
+        &mount,
+        VOLUME_IMAGE,
+        "/none",
+    ]);
+    assert_eq!(
+        src.volume_names(),
+        volumes,
+        "a tmpfs over the VOLUME path creates no anonymous volume",
+    );
+    src.run(&["rm", CONTRACT_CONTAINER]);
+
+    let before = src.lists();
+    let target_volumes = dst.volume_names();
+    let started = Instant::now();
+    let run = wisp.json(&[
+        "--yes",
+        "--no-settings",
+        "--no-images",
+        "--volume",
+        VOLUME_IMAGE_VOLUME,
+    ]);
+    assert_eq!(run["report"]["volumes"]["items"], 1, "{run:#}");
+    eprintln!("TC-1 migrated one volume in {:?}", started.elapsed());
+    let after = src.lists();
+    assert_eq!(after, before, "TC-1: the source lists are byte-identical");
+    eprintln!("TC-1 source lists before and after:\n{after}");
+    let mut expected = target_volumes;
+    expected.insert(VOLUME_IMAGE_VOLUME.to_owned());
+    assert_eq!(
+        dst.volume_names(),
+        expected,
+        "TC-1: the target only gained the migrated volume",
+    );
+    assert_eq!(src.helpers_left(), "");
+    assert_eq!(dst.helpers_left(), "");
+    assert_eq!(dst.checksums(VOLUME_IMAGE_VOLUME), checksums);
+    dst.run(&["image", "rm", "alpine:3.21"]);
+    src.run(&["image", "rm", VOLUME_IMAGE]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -414,17 +563,20 @@ async fn migrate_between_two_test_engines() {
         host: target.host(),
         config: docker_config.path(),
     };
-    let started = Instant::now();
-    seed(&src);
-    eprintln!("seeded the source in {:?}", started.elapsed());
-    let before = source_snapshot(&src);
-
     let wisp = Wisp {
         target: &target,
         source_host: source.host(),
         docker_config: docker_config.path(),
         fixtures: Path::new(env!("CARGO_MANIFEST_DIR")).join("../wisp-migrate/fixtures"),
     };
+    source_without_images(&src, &wisp);
+    let scratch = tempfile::tempdir().unwrap();
+    source_with_a_volume_image(&src, &dst, &wisp, scratch.path());
+
+    let started = Instant::now();
+    seed(&src);
+    eprintln!("seeded the source in {:?}", started.elapsed());
+    let before = source_snapshot(&src);
 
     let plan = wisp.json(&["--dry-run"]);
     let actions: Vec<(String, String)> = plan["plan"]["volumes"]
@@ -508,6 +660,14 @@ async fn migrate_between_two_test_engines() {
     }
     for volume in again["plan"]["volumes"].as_array().unwrap() {
         assert_eq!(volume["action"], "skip", "{volume}");
+        if [DATA_VOLUME, PERM_VOLUME, VOLUME_IMAGE_VOLUME]
+            .contains(&volume["volume"]["name"].as_str().unwrap())
+        {
+            assert_eq!(
+                volume["reason"]["kind"], "already_migrated",
+                "the CreatedAt recorded at creation still matches: {volume}",
+            );
+        }
     }
 
     src.sh(

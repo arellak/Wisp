@@ -1,5 +1,6 @@
 //! `wisp migrate`: copies images, volumes and settings from Docker Desktop (GH-57). It shows
-//! the plan first and only reads from Docker Desktop's engine and files.
+//! the plan first and only reads from Docker Desktop's engine and files. One run at a time:
+//! a run holds the lock in Wisp's migration directory from the plan to the report.
 
 pub mod render;
 
@@ -17,12 +18,12 @@ use serde_json::{Map, Value};
 use wisp_agent_proto::daemon::ApplyMode;
 use wisp_core::EngineState;
 use wisp_migrate::{
-    Engine, Host, Migration, MigrationState, Plan, Progress, Report, Selection, StateFile,
+    Engine, Host, Migration, Plan, Progress, Report, Selection, StateFile,
     endpoint::DESKTOP_LINUX_ENGINE,
     notes::{self, ClientConfig, Note},
     plan::Scope,
     run::new_run_id,
-    settings::{Applied, SettingsPlan, parse_object},
+    settings::{Applied, ConfigKey, SettingsPlan, parse_object},
 };
 
 use crate::{
@@ -69,10 +70,10 @@ pub struct MigrateArgs {
     /// Also copy volumes that running containers use; the copy may be inconsistent
     #[arg(long)]
     pub include_in_use: bool,
-    /// Replace volumes that already exist on Wisp
+    /// Replace volumes that already exist on Wisp, and move tags Wisp gives to other images
     #[arg(long)]
     pub overwrite: bool,
-    /// Forget what earlier runs recorded and start over
+    /// Forget what earlier runs recorded, even a damaged record, and start over
     #[arg(long)]
     pub fresh: bool,
     /// Docker Desktop's settings file [default: %APPDATA%\Docker\settings-store.json, else settings.json]
@@ -113,8 +114,8 @@ struct PlanOutput<'a> {
 #[derive(Debug, Serialize)]
 struct RunOutput<'a> {
     report: &'a Report,
-    settings_changed: Vec<String>,
-    settings_kept: Vec<String>,
+    settings_changed: Vec<ConfigKey>,
+    settings_kept: Vec<ConfigKey>,
     notes: &'a [Note],
 }
 
@@ -140,8 +141,16 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
     let target_inventory = target.inventory().await?;
 
     let state_file = StateFile::in_data_dir(&session.paths.data_dir);
-    let state =
-        MigrationState::for_source(state_file.load()?, &source_inventory.info.id, args.fresh)?;
+    let _lock = if args.dry_run {
+        None
+    } else {
+        Some(state_file.lock()?)
+    };
+    let state = state_file.open(
+        &source_inventory.info.id,
+        &target_inventory.info.id,
+        args.fresh,
+    )?;
     let plan = Plan::compute(
         &source_inventory,
         &target_inventory,

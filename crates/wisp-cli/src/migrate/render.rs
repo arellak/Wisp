@@ -8,7 +8,7 @@ use wisp_migrate::{
     notes::Note,
     plan::{ImageAction, VolumeAction},
     run::{ItemKind, Outcome},
-    settings::{Applied, SettingOutcome, SettingsPlan},
+    settings::{Applied, ConfigKey, SettingOutcome, SettingsPlan},
 };
 
 use crate::output::{Painter, Tone};
@@ -265,6 +265,10 @@ pub fn finished(kind: ItemKind, name: &str, outcome: &Outcome, painter: Painter)
             painter.paint(Tone::Good, "tagged"),
             tags.join(", "),
         ),
+        Outcome::Skipped { reason } => format!(
+            "{} {kind} {name}: {reason}\n",
+            painter.paint(Tone::Warn, "skipped"),
+        ),
         Outcome::Failed { error } => format!(
             "{} {kind} {name}: {error}\n",
             painter.paint(Tone::Bad, "failed"),
@@ -279,6 +283,13 @@ pub fn progress(name: &str, bytes: u64, expected: Option<u64>) -> String {
         }
         _ => format!("  {name}: {}", size(bytes)),
     }
+}
+
+fn keys(keys: &[ConfigKey]) -> String {
+    keys.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn report(
@@ -313,13 +324,13 @@ pub fn report(
         if applied.changed.is_empty() {
             let _ = writeln!(out, "  settings: nothing changed");
         } else {
-            let _ = writeln!(out, "  settings: set {}", applied.changed.join(", "));
+            let _ = writeln!(out, "  settings: set {}", keys(&applied.changed));
         }
         if !applied.kept.is_empty() {
             let _ = writeln!(
                 out,
                 "  settings: kept Wisp's value of {}",
-                applied.kept.join(", "),
+                keys(&applied.kept),
             );
         }
         if restart_hint {
@@ -381,6 +392,15 @@ mod tests {
         assert_eq!(
             progress("pgdata", 1024, Some(2048)),
             "  pgdata: 1.0KiB of about 2.0KiB"
+        );
+        let skipped = Outcome::Skipped {
+            reason: wisp_migrate::run::SkipReason::Volume(
+                wisp_migrate::plan::VolumeSkip::ExistsOnTarget,
+            ),
+        };
+        assert!(
+            finished(ItemKind::Volume, "pgdata", &skipped, Painter::plain())
+                .starts_with("skipped volume pgdata: a volume of this name exists on Wisp"),
         );
         assert_eq!(rate(1, Duration::ZERO), "-");
         assert_eq!(size(132_193_832_960), "123.1GiB");

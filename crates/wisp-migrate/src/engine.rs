@@ -5,7 +5,10 @@ use std::{
 
 use bollard::{
     Docker,
-    models::{ContainerSummary, ContainerSummaryStateEnum, ImageSummary, SystemInfo},
+    models::{
+        ContainerSummary, ContainerSummaryStateEnum, ImageInspect, ImageSummary, SystemInfo,
+        SystemVersion,
+    },
     query_parameters::{
         InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions, ListVolumesOptions,
         RemoveContainerOptions, RemoveImageOptions,
@@ -74,7 +77,12 @@ impl Engine {
                 host: self.host.to_string(),
                 source,
             })?;
-        Ok(engine_info(info))
+        let version = self
+            .api
+            .version()
+            .await
+            .map_err(self.api_error("read the version"))?;
+        Ok(engine_info(info, version))
     }
 
     pub async fn inventory(&self) -> Result<Inventory, MigrateError> {
@@ -112,6 +120,7 @@ impl Engine {
                 driver: v.driver,
                 labels: v.labels.into_iter().collect(),
                 options: v.options.into_iter().collect(),
+                created_at: v.created_at,
             })
             .collect();
         let containers = self
@@ -130,21 +139,37 @@ impl Engine {
         })
     }
 
-    pub async fn has_image(&self, reference: &str) -> Result<bool, MigrateError> {
+    pub async fn inspect_image(
+        &self,
+        reference: &str,
+    ) -> Result<Option<ImageInspect>, MigrateError> {
         match self
             .api
             .inspect_image(reference, None::<InspectImageOptions>)
             .await
         {
-            Ok(_) => Ok(true),
+            Ok(image) => Ok(Some(image)),
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
-            }) => Ok(false),
+            }) => Ok(None),
             Err(source) => Err(self.api_error(format!("inspect image {reference}"))(source)),
         }
     }
 
-    /// Removes helper containers that an interrupted run left behind; never their volumes.
+    pub async fn inspect_volume(
+        &self,
+        name: &str,
+    ) -> Result<Option<bollard::models::Volume>, MigrateError> {
+        match self.api.inspect_volume(name).await {
+            Ok(volume) => Ok(Some(volume)),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(None),
+            Err(source) => Err(self.api_error(format!("inspect volume {name}"))(source)),
+        }
+    }
+
+    /// Removes helper containers and images that an interrupted run left behind.
     pub async fn remove_helpers(&self) -> Result<usize, MigrateError> {
         let filters = HashMap::from([("label".to_owned(), vec![MIGRATION_LABEL.to_owned()])]);
         let helpers = self
@@ -177,9 +202,11 @@ impl Engine {
         Ok(removed)
     }
 
+    /// `v=true` removes only the anonymous volumes the container itself caused; moby keeps
+    /// every volume mounted by name, which the copied volume always is.
     pub(crate) async fn remove_container(&self, id: &str) -> Result<(), MigrateError> {
         let options = RemoveContainerOptions {
-            v: false,
+            v: true,
             force: true,
             link: false,
         };
@@ -203,7 +230,7 @@ impl Engine {
     }
 }
 
-fn engine_info(info: SystemInfo) -> EngineInfo {
+fn engine_info(info: SystemInfo, version: SystemVersion) -> EngineInfo {
     let containerd_store = info.driver_status.iter().flatten().any(|pair| {
         pair.iter()
             .any(|value| value.contains("io.containerd.snapshotter"))
@@ -217,6 +244,8 @@ fn engine_info(info: SystemInfo) -> EngineInfo {
         operating_system: info.operating_system.unwrap_or_default(),
         os_type: info.os_type.unwrap_or_default(),
         server_version: info.server_version.unwrap_or_default(),
+        api_version: version.api_version.unwrap_or_default(),
+        arch: version.arch.unwrap_or_default(),
         containerd_store,
     }
 }

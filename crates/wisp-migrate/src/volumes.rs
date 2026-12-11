@@ -2,6 +2,11 @@
 //! never started: `GET /containers/{src}/archive` on the source, `PUT .../archive` on the
 //! target. No process runs in either engine. Without `copyUIDGID` the daemon keeps the
 //! numeric owners and modes from the tar, the volume root included.
+//!
+//! The source stays as it was: its helper is made from an image it already has, preferably
+//! one without `VOLUME`s; the `VOLUME`s of any other are covered with tmpfs mounts so that
+//! no anonymous volume is created, and the helper is removed with `v=true`, which removes
+//! anonymous volumes only. Nothing is ever imported into the source.
 
 use std::{
     collections::HashMap,
@@ -28,32 +33,43 @@ use crate::{
     MIGRATION_LABEL,
     engine::Engine,
     error::MigrateError,
-    inventory::Volume,
+    inventory::{Inventory, Volume},
     manifest::{ChunkReader, Manifest, manifest_of},
 };
 
 const MOUNT_DIR: &str = "wisp-vol";
 const HELPER_REPO: &str = "wisp-migrate-helper";
-/// A tar archive with no entries: `docker import` turns it into an empty image.
+/// A tar archive with no entries: `docker import` turns it into an empty image on the target.
 const EMPTY_TAR: [u8; 1024] = [0; 1024];
 
 /// The image helper containers are created from. Containers that never start need no
-/// usable root filesystem, so any local image serves; an engine without images gets an
-/// empty imported one, removed again afterwards.
+/// usable root filesystem, so any local image serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperImage {
     pub reference: String,
+    /// The image's `VOLUME` paths, which the helper covers with tmpfs mounts.
+    pub covered: Vec<String>,
+    /// Imported by this run, on the target only, and removed again afterwards.
     pub imported: bool,
 }
 
 impl HelperImage {
-    pub async fn prepare(engine: &Engine, run_id: &str) -> Result<Self, MigrateError> {
+    /// An image the source already has. The source is only read, so without one its volumes
+    /// cannot be copied.
+    pub async fn on_source(engine: &Engine) -> Result<Self, MigrateError> {
         let inventory = engine.inventory().await?;
-        if let Some(image) = inventory.smallest_image() {
-            return Ok(Self {
-                reference: image.id.clone(),
-                imported: false,
-            });
+        Self::pick(engine, &inventory)
+            .await?
+            .ok_or(MigrateError::NoHelperImage)
+    }
+
+    /// An image of the target without `VOLUME`s, else an empty one imported for this run.
+    pub async fn on_target(engine: &Engine, run_id: &str) -> Result<Self, MigrateError> {
+        let inventory = engine.inventory().await?;
+        if let Some(helper) = Self::pick(engine, &inventory).await?
+            && helper.covered.is_empty()
+        {
+            return Ok(helper);
         }
         let tag = format!("run-{run_id}");
         let options = CreateImageOptions {
@@ -75,8 +91,36 @@ impl HelperImage {
             .map_err(engine.api_error("import the helper image"))?;
         Ok(Self {
             reference: format!("{HELPER_REPO}:{tag}"),
+            covered: Vec::new(),
             imported: true,
         })
+    }
+
+    /// The smallest image without `VOLUME`s, else the smallest image at all.
+    async fn pick(engine: &Engine, inventory: &Inventory) -> Result<Option<Self>, MigrateError> {
+        let mut fallback = None;
+        for image in inventory.images_by_size() {
+            let Some(inspected) = engine.inspect_image(&image.id).await? else {
+                continue;
+            };
+            let covered: Vec<String> = inspected
+                .config
+                .and_then(|config| config.volumes)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|path| path.trim_end_matches('/') != format!("/{MOUNT_DIR}"))
+                .collect();
+            let helper = Self {
+                reference: image.id.clone(),
+                covered,
+                imported: false,
+            };
+            if helper.covered.is_empty() {
+                return Ok(Some(helper));
+            }
+            fallback.get_or_insert(helper);
+        }
+        Ok(fallback)
     }
 
     pub async fn release(&self, engine: &Engine) -> Result<(), MigrateError> {
@@ -85,6 +129,26 @@ impl HelperImage {
         }
         Ok(())
     }
+}
+
+/// How the target volume may be prepared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prepare<'a> {
+    /// The volume must not exist yet.
+    New,
+    /// Replace the volume an earlier run created, if it is still that one.
+    Resume { created_at: Option<&'a str> },
+    /// `--overwrite`: replace whatever is there.
+    Overwrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prepared {
+    Created {
+        created_at: Option<String>,
+    },
+    /// A volume of the name is on the target and is not the migration's to replace.
+    Exists,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,9 +166,25 @@ pub struct VolumeJob<'a> {
 }
 
 impl VolumeJob<'_> {
-    /// Creates the volume on the target with the source's driver options and labels, after
-    /// removing an existing one when `replace`.
-    pub async fn create_target(&self, volume: &Volume, replace: bool) -> Result<(), MigrateError> {
+    /// Creates the volume on the target with the source's driver options and labels. The
+    /// target is inspected right before, because creating an existing volume succeeds and
+    /// would hand over a volume the user made after the plan.
+    pub async fn prepare_target(
+        &self,
+        volume: &Volume,
+        mode: Prepare<'_>,
+    ) -> Result<Prepared, MigrateError> {
+        let existing = self.target.inspect_volume(&volume.name).await?;
+        let replace = match (mode, existing) {
+            (_, None) => false,
+            (Prepare::New, Some(_)) => return Ok(Prepared::Exists),
+            (Prepare::Resume { created_at }, Some(found))
+                if created_at.is_none() || found.created_at.as_deref() != created_at =>
+            {
+                return Ok(Prepared::Exists);
+            }
+            (Prepare::Resume { .. } | Prepare::Overwrite, Some(_)) => true,
+        };
         if replace {
             self.target
                 .api
@@ -115,7 +195,8 @@ impl VolumeJob<'_> {
                         .api_error(format!("remove volume {}", volume.name)),
                 )?;
         }
-        self.target
+        let created = self
+            .target
             .api
             .create_volume(VolumeCreateRequest {
                 name: Some(volume.name.clone()),
@@ -129,10 +210,12 @@ impl VolumeJob<'_> {
                 self.target
                     .api_error(format!("create volume {}", volume.name)),
             )?;
-        Ok(())
+        Ok(Prepared::Created {
+            created_at: created.created_at,
+        })
     }
 
-    /// Copies the data into the volume [`Self::create_target`] made and compares the
+    /// Copies the data into the volume [`Self::prepare_target`] made and compares the
     /// checksum manifests of both sides.
     pub async fn transfer(
         &self,
@@ -189,6 +272,13 @@ impl VolumeJob<'_> {
                     }),
                     ..Mount::default()
                 }]),
+                tmpfs: (!image.covered.is_empty()).then(|| {
+                    image
+                        .covered
+                        .iter()
+                        .map(|path| (path.clone(), String::new()))
+                        .collect()
+                }),
                 ..HostConfig::default()
             }),
             ..ContainerCreateBody::default()
@@ -268,8 +358,8 @@ impl VolumeJob<'_> {
         if source_manifest != target_manifest {
             return Err(MigrateError::Verify {
                 volume: volume.name.clone(),
-                source_manifest: source_manifest.to_string(),
-                target_manifest: target_manifest.to_string(),
+                source_manifest: Box::new(source_manifest),
+                target_manifest: Box::new(target_manifest),
             });
         }
         Ok(VolumeCopy {

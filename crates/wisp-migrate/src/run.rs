@@ -1,7 +1,11 @@
 //! Executes a [`Plan`]: images first, so the target has a base for its helper containers,
 //! then volumes. Every item's transition is saved to the state file before the next starts.
+//! The caller holds the [`crate::state::MigrationLock`] for the whole run.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    fmt,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use serde::Serialize;
 use tracing::warn;
@@ -9,10 +13,10 @@ use tracing::warn;
 use crate::{
     engine::Engine,
     error::MigrateError,
-    images,
-    plan::{ImageAction, Plan, VolumeAction},
+    images::{ImageJob, ImageOutcome},
+    plan::{ImageAction, ImageSkip, Plan, VolumeAction, VolumeSkip},
     state::{ImageRecord, ItemStatus, MigrationState, StateFile, VolumeRecord},
-    volumes::{HelperImage, VolumeJob},
+    volumes::{HelperImage, Prepare, Prepared, VolumeJob},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -33,9 +37,29 @@ pub enum Outcome {
     Tagged {
         tags: Vec<String>,
     },
+    /// The target changed after the plan, and the item is left alone.
+    Skipped {
+        reason: SkipReason,
+    },
     Failed {
         error: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum SkipReason {
+    Image(ImageSkip),
+    Volume(VolumeSkip),
+}
+
+impl fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Image(reason) => reason.fmt(f),
+            Self::Volume(reason) => reason.fmt(f),
+        }
+    }
 }
 
 fn seconds<S: serde::Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
@@ -119,6 +143,12 @@ pub struct Migration<'a> {
     pub run_id: String,
 }
 
+fn failed(error: &MigrateError) -> Outcome {
+    Outcome::Failed {
+        error: error.to_string(),
+    }
+}
+
 pub fn new_run_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -169,8 +199,19 @@ impl Migration<'_> {
                 expected_bytes: (item.action == ImageAction::Copy).then_some(image.size),
             });
             let refs: Vec<String> = image.tags().map(str::to_owned).collect();
-            self.record_image(&image.id, ItemStatus::InProgress, &refs, 0, None)?;
+            let previous = self.state.images.get(&image.id).cloned();
+            self.record_image(&image.id, ItemStatus::InProgress, &refs, 0, None, None)?;
             let started = Instant::now();
+            let job = ImageJob {
+                source: self.source,
+                target: self.target,
+                same_ids: !plan.source.containerd_store && !plan.target.containerd_store,
+                overwrite: plan.overwrite,
+                platform: (plan.source.containerd_store
+                    && plan.source.api_at_least(1, 48)
+                    && !plan.target.arch.is_empty())
+                .then(|| plan.target.platform_json()),
+            };
             let result = match &item.action {
                 ImageAction::Copy => {
                     let on_bytes = |bytes| {
@@ -180,42 +221,55 @@ impl Migration<'_> {
                             bytes,
                         });
                     };
-                    images::copy_image(
-                        self.source,
-                        self.target,
-                        image,
-                        plan.source.containerd_store || plan.target.containerd_store,
-                        &on_bytes,
-                    )
-                    .await
-                    .map(|bytes| Outcome::Copied {
-                        bytes,
-                        elapsed: started.elapsed(),
-                    })
+                    job.copy(image, &on_bytes).await
                 }
-                ImageAction::Tag { tags } => images::tag_image(self.target, image, tags)
-                    .await
-                    .map(|()| Outcome::Tagged { tags: tags.clone() }),
+                ImageAction::Tag { tags } => job.tag(image, tags).await,
                 ImageAction::Skip { .. } => continue,
             };
             let outcome = match result {
-                Ok(outcome) => outcome,
-                Err(error) => Outcome::Failed {
-                    error: error.to_string(),
-                },
+                Ok(ImageOutcome::Copied { bytes, target_id }) => {
+                    let elapsed = started.elapsed();
+                    report.images.add(bytes, elapsed);
+                    self.record_image(
+                        &image.id,
+                        ItemStatus::Done,
+                        &refs,
+                        bytes,
+                        Some(target_id),
+                        None,
+                    )?;
+                    Outcome::Copied { bytes, elapsed }
+                }
+                Ok(ImageOutcome::Tagged { tags }) => {
+                    self.record_image(
+                        &image.id,
+                        ItemStatus::Done,
+                        &refs,
+                        0,
+                        Some(image.id.clone()),
+                        None,
+                    )?;
+                    Outcome::Tagged { tags }
+                }
+                Ok(ImageOutcome::Skipped(reason)) => {
+                    self.restore_image(&image.id, previous)?;
+                    Outcome::Skipped {
+                        reason: SkipReason::Image(reason),
+                    }
+                }
+                Err(error) => {
+                    let outcome = failed(&error);
+                    self.record_image(
+                        &image.id,
+                        ItemStatus::Failed,
+                        &refs,
+                        0,
+                        None,
+                        Some(&error.to_string()),
+                    )?;
+                    outcome
+                }
             };
-            match &outcome {
-                Outcome::Copied { bytes, elapsed } => {
-                    report.images.add(*bytes, *elapsed);
-                    self.record_image(&image.id, ItemStatus::Done, &refs, *bytes, None)?;
-                }
-                Outcome::Tagged { .. } => {
-                    self.record_image(&image.id, ItemStatus::Done, &refs, 0, None)?;
-                }
-                Outcome::Failed { error } => {
-                    self.record_image(&image.id, ItemStatus::Failed, &refs, 0, Some(error))?;
-                }
-            }
             observer(Progress::Finished {
                 kind: ItemKind::Image,
                 name: &name,
@@ -274,12 +328,28 @@ impl Migration<'_> {
                 target_image,
                 run_id: &run_id,
             };
-            let replace = matches!(item.action, VolumeAction::Replace { .. });
+            let previous = self.state.volumes.get(name).cloned();
+            let mode = match item.action {
+                VolumeAction::Replace { resume: true } => Prepare::Resume {
+                    created_at: previous
+                        .as_ref()
+                        .and_then(|record| record.target_created_at.as_deref()),
+                },
+                VolumeAction::Replace { resume: false } => Prepare::Overwrite,
+                _ => Prepare::New,
+            };
             let started = Instant::now();
-            let created = job.create_target(volume, replace).await;
-            let result = match created {
-                Ok(()) => {
-                    self.record_volume(name, ItemStatus::InProgress, true, 0, None, None)?;
+            let outcome = match job.prepare_target(volume, mode).await {
+                Ok(Prepared::Created { created_at }) => {
+                    let mut record = VolumeRecord {
+                        status: ItemStatus::InProgress,
+                        created_by_migration: true,
+                        target_created_at: created_at,
+                        bytes: 0,
+                        manifest: None,
+                        error: None,
+                    };
+                    self.record_volume(name, record.clone())?;
                     let on_bytes = |bytes| {
                         observer(Progress::Bytes {
                             kind: ItemKind::Volume,
@@ -287,39 +357,43 @@ impl Migration<'_> {
                             bytes,
                         });
                     };
-                    job.transfer(volume, &on_bytes).await
-                }
-                Err(error) => Err(error),
-            };
-            let created_by_migration = self.state.volume_created_by_migration(name);
-            let outcome = match result {
-                Ok(copy) => {
-                    self.record_volume(
-                        name,
-                        ItemStatus::Done,
-                        true,
-                        copy.bytes,
-                        Some(copy.manifest.digest),
-                        None,
-                    )?;
-                    let elapsed = started.elapsed();
-                    report.volumes.add(copy.bytes, elapsed);
-                    Outcome::Copied {
-                        bytes: copy.bytes,
-                        elapsed,
+                    match job.transfer(volume, &on_bytes).await {
+                        Ok(copy) => {
+                            record.status = ItemStatus::Done;
+                            record.bytes = copy.bytes;
+                            record.manifest = Some(copy.manifest.digest);
+                            self.record_volume(name, record)?;
+                            let elapsed = started.elapsed();
+                            report.volumes.add(copy.bytes, elapsed);
+                            Outcome::Copied {
+                                bytes: copy.bytes,
+                                elapsed,
+                            }
+                        }
+                        Err(error) => {
+                            record.status = ItemStatus::Failed;
+                            record.error = Some(error.to_string());
+                            self.record_volume(name, record)?;
+                            failed(&error)
+                        }
                     }
                 }
+                Ok(Prepared::Exists) => Outcome::Skipped {
+                    reason: SkipReason::Volume(VolumeSkip::ExistsOnTarget),
+                },
                 Err(error) => {
-                    let error = error.to_string();
-                    self.record_volume(
-                        name,
-                        ItemStatus::Failed,
-                        created_by_migration,
-                        0,
-                        None,
-                        Some(&error),
-                    )?;
-                    Outcome::Failed { error }
+                    let mut record = previous.unwrap_or(VolumeRecord {
+                        status: ItemStatus::Failed,
+                        created_by_migration: false,
+                        target_created_at: None,
+                        bytes: 0,
+                        manifest: None,
+                        error: None,
+                    });
+                    record.status = ItemStatus::Failed;
+                    record.error = Some(error.to_string());
+                    self.record_volume(name, record)?;
+                    failed(&error)
                 }
             };
             observer(Progress::Finished {
@@ -342,14 +416,9 @@ impl Migration<'_> {
     }
 
     async fn helpers(&self) -> Result<(HelperImage, HelperImage), MigrateError> {
-        let source = HelperImage::prepare(self.source, &self.run_id).await?;
-        match HelperImage::prepare(self.target, &self.run_id).await {
-            Ok(target) => Ok((source, target)),
-            Err(error) => {
-                let _ = source.release(self.source).await;
-                Err(error)
-            }
-        }
+        let source = HelperImage::on_source(self.source).await?;
+        let target = HelperImage::on_target(self.target, &self.run_id).await?;
+        Ok((source, target))
     }
 
     fn record_image(
@@ -358,6 +427,7 @@ impl Migration<'_> {
         status: ItemStatus,
         refs: &[String],
         bytes: u64,
+        target_id: Option<String>,
         error: Option<&str>,
     ) -> Result<(), MigrateError> {
         self.state.images.insert(
@@ -366,31 +436,27 @@ impl Migration<'_> {
                 status,
                 refs: refs.to_vec(),
                 bytes,
+                target_id,
                 error: error.map(str::to_owned),
             },
         );
         self.state_file.save(&self.state)
     }
 
-    fn record_volume(
+    fn restore_image(
         &mut self,
-        name: &str,
-        status: ItemStatus,
-        created_by_migration: bool,
-        bytes: u64,
-        manifest: Option<String>,
-        error: Option<&str>,
+        id: &str,
+        previous: Option<ImageRecord>,
     ) -> Result<(), MigrateError> {
-        self.state.volumes.insert(
-            name.to_owned(),
-            VolumeRecord {
-                status,
-                created_by_migration,
-                bytes,
-                manifest,
-                error: error.map(str::to_owned),
-            },
-        );
+        match previous {
+            Some(record) => self.state.images.insert(id.to_owned(), record),
+            None => self.state.images.remove(id),
+        };
+        self.state_file.save(&self.state)
+    }
+
+    fn record_volume(&mut self, name: &str, record: VolumeRecord) -> Result<(), MigrateError> {
+        self.state.volumes.insert(name.to_owned(), record);
         self.state_file.save(&self.state)
     }
 }
