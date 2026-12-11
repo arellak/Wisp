@@ -38,6 +38,14 @@ pub struct BuildDistroArgs {
     verify_reproducible: bool,
 }
 
+pub fn default_tarball() -> anyhow::Result<PathBuf> {
+    let root = workspace_root();
+    let versions = Versions::load(&root.join("distro").join("versions.toml"))?;
+    Ok(root
+        .join("dist")
+        .join(format!("wisp-distro-{}.tar.gz", versions.distro.version)))
+}
+
 pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
     ctrlc::set_handler(|| {
         if !INTERRUPTED.swap(true, Ordering::SeqCst) {

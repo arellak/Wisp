@@ -1,3 +1,4 @@
+mod agent_acceptance;
 mod check;
 mod distro;
 mod download;
@@ -25,6 +26,8 @@ enum Command {
     RoadmapSync(roadmap::SyncArgs),
     /// Download the pinned docker CLI bundle from cli/versions.toml into dist/
     FetchCli(fetch_cli::FetchCliArgs),
+    /// Run wisp-agent in a throwaway wisp-test-agent distro and check GH-23's acceptance criteria
+    AgentAcceptance(agent_acceptance::AgentAcceptanceArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -33,5 +36,6 @@ fn main() -> anyhow::Result<()> {
         Command::BuildDistro(args) => distro::run(args),
         Command::RoadmapSync(args) => roadmap::run(args),
         Command::FetchCli(args) => fetch_cli::run(args),
+        Command::AgentAcceptance(args) => agent_acceptance::run(args),
     }
 }

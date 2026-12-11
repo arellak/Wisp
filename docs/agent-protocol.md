@@ -104,3 +104,20 @@ The agent listens on `AF_VSOCK` `VMADDR_CID_ANY:<vsock_port>` and accepts only p
 - kind `D`: the agent compares the token in constant time, connects `/var/run/docker.sock` and splices both directions with 256 KiB buffers, forwarding half-close.
 - kind `H` (VM discovery): the agent answers `"WSPA" | len: u16 | JSON {protocol_version, agent_version, boot_id}` and closes.
 - A wrong magic, kind or token closes the connection without an answer.
+
+## What `wisp-agent serve` does in the guest
+
+On `config`:
+
+1. **Mounts.** It checks `/proc/self/mountinfo`: cgroup2 must be mounted at `/sys/fs/cgroup` (it mounts it when nothing is there and refuses a cgroup v1 mount), and `/run` must be a mount (it mounts a tmpfs otherwise). It creates `/etc/docker` and `/tmp` (mode 1777) when missing, and logs which `iptables` variant dockerd will use.
+2. **cgroups** ([ADR-012](adr/012-resource-limits-and-reclaim.md)). All paths are relative to the cgroup2 mount of the agent's own cgroup namespace.
+   - It writes `+cpu +memory +pids +io` to `/sys/fs/cgroup/cgroup.subtree_control`, **only for the controllers not yet enabled there**, once per start. On WSL that file belongs to the distro's own cgroup (`/wsl-user/distro-<N>`; the distro runs in its own cgroup namespace, measured on WSL 3.0.5), so it changes nothing for other distros. Under an own VM (ADR-013) it is the VM root.
+   - It kills whatever a previous agent left in `/wisp`, creates `/wisp`, `/wisp/engine` and `/wisp/containers`, enables the four controllers in `/wisp` and `/wisp/containers`, moves itself into `/wisp/engine` (containerd and dockerd inherit it), sets `memory.low` of `/wisp/engine` to 64 MiB and writes the limits from `config`.
+   - On shutdown it moves itself back to its original cgroup, writes `cgroup.kill` on `/wisp`, removes the subtree and disables exactly the controllers it enabled.
+   - runc (cgroupfs driver) additionally enables `cpuset`, `hugetlb` and `rdma` along the path to each container, including the root's `cgroup.subtree_control`. The agent leaves those; on WSL they disappear with the distro's cgroup when the distro stops.
+3. **daemon.json.** It renders `/etc/docker/daemon.json` from its defaults (the same as the image's file), the `engine.daemon` overrides and the managed keys: `hosts: ["unix:///var/run/docker.sock"]`, `containerd: /run/containerd/containerd.sock`, `cgroup-parent: /wisp/containers`, `exec-opts: native.cgroupdriver=cgroupfs`.
+4. **Engine.** It starts `containerd`, waits until its socket accepts connections, then `dockerd --config-file /etc/docker/daemon.json`, and waits until `/_ping` answers. Both run with a clean environment (`PATH`, `HOME=/root`, `TMPDIR=/tmp`) and their output becomes `log` events. `oom_score_adj` is -999 for the agent and containerd and -500 for dockerd; containers keep dockerd's default of 0.
+5. **Supervision.** A crashed component restarts after 100 ms, doubling per crash within 60 s up to 5 s. The 6th crash within 60 s, or the 6th start in a row that never got ready (60 s readiness timeout), leaves it `failed`. When containerd restarts, dockerd reconnects by itself.
+6. **Shutdown** (`shutdown`, EOF on the control channel, SIGTERM, SIGINT): SIGTERM to dockerd, which stops the containers; SIGKILL after the timeout. Then SIGTERM to containerd, SIGKILL after 10 s. Then the cgroup cleanup above, `exiting`, and exit code 0.
+
+`reclaim`, `stats` and `apply_limits` work as described in ADR-012; the policy of when to reclaim belongs to wispd (#39), and the defaults for the limits to #38. The agent does not reap orphans when it runs as PID 1 itself; under an own VM, start it as `tini -- wisp-agent serve` (`tini` is in the image).

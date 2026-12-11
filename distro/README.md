@@ -19,7 +19,7 @@ There is no OpenRC and no systemd.
 | `setup.sh` | Runs as root inside the throwaway build distro. It installs packages and binaries, copies the overlay and strips the image. |
 | `rootfs/` | Files copied verbatim into the image (mode 0644, owned by root). |
 | `rootfs/etc/wsl.conf` | No systemd, automount with `metadata`, interop off, generated `resolv.conf`, root as the default user. |
-| `rootfs/etc/docker/daemon.json` | The default dockerd config: overlay2, `local` log driver with size limits, containerd snapshotter off. The agent renders the effective file from the Wisp config later (#31). |
+| `rootfs/etc/docker/daemon.json` | The default dockerd config: overlay2, `local` log driver with size limits, containerd snapshotter off. `wisp-agent serve` overwrites it at each engine start with its defaults, the user's `docker.daemon` overrides and the keys it manages (`hosts`, `containerd`, `cgroup-parent`, the cgroup driver); see [docs/agent-protocol.md](../docs/agent-protocol.md). |
 | `rootfs/etc/wisp-release` | Template. `setup.sh` fills in the distro, Alpine, Moby and agent versions plus the commit and commit date. |
 
 ## What the build does

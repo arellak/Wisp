@@ -392,7 +392,7 @@ mod tests {
         let bytes = Frame::window(StreamId(0x0102_0304), 0x0a0b_0c0d)
             .encode()
             .unwrap();
-        assert_eq!(bytes, [1, 2, 3, 4, 5, 0, 0, 0, 4, 0x0a, 0x0b, 0x0c, 0x0d],);
+        assert_eq!(bytes, [1, 2, 3, 4, 5, 0, 0, 0, 4, 0x0a, 0x0b, 0x0c, 0x0d]);
     }
 
     #[test]

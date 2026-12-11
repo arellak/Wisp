@@ -1,3 +1,76 @@
-fn main() {
-    println!("wisp-agent {}", env!("CARGO_PKG_VERSION"));
+use std::{path::PathBuf, process::ExitCode};
+
+use clap::{Args, Parser, Subcommand};
+use wisp_agent::ControlChannel;
+
+#[derive(Parser)]
+#[command(
+    name = "wisp-agent",
+    version,
+    about = "Wisp engine supervisor inside the VM"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Speak the control protocol, start containerd and dockerd and supervise them
+    Serve(ServeArgs),
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    /// Control channel: `stdio` (WSL) or `vsock:<port>` (own VM)
+    #[arg(long, default_value = "stdio")]
+    control: ControlChannel,
+    /// cgroup2 mount of the agent's cgroup namespace
+    #[arg(long, default_value = "/sys/fs/cgroup", hide = true)]
+    cgroup_root: PathBuf,
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().command {
+        Command::Serve(args) => serve(args),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn serve(args: ServeArgs) -> ExitCode {
+    use wisp_agent::linux::serve::{ServeOptions, run};
+    use wisp_agent_proto::ExitReason;
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("wisp-agent: error: cannot start the runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = ServeOptions {
+        control: args.control,
+        cgroup_root: args.cgroup_root,
+    };
+    let result = runtime.block_on(run(options));
+    // The stdin reader blocks in a thread that a normal runtime drop would wait for.
+    runtime.shutdown_background();
+    match result {
+        Ok(ExitReason::Fatal) => ExitCode::FAILURE,
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wisp-agent: error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn serve(args: ServeArgs) -> ExitCode {
+    let _ = (args.control, args.cgroup_root);
+    eprintln!("wisp-agent: error: `serve` runs only inside the Linux VM");
+    ExitCode::FAILURE
 }

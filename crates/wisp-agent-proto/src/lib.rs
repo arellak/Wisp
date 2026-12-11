@@ -11,8 +11,8 @@ pub use control::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ComponentHealth,
     ComponentState, CpuStats, DiskStats, EngineSettings, Event, Exit, ExitReason, Health,
     HostMessage, Limits, LimitsError, LogLevel, LogLine, LogSource, MemoryStats, Outcome,
-    PROTOCOL_VERSION, ProtocolVersion, ReclaimMode, ReclaimReport, Reply, Request, RequestId,
-    Stats, Versions,
+    PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode, ReclaimReport, Reply, Request,
+    RequestId, Stats, Versions,
 };
 pub use mux::{
     CARRIER_MAGIC, Frame, FrameDecoder, FrameHeader, FrameKind, HEADER_LEN, INITIAL_WINDOW,

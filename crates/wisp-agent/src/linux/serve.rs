@@ -1,0 +1,509 @@
+//! `wisp-agent serve`: the control loop that ties the carrier, the supervisor, the cgroups
+//! and the data listeners together.
+
+use std::{fs, io, path::PathBuf, time::Duration};
+
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::UnixStream,
+    signal::unix::{SignalKind, signal},
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
+use wisp_agent_proto::{
+    AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, DiskStats, Event, Exit,
+    ExitReason, Frame, FrameKind, Health, HostMessage, PROTOCOL_VERSION, ProbeAck, Ready, Reply,
+    Request, RequestId, Stats, Target, Versions,
+};
+
+use super::{env, launcher::EngineLauncher, oom, sys, vsock};
+use crate::{
+    ControlChannel, DEFAULT_SHUTDOWN_TIMEOUT, VERSION,
+    carrier::{self, CarrierError, Outbox},
+    cgroup::{CgroupError, Cgroups, own_cgroup},
+    daemon_json::{self, DOCKER_SOCKET},
+    log::Logger,
+    streams::{Connector, Streams},
+    supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
+};
+
+const AGENT_OOM_SCORE_ADJ: i32 = -999;
+const DATA_ROOT: &str = "/var/lib/docker";
+const SUPERVISOR_EXTRA_GRACE: Duration = Duration::from_secs(15);
+const FLUSH_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub control: ControlChannel,
+    pub cgroup_root: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("cannot open the control channel: {0}")]
+    Control(#[source] io::Error),
+    #[error("cannot install signal handlers: {0}")]
+    Signals(#[source] io::Error),
+    #[error(transparent)]
+    Carrier(#[from] CarrierError),
+}
+
+#[derive(Clone)]
+struct DockerSocket;
+
+impl Connector for DockerSocket {
+    type Stream = UnixStream;
+
+    async fn connect(&self, _: Target) -> io::Result<UnixStream> {
+        UnixStream::connect(DOCKER_SOCKET).await
+    }
+}
+
+type BoxRead = Box<dyn AsyncRead + Send + Unpin>;
+type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
+
+pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
+    let (logger, mut logs) = Logger::new(true);
+    if let Err(e) = oom::set_score_adj("self", AGENT_OOM_SCORE_ADJ) {
+        logger.warn(format!("cannot set the agent's oom_score_adj: {e}"));
+    }
+    if std::process::id() == 1 {
+        logger.warn(
+            "running as PID 1 without reaping orphans; start it as `tini -- wisp-agent serve`",
+        );
+    }
+    let (reader, writer) = open_control(options.control, &logger)
+        .await
+        .map_err(ServeError::Control)?;
+    let (outbox, writer_task) = carrier::spawn_writer(writer);
+    let mut inbox = carrier::spawn_reader(reader);
+    let mut sigterm = signal(SignalKind::terminate()).map_err(ServeError::Signals)?;
+    let mut sigint = signal(SignalKind::interrupt()).map_err(ServeError::Signals)?;
+
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|id| id.trim().to_owned());
+    let mut agent = Agent::new(logger.clone(), outbox.clone(), options.cgroup_root, boot_id);
+    agent
+        .send(&AgentMessage::Hello(AgentHello {
+            protocol_version: PROTOCOL_VERSION,
+            agent_version: VERSION.to_owned(),
+            boot_id: agent.boot_id.clone(),
+        }))
+        .await;
+    logger.info(format!(
+        "wisp-agent {VERSION} serving on {}",
+        options.control,
+    ));
+
+    let (reason, timeout) = loop {
+        tokio::select! {
+            frame = inbox.recv() => match frame {
+                None => break (ExitReason::HostClosed, DEFAULT_SHUTDOWN_TIMEOUT),
+                Some(Err(e)) => {
+                    logger.error(format!("control channel failed: {e}"));
+                    break (ExitReason::Fatal, DEFAULT_SHUTDOWN_TIMEOUT);
+                }
+                Some(Ok(frame)) => {
+                    if let Some(timeout) = agent.on_frame(frame).await {
+                        break (ExitReason::Shutdown, timeout);
+                    }
+                }
+            },
+            Some(line) = logs.recv() => agent.send(&AgentMessage::Event(Event::Log(line))).await,
+            event = recv_event(&mut agent.events) => agent.on_supervisor_event(event).await,
+            () = health_changed(&mut agent.health) => agent.send_health().await,
+            id = agent.streams.next_finished() => agent.streams.remove(id),
+            _ = sigterm.recv() => break (ExitReason::Signal, DEFAULT_SHUTDOWN_TIMEOUT),
+            _ = sigint.recv() => break (ExitReason::Signal, DEFAULT_SHUTDOWN_TIMEOUT),
+        }
+    };
+
+    logger.info(format!(
+        "shutting down ({reason:?}, dockerd timeout {timeout:?})",
+    ));
+    agent.shutdown(timeout).await;
+    while let Ok(line) = logs.try_recv() {
+        agent.send(&AgentMessage::Event(Event::Log(line))).await;
+    }
+    let dropped = logger.take_dropped();
+    if dropped > 0 {
+        eprintln!("wisp-agent: warn: dropped {dropped} log lines");
+    }
+    agent
+        .send(&AgentMessage::Exiting(Exit {
+            reason,
+            error: None,
+        }))
+        .await;
+    drop(agent);
+    carrier::close(outbox, writer_task, FLUSH_GRACE).await?;
+    Ok(reason)
+}
+
+async fn open_control(control: ControlChannel, logger: &Logger) -> io::Result<(BoxRead, BoxWrite)> {
+    match control {
+        ControlChannel::Stdio => Ok((Box::new(tokio::io::stdin()), Box::new(tokio::io::stdout()))),
+        ControlChannel::Vsock(port) => {
+            let stream = vsock::accept_control(port, logger).await?;
+            let (read, write) = tokio::io::split(stream);
+            Ok((Box::new(read), Box::new(write)))
+        }
+    }
+}
+
+async fn recv_event(
+    events: &mut Option<mpsc::Receiver<SupervisorEvent>>,
+) -> Option<SupervisorEvent> {
+    match events {
+        Some(events) => events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn health_changed(health: &mut Option<watch::Receiver<Health>>) {
+    if let Some(health) = health
+        && health.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
+#[derive(Default)]
+struct Engine {
+    cgroups: Option<Cgroups>,
+    vsock: Option<JoinHandle<()>>,
+    vsock_port: Option<u32>,
+    supervisor: Option<(mpsc::Sender<Command>, JoinHandle<()>)>,
+}
+
+struct Agent {
+    logger: Logger,
+    outbox: Outbox,
+    cgroup_root: PathBuf,
+    boot_id: Option<String>,
+    streams: Streams<DockerSocket>,
+    engine: Option<Engine>,
+    health: Option<watch::Receiver<Health>>,
+    events: Option<mpsc::Receiver<SupervisorEvent>>,
+    send_failed: bool,
+}
+
+impl Agent {
+    fn new(logger: Logger, outbox: Outbox, cgroup_root: PathBuf, boot_id: Option<String>) -> Self {
+        Self {
+            streams: Streams::new(DockerSocket, outbox.clone()),
+            logger,
+            outbox,
+            cgroup_root,
+            boot_id,
+            engine: None,
+            health: None,
+            events: None,
+            send_failed: false,
+        }
+    }
+
+    async fn send(&mut self, message: &AgentMessage) {
+        if let Err(e) = self.outbox.control(message).await
+            && !self.send_failed
+        {
+            self.send_failed = true;
+            eprintln!("wisp-agent: error: cannot write to the control channel: {e}");
+        }
+    }
+
+    /// Returns the dockerd timeout when the host asked to shut down.
+    async fn on_frame(&mut self, frame: Frame) -> Option<Duration> {
+        if !frame.stream.is_control() {
+            self.streams.handle(frame).await;
+            return None;
+        }
+        match frame.kind {
+            FrameKind::Data => match frame.decode_control::<HostMessage>() {
+                Ok(message) => self.on_message(message).await,
+                Err(e) => {
+                    self.logger.warn(format!("ignored a control message: {e}"));
+                    None
+                }
+            },
+            FrameKind::Ping => {
+                if let Ok(nonce) = frame.nonce() {
+                    let _ = self.outbox.send(Frame::pong(nonce)).await;
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    async fn on_message(&mut self, message: HostMessage) -> Option<Duration> {
+        match message {
+            HostMessage::Config(config) => {
+                self.configure(*config).await;
+                None
+            }
+            HostMessage::Request {
+                id,
+                request: Request::Shutdown { timeout },
+            } => {
+                self.respond(id, Ok(Reply::Ok)).await;
+                Some(timeout)
+            }
+            HostMessage::Request { id, request } => {
+                let result = self.handle(request);
+                self.respond(id, result).await;
+                None
+            }
+        }
+    }
+
+    async fn respond(&mut self, id: RequestId, result: Result<Reply, AgentError>) {
+        self.send(&AgentMessage::Response {
+            id,
+            outcome: result.into(),
+        })
+        .await;
+    }
+
+    async fn configure(&mut self, config: AgentConfig) {
+        if self.engine.is_some() {
+            self.logger.warn("ignored a second config message");
+            return;
+        }
+        let mut engine = Engine::default();
+        let result = self.start_engine(&config, &mut engine).await;
+        self.engine = Some(engine);
+        if let Err(error) = result {
+            self.logger
+                .error(format!("cannot start the engine: {error}"));
+            self.send(&AgentMessage::StartFailed { error }).await;
+        }
+    }
+
+    async fn start_engine(
+        &mut self,
+        config: &AgentConfig,
+        engine: &mut Engine,
+    ) -> Result<(), AgentError> {
+        if !config.protocol_version.is_compatible_with(PROTOCOL_VERSION) {
+            return Err(AgentError::new(
+                AgentErrorCode::Protocol,
+                format!(
+                    "wispd speaks protocol {}, the agent {PROTOCOL_VERSION}",
+                    config.protocol_version,
+                ),
+            ));
+        }
+        let limits = &config.engine.limits;
+        limits
+            .validate()
+            .map_err(|e| AgentError::new(AgentErrorCode::InvalidArgument, e.to_string()))?;
+        env::prepare(&self.logger, &self.cgroup_root)
+            .await
+            .map_err(|e| AgentError::new(AgentErrorCode::Unsupported, e.to_string()))?;
+
+        let origin = fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|text| own_cgroup(&text));
+        let cgroups =
+            Cgroups::setup(&self.cgroup_root, std::process::id(), origin).map_err(cgroup_error)?;
+        self.logger.info(format!(
+            "cgroup {}/wisp ready; enabled {:?} in {}/cgroup.subtree_control",
+            self.cgroup_root.display(),
+            cgroups.enabled_at_root(),
+            self.cgroup_root.display(),
+        ));
+        let applied = cgroups.apply_limits(limits);
+        engine.cgroups = Some(cgroups);
+        applied.map_err(cgroup_error)?;
+
+        let rendered = daemon_json::render(&config.engine.daemon);
+        for key in &rendered.ignored {
+            self.logger.warn(format!(
+                "ignored the daemon.json override {key}: wisp-agent manages it",
+            ));
+        }
+        let path = PathBuf::from(env::DOCKER_CONFIG_DIR).join("daemon.json");
+        let json = serde_json::to_vec_pretty(&rendered.config)
+            .map_err(|e| AgentError::new(AgentErrorCode::Internal, e.to_string()))?;
+        fs::write(&path, json).map_err(|e| {
+            AgentError::new(
+                AgentErrorCode::Io,
+                format!("cannot write {}: {e}", path.display()),
+            )
+        })?;
+
+        if let Some(port) = config.vsock_port {
+            let ack = ProbeAck {
+                protocol_version: PROTOCOL_VERSION,
+                agent_version: VERSION.to_owned(),
+                boot_id: self.boot_id.clone(),
+            }
+            .encode()
+            .map_err(|e| AgentError::new(AgentErrorCode::Internal, e.to_string()))?;
+            match vsock::listen(port, config.token.clone(), ack, self.logger.clone()) {
+                Ok(task) => {
+                    engine.vsock = Some(task);
+                    engine.vsock_port = Some(port);
+                    self.logger.info(format!("listening on vsock port {port}"));
+                }
+                Err(e) => self.logger.warn(format!(
+                    "cannot listen on vsock port {port}: {e}; only the stdio carrier is available",
+                )),
+            }
+        }
+
+        let (events_tx, events_rx) = mpsc::channel(8);
+        let (supervisor, health) = Supervisor::new(
+            EngineLauncher::new(self.logger.clone(), path),
+            RestartPolicy::default(),
+            VERSION,
+            events_tx,
+        );
+        let (commands, commands_rx) = mpsc::channel(1);
+        engine.supervisor = Some((commands, tokio::spawn(supervisor.run(commands_rx))));
+        self.health = Some(health);
+        self.events = Some(events_rx);
+        Ok(())
+    }
+
+    fn handle(&mut self, request: Request) -> Result<Reply, AgentError> {
+        match request {
+            Request::Health => Ok(Reply::Health(self.current_health())),
+            Request::Stats => {
+                let cgroups = self.cgroups()?;
+                let memory = cgroups.memory_stats().map_err(cgroup_error)?;
+                let cpu = cgroups.cpu_stats().map_err(cgroup_error)?;
+                let disk = sys::statvfs(DATA_ROOT.as_ref())
+                    .ok()
+                    .map(|(total, available)| DiskStats {
+                        path: DATA_ROOT.to_owned(),
+                        total_bytes: total,
+                        available_bytes: available,
+                    });
+                Ok(Reply::Stats(Stats { memory, cpu, disk }))
+            }
+            Request::Reclaim(mode) => {
+                let report = self.cgroups()?.reclaim(mode).map_err(cgroup_error)?;
+                self.logger.info(format!(
+                    "reclaim {mode:?}: asked for {} bytes, memory.current {} -> {}",
+                    report.requested_bytes, report.memory_before, report.memory_after,
+                ));
+                Ok(Reply::Reclaim(report))
+            }
+            Request::ApplyLimits(limits) => {
+                self.cgroups()?
+                    .apply_limits(&limits)
+                    .map_err(cgroup_error)?;
+                self.logger.info(format!("applied limits {limits:?}"));
+                Ok(Reply::Ok)
+            }
+            Request::Shutdown { .. } => Ok(Reply::Ok),
+        }
+    }
+
+    fn cgroups(&self) -> Result<&Cgroups, AgentError> {
+        self.engine
+            .as_ref()
+            .and_then(|e| e.cgroups.as_ref())
+            .ok_or_else(|| {
+                AgentError::new(AgentErrorCode::NotReady, "the engine is not configured")
+            })
+    }
+
+    fn current_health(&self) -> Health {
+        match &self.health {
+            Some(health) => health.borrow().clone(),
+            None => Health {
+                containerd: Default::default(),
+                dockerd: Default::default(),
+                versions: Versions {
+                    agent: VERSION.to_owned(),
+                    ..Versions::default()
+                },
+            },
+        }
+    }
+
+    async fn send_health(&mut self) {
+        let health = match self.health.as_mut() {
+            Some(health) => health.borrow_and_update().clone(),
+            None => return,
+        };
+        self.send(&AgentMessage::Event(Event::Health(health))).await;
+    }
+
+    async fn on_supervisor_event(&mut self, event: Option<SupervisorEvent>) {
+        match event {
+            Some(SupervisorEvent::Ready(health)) => {
+                let vsock_port = self.engine.as_ref().and_then(|e| e.vsock_port);
+                self.logger.info(format!(
+                    "engine ready: dockerd {}, containerd {}",
+                    health.versions.dockerd.as_deref().unwrap_or("?"),
+                    health.versions.containerd.as_deref().unwrap_or("?"),
+                ));
+                self.send(&AgentMessage::Ready(Ready { vsock_port, health }))
+                    .await;
+            }
+            Some(SupervisorEvent::StartFailed(message)) => {
+                self.logger.error(message.clone());
+                let error = AgentError::new(AgentErrorCode::Internal, message);
+                self.send(&AgentMessage::StartFailed { error }).await;
+            }
+            None => self.events = None,
+        }
+    }
+
+    async fn shutdown(&mut self, timeout: Duration) {
+        self.streams.abort_all();
+        let Some(engine) = self.engine.take() else {
+            return;
+        };
+        if let Some(task) = engine.vsock {
+            task.abort();
+        }
+        if let Some((commands, task)) = engine.supervisor {
+            let (done, done_rx) = oneshot::channel();
+            if commands
+                .send(Command::Shutdown { timeout, done })
+                .await
+                .is_ok()
+            {
+                let limit = timeout
+                    + RestartPolicy::default().containerd_stop_grace
+                    + SUPERVISOR_EXTRA_GRACE;
+                if tokio::time::timeout(limit, done_rx).await.is_err() {
+                    self.logger.error("the supervisor did not stop in time");
+                    task.abort();
+                }
+            }
+            let _ = task.await;
+            self.send_health().await;
+        }
+        if let Some(cgroups) = engine.cgroups {
+            let pid = std::process::id();
+            match tokio::task::spawn_blocking(move || cgroups.teardown(pid)).await {
+                Ok(errors) if errors.is_empty() => {
+                    self.logger.info("removed the wisp cgroup subtree");
+                }
+                Ok(errors) => {
+                    for e in errors {
+                        self.logger.warn(format!("cgroup cleanup: {e}"));
+                    }
+                }
+                Err(e) => self.logger.warn(format!("cgroup cleanup panicked: {e}")),
+            }
+        }
+    }
+}
+
+fn cgroup_error(error: CgroupError) -> AgentError {
+    let code = match &error {
+        CgroupError::Limits(_) => AgentErrorCode::InvalidArgument,
+        CgroupError::MissingControllers { .. } => AgentErrorCode::Unsupported,
+        CgroupError::Io { .. } | CgroupError::StillPopulated(_) => AgentErrorCode::Io,
+    };
+    AgentError::new(code, error.to_string())
+}
