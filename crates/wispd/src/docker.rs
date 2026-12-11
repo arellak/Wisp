@@ -25,7 +25,19 @@ pub async fn follow_mount_root(
 ) {
     loop {
         if *states.borrow_and_update() == EngineState::Running {
-            match cli::exec(&distro, "/bin/cat", &["/etc/wsl.conf"]).await {
+            // The distro may stop while cat is blocked. Drop the capture and its job before
+            // handling the new state, rather than waiting out the WSL command timeout.
+            let output = tokio::select! {
+                biased;
+                changed = states.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                output = cli::exec(&distro, "/bin/cat", &["/etc/wsl.conf"]) => output,
+            };
+            match output {
                 Ok(text) => match MountRoot::from_wsl_conf(&text) {
                     Ok(root) => {
                         info!(root = %root, "drive mount root");

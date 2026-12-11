@@ -330,6 +330,41 @@ mod tests {
         cmd.spawn().unwrap()
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancelling_a_capture_does_not_leave_the_child_running() {
+        let mut cmd = fake_wsl(60);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut contained = spawn(&mut cmd, WslAction::Exec).unwrap();
+        let pid = contained.child.id().unwrap();
+        let running = || {
+            crate::probe::processes()
+                .unwrap()
+                .iter()
+                .any(|p| p.pid == pid)
+        };
+        assert!(running());
+
+        // Cancel while collect is waiting for output, before its own timeout.
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(100),
+            collect(&mut contained.child, WslAction::Exec, QUICK),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        drop(contained);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while running() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the fake wsl.exe process survived cancellation");
+    }
+
     #[tokio::test]
     async fn a_child_past_the_limit_is_killed_and_reaped() {
         let mut child = spawn_fake(60);
