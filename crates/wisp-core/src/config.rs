@@ -137,18 +137,26 @@ pub struct WindowGeometry {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdatesConfig {
     pub check: bool,
-    pub channel: String,
+    pub channel: UpdateChannel,
 }
 
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self {
             check: true,
-            channel: "stable".to_owned(),
+            channel: UpdateChannel::Stable,
         }
     }
 }
@@ -200,15 +208,16 @@ impl Config {
 
     pub fn parse(text: &str, path: &Path) -> Result<Loaded, ConfigError> {
         let mut unknown_keys = Vec::new();
-        let de = toml::Deserializer::parse(text).map_err(|e| ConfigError::Parse {
-            path: path.to_path_buf(),
-            message: e.to_string(),
-        })?;
-        let lenient: Lenient = serde_ignored::deserialize(de, |p| unknown_keys.push(p.to_string()))
-            .map_err(|e| ConfigError::Parse {
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e: toml::de::Error| ConfigError::Parse {
                 path: path.to_path_buf(),
                 message: e.to_string(),
             })?;
+        let lenient: Lenient = serde_ignored::deserialize(toml::Value::Table(table), |p| {
+            unknown_keys.push(p.to_string())
+        })
+        .map_err(|e| ConfigError::Invalid(e.to_string()))?;
         for key in &unknown_keys {
             tracing::warn!(key, file = %path.display(), "ignoring unknown config key");
         }
@@ -311,6 +320,8 @@ pub struct ConfigWatcher {
     _watcher: notify::RecommendedWatcher,
 }
 
+const WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl ConfigWatcher {
     pub fn spawn(
         path: &Path,
@@ -324,17 +335,34 @@ impl ConfigWatcher {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).map_err(notify::Error::io)?;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
         let watched = file.clone();
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 let Ok(event) = res else { return };
+                let kind = event.kind;
                 let relevant = event.paths.iter().any(|p| p == &watched)
-                    && (event.kind.is_modify() || event.kind.is_create());
+                    && (kind.is_modify() || kind.is_create() || kind.is_remove());
                 if relevant {
-                    on_change(Config::load(&watched));
+                    let _ = tx.send(());
                 }
             })?;
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+        std::thread::Builder::new()
+            .name("wisp-config-watch".to_owned())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    loop {
+                        match rx.recv_timeout(WATCH_DEBOUNCE) {
+                            Ok(()) => continue,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    on_change(Config::load(&file));
+                }
+            })
+            .map_err(notify::Error::io)?;
         Ok(Self { _watcher: watcher })
     }
 }
@@ -441,8 +469,43 @@ mod tests {
         ));
         assert!(matches!(
             Config::parse("[engine\n", &p()),
-            Err(ConfigError::Parse { .. })
+            Err(ConfigError::Parse { .. }),
         ));
+        for value_error in [
+            "[engine]\nidle_timeout = -5\n",
+            "[ui]\ntheme = \"blue\"\n",
+            "[resources]\nmemory_max = \"4XB\"\n",
+        ] {
+            assert!(
+                matches!(
+                    Config::parse(value_error, &p()),
+                    Err(ConfigError::Invalid(_))
+                ),
+                "{value_error}",
+            );
+        }
+    }
+
+    #[test]
+    fn watcher_debounces_bursts() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let _w = ConfigWatcher::spawn(&path, move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        for _ in 0..20 {
+            fs::write(&path, "[engine]\nlazy_start = false\n").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let n = count.load(Ordering::SeqCst);
+        assert!((1..=3).contains(&n), "reloaded {n} times");
     }
 
     #[test]

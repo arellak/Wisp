@@ -63,8 +63,9 @@ Build and check:
 
 ```powershell
 cargo build --workspace
-cargo xtask check          # fmt, clippy, tests, deny, slint
+cargo xtask check          # fmt, clippy (also compiles .slint files), tests, cargo-deny
 cargo xtask check --fast   # fmt + clippy only
+cargo xtask check -j 4     # limit build parallelism
 ```
 
 Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).

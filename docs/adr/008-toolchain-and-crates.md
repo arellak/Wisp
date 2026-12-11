@@ -21,7 +21,7 @@ A shared baseline of the toolchain and core libraries keeps the crates consisten
   - `windows` crate (Win32: named pipes, job objects, tray) and `tray-icon`
   - `slint`
 - Release profile: `lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"` for the agent. Binary size is tracked in #42.
-- Linting: `clippy` with `-D warnings` and workspace lints (`unsafe_code = "deny"` except in clearly marked FFI modules, `unwrap_used = "warn"`). `rustfmt` uses the trailing commas setting `trailing_comma = "Vertical"`.
+- Linting: `clippy` with `-D warnings` and workspace lints (`unsafe_code = "deny"` except in clearly marked FFI modules, `unwrap_used = "warn"`). `rustfmt` runs with `style_edition = "2024"` on stable. Its default already puts trailing commas on vertical lists; `trailing_comma` and `imports_granularity` are unstable options, so they are not set. Multi-line macro arguments (`assert!`, `format!`), which rustfmt does not touch, get trailing commas by hand.
 - Supply chain: `cargo-deny` for licenses and advisories.
 - The musl cross-build of the agent uses `cargo-zigbuild` (Zig as linker), or is built inside the `wisp` distro. #22 decides which, and documents it.
 

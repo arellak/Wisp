@@ -13,16 +13,16 @@ Wisp is a lightweight replacement for Docker Desktop on Windows, written in Rust
     wisp-core/        config (TOML), paths, errors, tracing/log setup, shared types
     wisp-ipc/         control protocol types + named-pipe client/server (wispd <-> GUI/CLI)
     wisp-platform/    Platform trait: VM/distro lifecycle, resource limits, disk; `wsl` backend (later `macos`)
-    wisp-engine/      Docker API relay, Windows path translation, host.docker.internal, activity tracking
+    wisp-engine/      Docker API relay, Windows path translation, host.docker.internal, activity tracking, docker contexts
     wispd/            per-user host daemon: engine supervisor, \\.\pipe\wisp_engine, \\.\pipe\wisp, tray icon
-    wisp-cli/         `wisp` binary: start/stop/status/logs/doctor/migrate/config
+    wisp-cli/         `wisp` binary: start/stop/status/logs/doctor/disk/migrate/config
     wisp-gui/         Slint desktop app, started on demand
     wisp-agent/       Linux binary inside the distro: supervises containerd + dockerd, transport endpoint, reclaim
     wisp-migrate/     Docker Desktop detection and import
-  xtask/              cargo xtask: check, build-distro, roadmap-sync, dist
+  xtask/              cargo xtask: check, build-distro, fetch-cli, bench, dist, roadmap-sync
   distro/             rootfs recipe: Alpine minirootfs, pinned Moby static binaries, wsl.conf, daemon.json defaults
   installer/          WiX/MSI sources
-  docs/               ARCHITECTURE.md, adr/, research/, benchmarks.md, user guide
+  docs/               ARCHITECTURE.md, adr/, research/, benchmarks.md, guide/
   ```
 - Binary crates stay thin: `main.rs` wires things together, and logic lives in library crates so it can be tested without a running engine.
 - Shared dependency versions go in `[workspace.dependencies]`, and shared lints in `[workspace.lints]`.

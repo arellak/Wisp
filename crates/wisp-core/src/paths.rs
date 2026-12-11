@@ -27,15 +27,15 @@ impl HasErrorCode for PathsError {
 
 impl Paths {
     pub fn from_env() -> Result<Self, PathsError> {
-        let resources_dir = match env::var_os(RESOURCES_ENV) {
-            Some(dir) => PathBuf::from(dir),
+        let resources_dir = match non_empty_env(RESOURCES_ENV) {
+            Some(dir) => dir,
             None => env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from(".")),
         };
-        if let Some(home) = env::var_os(HOME_ENV) {
-            return Ok(Self::under(PathBuf::from(home), resources_dir));
+        if let Some(home) = non_empty_env(HOME_ENV) {
+            return Ok(Self::under(home, resources_dir));
         }
         let (config_base, data_base) = platform_bases()?;
         Ok(Self {
@@ -93,6 +93,12 @@ impl Paths {
         }
         Ok(())
     }
+}
+
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 #[cfg(windows)]

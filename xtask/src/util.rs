@@ -12,9 +12,18 @@ pub fn workspace_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+static JOBS: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+pub fn set_jobs(jobs: u16) {
+    let _ = JOBS.set(jobs);
+}
+
 pub fn cargo() -> Command {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()));
     cmd.current_dir(workspace_root());
+    if let Some(jobs) = JOBS.get() {
+        cmd.env("CARGO_BUILD_JOBS", jobs.to_string());
+    }
     cmd
 }
 

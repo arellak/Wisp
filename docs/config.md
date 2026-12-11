@@ -38,10 +38,10 @@ theme = "system"               # system | light | dark
 
 [updates]
 check = true
-channel = "stable"
+channel = "stable"             # stable | beta
 ```
 
-Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` (and `K`, `M`, `G`, `T` as the same binary units) or plain bytes.
+Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
 
 ## Environment variables
 
@@ -56,7 +56,7 @@ Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, 
 ```
 %LOCALAPPDATA%\Wisp\
   distro\     ext4.vhdx of the `wisp` WSL distro
-  logs\       wispd-YYYY-MM-DD.log, wisp-gui-…, kept 7 days
+  logs\       wispd.YYYY-MM-DD.log, wisp-cli.…, wisp-gui.…, kept 7 files per app
   cache\
   state\      runtime state (migration progress, installed versions)
   diag\       diagnostics bundles

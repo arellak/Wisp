@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 pub const SECTION_HEADING: &str = "## Issues per milestone";
 pub const FOOTER_MARKER: &str = "\n---\n";
+const NEXT_SECTION: &str = "\n## ";
 pub const TITLE_MARKER: &str = "<!--/title-->";
 const NOT_PLANNED: &str = " (not planned)";
 const UNSCHEDULED: &str = "Unscheduled";
@@ -55,18 +56,22 @@ pub fn sync_body(
     let start = body
         .find(SECTION_HEADING)
         .ok_or(TransformError::MissingSection)?;
-    let section_start = start + SECTION_HEADING.len();
-    let footer_start = body[section_start..]
-        .rfind(FOOTER_MARKER)
+    let section_start = body[start..]
+        .find('\n')
+        .map(|i| start + i + 1)
+        .unwrap_or(body.len());
+    let section_end = [FOOTER_MARKER, NEXT_SECTION]
+        .iter()
+        .filter_map(|marker| body[section_start..].find(marker))
+        .min()
         .map(|i| section_start + i)
         .unwrap_or(body.len());
-    let notes = parse_notes(&body[section_start..footer_start]);
+    let notes = parse_notes(&body[section_start..section_end]);
     let section = render(roadmap_number, issues, milestones, &notes);
     let mut out = String::with_capacity(body.len());
     out.push_str(&body[..section_start]);
-    out.push('\n');
     out.push_str(&section);
-    out.push_str(&body[footer_start..]);
+    out.push_str(&body[section_end..]);
     Ok(out)
 }
 
@@ -125,7 +130,8 @@ fn render(
         items.sort_by_key(|i| i.number);
         out.push_str(&format!("\n### {title}\n"));
         if !description.is_empty() {
-            out.push_str(&format!("_{description}_\n"));
+            let one_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push_str(&format!("_{one_line}_\n"));
         }
         out.push('\n');
         let mut used = Vec::new();
@@ -276,7 +282,41 @@ mod tests {
         let mut issues = base();
         issues.push(issue(6, "Stray bug", "type:bug", None));
         let out = sync_body(BODY, 1, &issues, &ms()).unwrap();
-        assert!(out.contains("### Unscheduled\n\n**Tasks**\n- [ ] #6 — Stray bug<!--/title-->\n"));
+        assert!(out.contains("### Unscheduled\n\n**Tasks**\n- [ ] #6 — Stray bug<!--/title-->\n",));
+    }
+
+    #[test]
+    fn footer_with_its_own_rule_is_kept() {
+        let body = "Intro\n\n## Issues per milestone\nrows\n\n---\nFooter A\n\n---\nFooter B\n";
+        let out = sync_body(body, 1, &base(), &ms()).unwrap();
+        assert!(out.ends_with("\n---\nFooter A\n\n---\nFooter B\n"), "{out}");
+    }
+
+    #[test]
+    fn later_section_without_footer_is_kept() {
+        let body = "## Issues per milestone\nrows\n\n## Notes\nkeep me\n";
+        let out = sync_body(body, 1, &base(), &ms()).unwrap();
+        assert!(out.ends_with("\n## Notes\nkeep me\n"), "{out}");
+    }
+
+    #[test]
+    fn heading_suffix_is_kept() {
+        let body = "## Issues per milestone (synced)\nrows\n";
+        let out = sync_body(body, 1, &base(), &ms()).unwrap();
+        assert!(
+            out.starts_with("## Issues per milestone (synced)\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn multi_line_description_stays_idempotent() {
+        let mut milestones = ms();
+        milestones[0].description = "Line one\n---\nline two".into();
+        let once = sync_body(BODY, 1, &base(), &milestones).unwrap();
+        let twice = sync_body(&once, 1, &base(), &milestones).unwrap();
+        assert_eq!(once, twice);
+        assert!(once.contains("_Line one --- line two_\n"));
     }
 
     #[test]

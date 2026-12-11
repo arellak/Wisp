@@ -1,17 +1,38 @@
 use std::path::PathBuf;
 
 use tracing_appender::{non_blocking::WorkerGuard, rolling};
-use tracing_subscriber::{EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    EnvFilter, Layer, filter::LevelFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt,
+};
 
 pub const LOG_ENV: &str = "WISP_LOG";
 const KEEP_FILES: usize = 7;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogApp {
+    Daemon,
+    Cli,
+    Gui,
+    Agent,
+}
+
+impl LogApp {
+    pub fn file_prefix(self) -> &'static str {
+        match self {
+            Self::Daemon => "wispd",
+            Self::Cli => "wisp-cli",
+            Self::Gui => "wisp-gui",
+            Self::Agent => "wisp-agent",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LogOptions {
-    pub app: &'static str,
+    pub app: LogApp,
     pub dir: Option<PathBuf>,
     pub stderr: bool,
-    pub default_level: &'static str,
+    pub default_level: LevelFilter,
 }
 
 #[must_use = "dropping the guard stops file logging"]
@@ -21,14 +42,17 @@ pub struct LogGuard {
 
 pub fn init(options: LogOptions) -> std::io::Result<LogGuard> {
     let filter = || {
-        EnvFilter::try_from_env(LOG_ENV).unwrap_or_else(|_| EnvFilter::new(options.default_level))
+        EnvFilter::builder()
+            .with_default_directive(options.default_level.into())
+            .with_env_var(LOG_ENV)
+            .from_env_lossy()
     };
     let (file_layer, guard) = match &options.dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
             let appender = rolling::Builder::new()
                 .rotation(rolling::Rotation::DAILY)
-                .filename_prefix(options.app)
+                .filename_prefix(options.app.file_prefix())
                 .filename_suffix("log")
                 .max_log_files(KEEP_FILES)
                 .build(dir)
@@ -65,10 +89,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         {
             let _guard = init(LogOptions {
-                app: "wisp-test",
+                app: LogApp::Gui,
                 dir: Some(tmp.path().to_path_buf()),
                 stderr: false,
-                default_level: "info",
+                default_level: LevelFilter::INFO,
             })
             .unwrap();
             tracing::info!("hello from test");
@@ -77,10 +101,27 @@ mod tests {
         assert_eq!(files.len(), 1);
         let name = files[0].file_name().to_string_lossy().into_owned();
         assert!(
-            name.starts_with("wisp-test") && name.ends_with(".log"),
+            name.starts_with("wisp-gui.") && name.ends_with(".log"),
             "{name}"
         );
         let text = std::fs::read_to_string(files[0].path()).unwrap();
         assert!(text.contains("hello from test"));
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::LogApp;
+
+    #[test]
+    fn no_prefix_shadows_another() {
+        let apps = [LogApp::Daemon, LogApp::Cli, LogApp::Gui, LogApp::Agent];
+        for a in apps {
+            for b in apps {
+                if a != b {
+                    assert!(!b.file_prefix().starts_with(a.file_prefix()), "{a:?} {b:?}");
+                }
+            }
+        }
     }
 }

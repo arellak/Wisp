@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use anyhow::bail;
 
-use crate::util::{cargo, cargo_subcommand_available, run_status};
+use crate::util::{cargo, cargo_subcommand_available, run_status, set_jobs, workspace_root};
 
 #[derive(clap::Args)]
 pub struct CheckArgs {
@@ -12,6 +12,9 @@ pub struct CheckArgs {
     /// Also run the WSL integration suite (#32)
     #[arg(long)]
     integration: bool,
+    /// Limit cargo build parallelism (sets CARGO_BUILD_JOBS)
+    #[arg(short, long)]
+    jobs: Option<u16>,
 }
 
 enum Outcome {
@@ -27,6 +30,9 @@ struct Step {
 }
 
 pub fn run(args: CheckArgs) -> anyhow::Result<()> {
+    if let Some(jobs) = args.jobs {
+        set_jobs(jobs);
+    }
     let mut steps = Vec::new();
     let mut record = |name: &'static str, f: &dyn Fn() -> anyhow::Result<Outcome>| {
         println!("==> {name}");
@@ -76,6 +82,11 @@ pub fn run(args: CheckArgs) -> anyhow::Result<()> {
     }
     if args.integration {
         record("integration", &|| {
+            if !workspace_root().join("crates/wisp-integration").is_dir() {
+                return Ok(Outcome::Skipped(
+                    "the integration suite does not exist yet (#32)",
+                ));
+            }
             let mut c = cargo();
             c.args([
                 "test",

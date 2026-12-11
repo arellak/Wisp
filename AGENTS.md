@@ -30,6 +30,7 @@ The owner's machine is the dev machine. Keep it usable.
 
 - Never run `wsl --shutdown`. It kills every distro the owner runs.
 - Never touch WSL distros other than `wisp` and `wisp-test-*`. Never start, stop or modify Docker Desktop or its distros (`docker-desktop`, `docker-desktop-data`); migration code reads its data only through documented, read-only paths.
+- Migration (#57) is tested against a second `wisp-test-*` engine standing in for Docker Desktop's engine (both speak the same Docker API). Running the real Docker Desktop scenarios from `docs/research/docker-desktop-layout.md` needs the owner's explicit go-ahead each time.
 - Never create or edit `%USERPROFILE%\.wslconfig` without the owner's explicit confirmation (#34).
 - Test distros are named `wisp-test-<purpose>` and are unregistered after the run, also on failure. Test pipes use unique names. Use a temporary `WISP_HOME` in tests.
 - Stop every background process you started (`wispd`, `wsl.exe` children, servers) before you finish.

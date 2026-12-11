@@ -59,7 +59,8 @@ There is no hosted CI. Run the checks locally before committing:
 
 - `cargo xtask check`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`.
 - `cargo xtask check --integration`: also runs the WSL integration suite (#32). Run it when touching the engine, the relay, the platform backend or the distro.
-- Dependencies changed: `cargo deny check` must pass (part of the default check).
+- Dependencies changed: `cargo deny check` must pass. `cargo xtask check` skips it with a hint when cargo-deny is not installed; install it before committing dependency changes.
+- When other agents build at the same time, use `cargo xtask check -j 4`.
 
 ## Third-party software
 

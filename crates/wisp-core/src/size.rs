@@ -32,24 +32,54 @@ impl FromStr for ByteSize {
     type Err = ParseSizeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || ParseSizeError(s.to_owned());
         let trimmed = s.trim();
         let split = trimmed
             .find(|c: char| !(c.is_ascii_digit() || c == '.'))
             .unwrap_or(trimmed.len());
         let (num, unit) = trimmed.split_at(split);
-        let value: f64 = num.parse().map_err(|_| ParseSizeError(s.to_owned()))?;
         let multiplier = match unit.trim().to_ascii_lowercase().as_str() {
             "" | "b" => 1,
             "k" | "kb" | "kib" => KIB,
             "m" | "mb" | "mib" => MIB,
             "g" | "gb" | "gib" => GIB,
             "t" | "tb" | "tib" => TIB,
-            _ => return Err(ParseSizeError(s.to_owned())),
+            _ => return Err(err()),
         };
-        if !value.is_finite() || value < 0.0 {
-            return Err(ParseSizeError(s.to_owned()));
+        let (int_part, frac_part) = num.split_once('.').unwrap_or((num, ""));
+        if int_part.is_empty() && frac_part.is_empty() || frac_part.contains('.') {
+            return Err(err());
         }
-        Ok(Self((value * multiplier as f64).round() as u64))
+        let int: u64 = if int_part.is_empty() {
+            0
+        } else {
+            int_part.parse().map_err(|_| err())?
+        };
+        let mut total = int.checked_mul(multiplier).ok_or_else(err)?;
+        if !frac_part.is_empty() {
+            if frac_part.len() > 9 {
+                return Err(err());
+            }
+            let frac: u64 = frac_part.parse().map_err(|_| err())?;
+            let scale = 10u64.pow(frac_part.len() as u32);
+            let extra = u128::from(frac) * u128::from(multiplier) / u128::from(scale);
+            total = total
+                .checked_add(u64::try_from(extra).map_err(|_| err())?)
+                .ok_or_else(err)?;
+        }
+        Ok(Self(total))
+    }
+}
+
+impl ByteSize {
+    pub fn exact(self) -> String {
+        let b = self.0;
+        for (unit, size) in [("TiB", TIB), ("GiB", GIB), ("MiB", MIB), ("KiB", KIB)] {
+            if b >= size && b.is_multiple_of(size) {
+                return format!("{}{unit}", b / size);
+            }
+        }
+        format!("{b}B")
     }
 }
 
@@ -72,7 +102,7 @@ impl fmt::Display for ByteSize {
 
 impl Serialize for ByteSize {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        serializer.serialize_str(&self.exact())
     }
 }
 
@@ -104,6 +134,37 @@ mod tests {
         assert_eq!("100".parse::<ByteSize>().unwrap(), ByteSize(100));
         assert!("abc".parse::<ByteSize>().is_err());
         assert!("4XB".parse::<ByteSize>().is_err());
+        assert!(".".parse::<ByteSize>().is_err());
+        assert!("1.2.3G".parse::<ByteSize>().is_err());
+        assert_eq!("0.5K".parse::<ByteSize>().unwrap(), ByteSize(512));
+    }
+
+    #[test]
+    fn rejects_overflow() {
+        assert!("99999999TiB".parse::<ByteSize>().is_err());
+        assert!("18446744073709551616".parse::<ByteSize>().is_err());
+        assert_eq!(
+            "18446744073709551615".parse::<ByteSize>().unwrap(),
+            ByteSize(u64::MAX),
+        );
+    }
+
+    #[test]
+    fn serialization_is_exact() {
+        for b in [
+            ByteSize(4_348_654_387),
+            ByteSize(1_000_001),
+            ByteSize::gib(4),
+            ByteSize(0),
+        ] {
+            let text = serde_json::to_string(&b).unwrap();
+            let back: ByteSize = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, b, "{text}");
+        }
+        assert_eq!(
+            serde_json::to_string(&ByteSize::gib(4)).unwrap(),
+            "\"4GiB\""
+        );
     }
 
     #[test]
