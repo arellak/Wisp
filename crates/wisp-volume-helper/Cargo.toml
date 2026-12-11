@@ -1,0 +1,18 @@
+[package]
+name = "wisp-volume-helper"
+description = "Never-started helper containers that read and write Docker volumes, shared by the GUI and wisp migrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bollard = { version = "=0.22.0", default-features = false }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

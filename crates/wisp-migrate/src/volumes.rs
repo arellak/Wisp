@@ -3,24 +3,17 @@
 //! target. No process runs in either engine. Without `copyUIDGID` the daemon keeps the
 //! numeric owners and modes from the tar, the volume root included.
 //!
-//! The source stays as it was: its helper is made from an image it already has, preferably
-//! one without `VOLUME`s; the `VOLUME`s of any other are covered with tmpfs mounts so that
-//! no anonymous volume is created, and the helper is removed with `v=true`, which removes
-//! anonymous volumes only. Nothing is ever imported into the source.
+//! The source stays as it was: its helper is made from an image it already has (see
+//! [`wisp_volume_helper`]), and nothing is ever imported into the source.
 
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
 };
 
 use bollard::{
     body_try_stream,
-    models::{
-        ContainerCreateBody, HostConfig, Mount, MountType, MountVolumeOptions, VolumeCreateRequest,
-    },
+    models::VolumeCreateRequest,
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
         RemoveVolumeOptions, UploadToContainerOptions,
@@ -28,6 +21,7 @@ use bollard::{
 };
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use tracing::{debug, warn};
+use wisp_volume_helper::{HelperSpec, MOUNT_DIR, MOUNT_NAME};
 
 use crate::{
     MIGRATION_LABEL,
@@ -37,18 +31,14 @@ use crate::{
     manifest::{ChunkReader, Manifest, manifest_of},
 };
 
-const MOUNT_DIR: &str = "wisp-vol";
 const HELPER_REPO: &str = "wisp-migrate-helper";
 /// A tar archive with no entries: `docker import` turns it into an empty image on the target.
 const EMPTY_TAR: [u8; 1024] = [0; 1024];
 
-/// The image helper containers are created from. Containers that never start need no
-/// usable root filesystem, so any local image serves.
+/// The image helper containers are created from on one side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperImage {
-    pub reference: String,
-    /// The image's `VOLUME` paths, which the helper covers with tmpfs mounts.
-    pub covered: Vec<String>,
+    pub image: wisp_volume_helper::HelperImage,
     /// Imported by this run, on the target only, and removed again afterwards.
     pub imported: bool,
 }
@@ -67,7 +57,7 @@ impl HelperImage {
     pub async fn on_target(engine: &Engine, run_id: &str) -> Result<Self, MigrateError> {
         let inventory = engine.inventory().await?;
         if let Some(helper) = Self::pick(engine, &inventory).await?
-            && helper.covered.is_empty()
+            && helper.image.covered.is_empty()
         {
             return Ok(helper);
         }
@@ -90,42 +80,30 @@ impl HelperImage {
             .await
             .map_err(engine.api_error("import the helper image"))?;
         Ok(Self {
-            reference: format!("{HELPER_REPO}:{tag}"),
-            covered: Vec::new(),
+            image: wisp_volume_helper::HelperImage::plain(format!("{HELPER_REPO}:{tag}")),
             imported: true,
         })
     }
 
     /// The smallest image without `VOLUME`s, else the smallest image at all.
     async fn pick(engine: &Engine, inventory: &Inventory) -> Result<Option<Self>, MigrateError> {
-        let mut fallback = None;
-        for image in inventory.images_by_size() {
-            let Some(inspected) = engine.inspect_image(&image.id).await? else {
-                continue;
-            };
-            let covered: Vec<String> = inspected
-                .config
-                .and_then(|config| config.volumes)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|path| path.trim_end_matches('/') != format!("/{MOUNT_DIR}"))
-                .collect();
-            let helper = Self {
-                reference: image.id.clone(),
-                covered,
-                imported: false,
-            };
-            if helper.covered.is_empty() {
-                return Ok(Some(helper));
-            }
-            fallback.get_or_insert(helper);
-        }
-        Ok(fallback)
+        let ids = inventory
+            .images_by_size()
+            .into_iter()
+            .map(|image| image.id.clone());
+        let picked = wisp_volume_helper::HelperImage::pick(ids, |id| async move {
+            engine.inspect_image(&id).await
+        })
+        .await?;
+        Ok(picked.map(|image| Self {
+            image,
+            imported: false,
+        }))
     }
 
     pub async fn release(&self, engine: &Engine) -> Result<(), MigrateError> {
         if self.imported {
-            engine.remove_image(&self.reference).await?;
+            engine.remove_image(&self.image.reference).await?;
         }
         Ok(())
     }
@@ -251,38 +229,13 @@ impl VolumeJob<'_> {
         read_only: bool,
     ) -> Result<String, MigrateError> {
         let side = if read_only { "src" } else { "dst" };
-        let body = ContainerCreateBody {
-            image: Some(image.reference.clone()),
-            entrypoint: Some(vec!["/wisp-none".to_owned()]),
-            labels: Some(HashMap::from([(
-                MIGRATION_LABEL.to_owned(),
-                self.run_id.to_owned(),
-            )])),
-            network_disabled: Some(true),
-            host_config: Some(HostConfig {
-                network_mode: Some("none".to_owned()),
-                mounts: Some(vec![Mount {
-                    typ: Some(MountType::VOLUME),
-                    source: Some(volume.name.clone()),
-                    target: Some(format!("/{MOUNT_DIR}")),
-                    read_only: Some(read_only),
-                    volume_options: Some(MountVolumeOptions {
-                        no_copy: Some(true),
-                        ..MountVolumeOptions::default()
-                    }),
-                    ..Mount::default()
-                }]),
-                tmpfs: (!image.covered.is_empty()).then(|| {
-                    image
-                        .covered
-                        .iter()
-                        .map(|path| (path.clone(), String::new()))
-                        .collect()
-                }),
-                ..HostConfig::default()
-            }),
-            ..ContainerCreateBody::default()
-        };
+        let body = HelperSpec {
+            image: &image.image,
+            volume: &volume.name,
+            read_only,
+            label: (MIGRATION_LABEL, self.run_id),
+        }
+        .body();
         let options = CreateContainerOptions {
             name: None,
             platform: String::new(),
@@ -376,7 +329,7 @@ fn archive(
     engine.streams.download_from_container(
         container,
         Some(DownloadFromContainerOptions {
-            path: format!("/{MOUNT_DIR}"),
+            path: MOUNT_DIR.to_owned(),
         }),
     )
 }
@@ -387,7 +340,7 @@ type ManifestTask = tokio::task::JoinHandle<std::io::Result<Manifest>>;
 /// keep it waiting.
 fn manifest_task() -> (tokio::sync::mpsc::Sender<bytes::Bytes>, ManifestTask) {
     let (tx, rx) = tokio::sync::mpsc::channel(32);
-    let parser = tokio::task::spawn_blocking(move || manifest_of(ChunkReader::new(rx), MOUNT_DIR));
+    let parser = tokio::task::spawn_blocking(move || manifest_of(ChunkReader::new(rx), MOUNT_NAME));
     (tx, parser)
 }
 

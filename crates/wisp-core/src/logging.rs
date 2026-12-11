@@ -79,9 +79,73 @@ pub fn init(options: LogOptions) -> std::io::Result<LogGuard> {
     Ok(LogGuard { _file: guard })
 }
 
+/// Logs every panic as an error, with its message, place and backtrace, then runs the previous
+/// hook. A release wispd has no console, so its log file is the only place a panic shows.
+pub fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload_as_str().unwrap_or("a non-text payload");
+        let location = info.location().map(ToString::to_string).unwrap_or_default();
+        let backtrace = std::backtrace::Backtrace::capture();
+        match backtrace.status() {
+            std::backtrace::BacktraceStatus::Captured => {
+                tracing::error!(location, %backtrace, "panicked: {message}");
+            }
+            _ => tracing::error!(location, "panicked: {message}"),
+        }
+        previous(info);
+    }));
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
+
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// GH-101: a panic reaches the log, not only the console a release wispd does not have.
+    #[test]
+    fn panics_are_logged() {
+        log_panics();
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let result = std::thread::spawn(move || {
+            tracing::subscriber::with_default(subscriber, || {
+                std::panic::catch_unwind(|| panic!("wisp-test panic {}", 42))
+            })
+        })
+        .join()
+        .unwrap();
+        assert!(result.is_err());
+        let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("ERROR"), "{text}");
+        assert!(text.contains("panicked: wisp-test panic 42"), "{text}");
+        assert!(text.contains("logging.rs"), "{text}");
+    }
 
     #[test]
     fn writes_log_file() {

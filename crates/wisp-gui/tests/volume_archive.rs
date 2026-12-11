@@ -1,0 +1,404 @@
+//! GH-101 TC-1 against a fake engine on a loopback port. It models the moby behavior the
+//! volume helper relies on: creating a container gives every image `VOLUME` that no mount or
+//! tmpfs covers an anonymous volume, and only `v=true` removes those with the container.
+
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    sync::{Arc, Mutex},
+};
+
+use bollard::{API_DEFAULT_VERSION, Docker};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::{Method, Request, Response, StatusCode, body::Incoming, service::service_fn};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use wisp_gui::services::docker::archive::VolumeArchive;
+
+const EMPTY_TAR: [u8; 1024] = [0; 1024];
+
+#[derive(Debug, Clone)]
+struct FakeImage {
+    id: String,
+    size: i64,
+    volumes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct FakeVolume {
+    name: String,
+    anonymous: bool,
+    tar: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct FakeContainer {
+    id: String,
+    volume: String,
+    anonymous: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    images: Vec<FakeImage>,
+    volumes: Vec<FakeVolume>,
+    containers: Vec<FakeContainer>,
+    next: u64,
+}
+
+impl State {
+    fn tick(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn volume_mut(&mut self, name: &str) -> Option<&mut FakeVolume> {
+        self.volumes.iter_mut().find(|v| v.name == name)
+    }
+
+    fn anonymous_volumes(&self) -> Vec<String> {
+        self.volumes
+            .iter()
+            .filter(|v| v.anonymous)
+            .map(|v| v.name.clone())
+            .collect()
+    }
+}
+
+struct FakeEngine {
+    state: Arc<Mutex<State>>,
+    address: std::net::SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeEngine {
+    async fn start(state: State) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(state));
+        let shared = Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let state = Arc::clone(&shared);
+                tokio::spawn(async move {
+                    let service = service_fn(move |request| {
+                        let state = Arc::clone(&state);
+                        async move { Ok::<_, Infallible>(handle(&state, request).await) }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        Self {
+            state,
+            address,
+            task,
+        }
+    }
+
+    fn archive(&self) -> VolumeArchive {
+        let docker =
+            Docker::connect_with_http(&format!("http://{}", self.address), 30, API_DEFAULT_VERSION)
+                .unwrap();
+        VolumeArchive::new(docker)
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+}
+
+impl Drop for FakeEngine {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn reply(status: StatusCode, body: &Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .unwrap()
+}
+
+fn raw(status: StatusCode, body: Vec<u8>) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/x-tar")
+        .body(Full::new(Bytes::from(body)))
+        .unwrap()
+}
+
+fn not_found(what: &str) -> Response<Full<Bytes>> {
+    reply(
+        StatusCode::NOT_FOUND,
+        &json!({"message": format!("No such {what}")}),
+    )
+}
+
+fn volume_json(name: &str) -> Value {
+    json!({
+        "Name": name,
+        "Driver": "local",
+        "Mountpoint": "",
+        "Labels": {},
+        "Scope": "local",
+        "Options": {},
+    })
+}
+
+fn query(request: &Request<Incoming>) -> BTreeMap<String, String> {
+    request
+        .uri()
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+async fn handle(state: &Mutex<State>, request: Request<Incoming>) -> Response<Full<Bytes>> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let path = match path.strip_prefix("/v1.") {
+        Some(rest) => rest
+            .split_once('/')
+            .map_or(String::new(), |(_, p)| format!("/{p}")),
+        None => path,
+    };
+    let query = query(&request);
+    let body = request.into_body().collect().await.unwrap().to_bytes();
+    let mut state = state.lock().unwrap();
+    route(&mut state, &method, &path, &query, &body)
+}
+
+fn route(
+    state: &mut State,
+    method: &Method,
+    path: &str,
+    query: &BTreeMap<String, String>,
+    body: &Bytes,
+) -> Response<Full<Bytes>> {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match (method.clone(), segments.as_slice()) {
+        (Method::GET, ["images", "json"]) => {
+            let images: Vec<Value> = state
+                .images
+                .iter()
+                .map(|image| {
+                    json!({
+                        "Id": image.id,
+                        "ParentId": "",
+                        "RepoTags": [],
+                        "RepoDigests": [],
+                        "Created": 0,
+                        "Size": image.size,
+                        "SharedSize": -1,
+                        "Labels": {},
+                        "Containers": -1,
+                    })
+                })
+                .collect();
+            reply(StatusCode::OK, &Value::Array(images))
+        }
+        (Method::GET, ["images", id, "json"]) => {
+            let Some(image) = state.images.iter().find(|image| image.id == *id) else {
+                return not_found("image");
+            };
+            let volumes: BTreeMap<&str, Value> = image
+                .volumes
+                .iter()
+                .map(|path| (path.as_str(), json!({})))
+                .collect();
+            reply(
+                StatusCode::OK,
+                &json!({"Id": image.id, "Size": image.size, "Config": {"Volumes": volumes}}),
+            )
+        }
+        (Method::POST, ["images", "create"]) => {
+            let id = format!("{}:{}", query["repo"], query["tag"]);
+            state.images.push(FakeImage {
+                id: id.clone(),
+                size: 0,
+                volumes: Vec::new(),
+            });
+            reply(StatusCode::OK, &json!({"status": id}))
+        }
+        (Method::DELETE, ["images", id]) => {
+            state.images.retain(|image| image.id != *id);
+            reply(StatusCode::OK, &json!([{"Deleted": id}]))
+        }
+        (Method::GET, ["volumes", name]) => match state.volume_mut(name) {
+            Some(volume) => reply(StatusCode::OK, &volume_json(&volume.name)),
+            None => not_found("volume"),
+        },
+        (Method::POST, ["volumes", "create"]) => {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let name = request["Name"].as_str().unwrap().to_owned();
+            state.volumes.push(FakeVolume {
+                name: name.clone(),
+                anonymous: false,
+                tar: EMPTY_TAR.to_vec(),
+            });
+            reply(StatusCode::CREATED, &volume_json(&name))
+        }
+        (Method::POST, ["containers", "create"]) => create_container(state, body),
+        (Method::DELETE, ["containers", id]) => {
+            let Some(index) = state.containers.iter().position(|c| c.id == *id) else {
+                return not_found("container");
+            };
+            let container = state.containers.remove(index);
+            if query.get("v").map(String::as_str) == Some("true") {
+                state
+                    .volumes
+                    .retain(|v| !container.anonymous.contains(&v.name));
+            }
+            raw(StatusCode::NO_CONTENT, Vec::new())
+        }
+        (Method::GET, ["containers", id, "archive"]) => {
+            let Some(container) = state.containers.iter().find(|c| c.id == *id).cloned() else {
+                return not_found("container");
+            };
+            let tar = state.volume_mut(&container.volume).unwrap().tar.clone();
+            raw(StatusCode::OK, tar)
+        }
+        (Method::PUT, ["containers", id, "archive"]) => {
+            let Some(container) = state.containers.iter().find(|c| c.id == *id).cloned() else {
+                return not_found("container");
+            };
+            state.volume_mut(&container.volume).unwrap().tar = body.to_vec();
+            raw(StatusCode::OK, Vec::new())
+        }
+        _ => reply(
+            StatusCode::NOT_IMPLEMENTED,
+            &json!({"message": format!("{method} {path} is not faked")}),
+        ),
+    }
+}
+
+fn create_container(state: &mut State, body: &Bytes) -> Response<Full<Bytes>> {
+    let request: Value = serde_json::from_slice(body).unwrap();
+    let reference = request["Image"].as_str().unwrap();
+    let Some(image) = state
+        .images
+        .iter()
+        .find(|image| image.id == reference)
+        .cloned()
+    else {
+        return not_found("image");
+    };
+    let host = &request["HostConfig"];
+    let mounts = host["Mounts"].as_array().cloned().unwrap_or_default();
+    let tmpfs: Vec<String> = host["Tmpfs"]
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut anonymous = Vec::new();
+    for path in &image.volumes {
+        let mounted = mounts.iter().any(|m| m["Target"].as_str() == Some(path));
+        if mounted || tmpfs.contains(path) {
+            continue;
+        }
+        let name = format!("{:064x}", state.tick());
+        state.volumes.push(FakeVolume {
+            name: name.clone(),
+            anonymous: true,
+            tar: EMPTY_TAR.to_vec(),
+        });
+        anonymous.push(name);
+    }
+    let id = format!("c{:063x}", state.tick());
+    state.containers.push(FakeContainer {
+        id: id.clone(),
+        volume: mounts[0]["Source"].as_str().unwrap().to_owned(),
+        anonymous,
+    });
+    reply(StatusCode::CREATED, &json!({"Id": id, "Warnings": []}))
+}
+
+fn data_volume() -> FakeVolume {
+    let mut tar = b"wisp volume data".to_vec();
+    tar.resize(2048, 0);
+    FakeVolume {
+        name: "data".to_owned(),
+        anonymous: false,
+        tar,
+    }
+}
+
+fn image(seed: char, size: i64, volumes: &[&str]) -> FakeImage {
+    FakeImage {
+        id: format!("sha256:{}", seed.to_string().repeat(64)),
+        size,
+        volumes: volumes.iter().map(|v| (*v).to_owned()).collect(),
+    }
+}
+
+async fn export_and_import(engine: &FakeEngine) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("data.tar");
+    let archive = engine.archive();
+    let exported = archive.export("data", &file).await.unwrap();
+    assert_eq!(exported, 2048);
+    let imported = archive.import("copy", &file).await.unwrap();
+    assert_eq!(imported, 2048);
+    engine.with(|state| {
+        let copy = state.volume_mut("copy").unwrap().tar.clone();
+        assert_eq!(
+            copy,
+            data_volume().tar,
+            "the import holds what was exported",
+        );
+        assert!(state.containers.is_empty(), "no helper is left");
+    });
+}
+
+/// GH-101 TC-1: the only local image declares `VOLUME /data`, as redis and postgres do.
+#[tokio::test]
+async fn tc1_a_helper_image_with_volumes_leaves_no_anonymous_volume() {
+    let engine = FakeEngine::start(State {
+        images: vec![image('a', 100, &["/data"])],
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    export_and_import(&engine).await;
+    engine.with(|state| {
+        assert_eq!(state.anonymous_volumes(), Vec::<String>::new());
+        let names: Vec<&str> = state.volumes.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["data", "copy"]);
+    });
+}
+
+#[tokio::test]
+async fn a_larger_image_without_volumes_is_preferred() {
+    let engine = FakeEngine::start(State {
+        images: vec![image('a', 100, &["/data"]), image('b', 900, &[])],
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    export_and_import(&engine).await;
+    engine.with(|state| assert!(state.anonymous_volumes().is_empty()));
+}
+
+#[tokio::test]
+async fn an_engine_without_images_gets_its_imported_image_removed_again() {
+    let engine = FakeEngine::start(State {
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    export_and_import(&engine).await;
+    engine.with(|state| {
+        assert!(state.images.is_empty(), "{:?}", state.images);
+        assert!(state.anonymous_volumes().is_empty());
+    });
+}

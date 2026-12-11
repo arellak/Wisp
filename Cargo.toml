@@ -19,6 +19,7 @@ wisp-engine = { path = "crates/wisp-engine" }
 wisp-ipc = { path = "crates/wisp-ipc" }
 wisp-migrate = { path = "crates/wisp-migrate" }
 wisp-platform = { path = "crates/wisp-platform" }
+wisp-volume-helper = { path = "crates/wisp-volume-helper" }
 
 anstream = "1"
 anstyle = "1"

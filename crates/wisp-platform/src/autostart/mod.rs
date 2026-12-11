@@ -104,8 +104,62 @@ impl Approval {
     }
 }
 
+/// A `Run` value as the registry holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunCommand {
+    /// `REG_SZ`, which Wisp writes.
+    Plain(String),
+    /// `REG_EXPAND_SZ`, as installers and hand edits write it, with `%NAME%` for environment
+    /// variables.
+    Expandable(String),
+}
+
+impl RunCommand {
+    pub fn raw(&self) -> &str {
+        match self {
+            Self::Plain(text) | Self::Expandable(text) => text,
+        }
+    }
+
+    /// The command Windows runs: `%NAME%` of an expandable value replaced as
+    /// `ExpandEnvironmentStrings` does, unknown names kept as they are.
+    pub fn expand(&self, lookup: impl Fn(&str) -> Option<String>) -> String {
+        match self {
+            Self::Plain(text) => text.clone(),
+            Self::Expandable(text) => expand_variables(text, lookup),
+        }
+    }
+}
+
+fn expand_variables(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            rest = &rest[start..];
+            break;
+        };
+        match (end > 0).then(|| lookup(&after[..end])).flatten() {
+            Some(value) => {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('%');
+                out.push_str(&after[..end]);
+                rest = &after[end..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The per-user `Run` key and its `StartupApproved` state.
 pub trait RunKey: Send + Sync {
+    /// The command of the value, expanded when it is a `REG_EXPAND_SZ`.
     fn command(&self, name: &RunValueName) -> io::Result<Option<String>>;
     fn set_command(&self, name: &RunValueName, command: &str) -> io::Result<()>;
     /// `false` when there was no value.
@@ -121,7 +175,8 @@ impl RunKey for UserRunKey {
     fn command(&self, name: &RunValueName) -> io::Result<Option<String>> {
         #[cfg(windows)]
         {
-            win32::run_command(name.as_str())
+            Ok(win32::run_command(name.as_str())?
+                .map(|command| command.expand(|var| std::env::var(var).ok())))
         }
         #[cfg(not(windows))]
         {
@@ -172,11 +227,13 @@ impl RunKey for UserRunKey {
 
 #[derive(Debug, Default)]
 struct MemoryValues {
-    commands: HashMap<String, String>,
+    commands: HashMap<String, RunCommand>,
     approval: HashMap<String, Vec<u8>>,
+    environment: HashMap<String, String>,
 }
 
-/// A `Run` key in memory, for tests. Clones share their values.
+/// A `Run` key in memory, with an environment of its own to expand values in, for tests.
+/// Clones share their values.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryRunKey(Arc<Mutex<MemoryValues>>);
 
@@ -186,14 +243,28 @@ impl MemoryRunKey {
     }
 
     pub fn with_command(name: &str, command: &str) -> Self {
+        Self::with_value(name, RunCommand::Plain(command.to_owned()))
+    }
+
+    pub fn with_value(name: &str, command: RunCommand) -> Self {
         let key = Self::default();
-        key.values()
-            .commands
-            .insert(name.to_owned(), command.to_owned());
+        key.values().commands.insert(name.to_owned(), command);
         key
     }
 
+    /// An environment variable for expanding `REG_EXPAND_SZ` values; names ignore case.
+    pub fn set_variable(&self, name: &str, value: &str) {
+        self.values()
+            .environment
+            .insert(name.to_ascii_uppercase(), value.to_owned());
+    }
+
+    /// The stored text, not expanded.
     pub fn command_of(&self, name: &str) -> Option<String> {
+        self.value_of(name).map(|command| command.raw().to_owned())
+    }
+
+    pub fn value_of(&self, name: &str) -> Option<RunCommand> {
         self.values().commands.get(name).cloned()
     }
 
@@ -211,13 +282,17 @@ impl MemoryRunKey {
 
 impl RunKey for MemoryRunKey {
     fn command(&self, name: &RunValueName) -> io::Result<Option<String>> {
-        Ok(self.command_of(name.as_str()))
+        let values = self.values();
+        Ok(values.commands.get(name.as_str()).map(|command| {
+            command.expand(|var| values.environment.get(&var.to_ascii_uppercase()).cloned())
+        }))
     }
 
     fn set_command(&self, name: &RunValueName, command: &str) -> io::Result<()> {
-        self.values()
-            .commands
-            .insert(name.as_str().to_owned(), command.to_owned());
+        self.values().commands.insert(
+            name.as_str().to_owned(),
+            RunCommand::Plain(command.to_owned()),
+        );
         Ok(())
     }
 
@@ -505,7 +580,7 @@ mod tests {
         assert_eq!(Approval::from_flags(&[6]), Approval::Enabled);
         assert_eq!(
             Approval::from_flags(&[3, 0, 0, 0, 1, 2]),
-            Approval::Disabled
+            Approval::Disabled,
         );
         assert_eq!(Approval::from_flags(&[7]), Approval::Disabled);
         assert!(Approval::Unset.allows_start());
@@ -621,6 +696,70 @@ mod tests {
         let start = autostart(&key, &wisp.exe);
         assert_eq!(start.repair(true).unwrap(), Repair::Unchanged);
         assert_eq!(key.command_of("Wisp"), None);
+    }
+
+    #[test]
+    fn variables_expand_as_expand_environment_strings_does() {
+        let lookup = |name: &str| match name {
+            "LOCALAPPDATA" => Some(r"C:\Users\alice\AppData\Local".to_owned()),
+            "X" => Some("x".to_owned()),
+            _ => None,
+        };
+        for (raw, expanded) in [
+            (
+                r#""%LOCALAPPDATA%\Wisp\wispd.exe" --background"#,
+                r#""C:\Users\alice\AppData\Local\Wisp\wispd.exe" --background"#,
+            ),
+            ("%X%%X%", "xx"),
+            ("100% %X%", "100% x"),
+            (r"%MISSING%\%X%", r"%MISSING%\x"),
+            ("%% %X", "%% %X"),
+            ("no variables", "no variables"),
+        ] {
+            assert_eq!(
+                RunCommand::Expandable(raw.to_owned()).expand(lookup),
+                expanded,
+                "{raw}",
+            );
+        }
+        assert_eq!(RunCommand::Plain("%X%".to_owned()).expand(lookup), "%X%");
+    }
+
+    /// GH-101 TC-3: a `REG_EXPAND_SZ` value, as an installer writes it, is read and expanded.
+    #[test]
+    fn tc3_an_expandable_value_is_read_and_expanded() {
+        let wisp = install("Wisp");
+        let folder = wisp.exe.parent().unwrap();
+        let key = MemoryRunKey::with_value(
+            "Wisp",
+            RunCommand::Expandable(r#""%WISP_TEST_DIR%\wispd.exe" --background"#.to_owned()),
+        );
+        key.set_variable("wisp_test_dir", &folder.display().to_string());
+        let start = autostart(&key, &wisp.exe);
+        let registered = start.status().unwrap().registered.unwrap();
+        assert_eq!(registered.command, start.command());
+        assert_eq!(registered.exe, wisp.exe);
+        assert_eq!(registered.target, Target::This);
+        assert_eq!(start.repair(true).unwrap(), Repair::Unchanged);
+        assert!(matches!(
+            key.value_of("Wisp"),
+            Some(RunCommand::Expandable(_)),
+        ));
+
+        let moved = MemoryRunKey::with_value(
+            "Wisp",
+            RunCommand::Expandable(r"%WISP_TEST_DIR%\gone\wispd.exe --background".to_owned()),
+        );
+        moved.set_variable("WISP_TEST_DIR", &folder.display().to_string());
+        let start = autostart(&moved, &wisp.exe);
+        assert!(matches!(
+            start.repair(true).unwrap(),
+            Repair::Updated { .. },
+        ));
+        assert_eq!(
+            moved.value_of("Wisp"),
+            Some(RunCommand::Plain(start.command())),
+        );
     }
 
     #[test]

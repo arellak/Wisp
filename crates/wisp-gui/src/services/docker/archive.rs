@@ -1,10 +1,10 @@
 //! Volume export and import through a helper container that is created but never started,
-//! like the volume copy of `wisp migrate` (#57): `GET /containers/{id}/archive` reads the
-//! volume as a tar stream, `PUT .../archive` writes one into it. No process runs in the engine,
-//! and without `copyUIDGID` the daemon keeps the numeric owners and modes from the tar.
+//! shared with the volume copy of `wisp migrate` (#57, see [`wisp_volume_helper`]):
+//! `GET /containers/{id}/archive` reads the volume as a tar stream, `PUT .../archive` writes one
+//! into it. No process runs in the engine, and without `copyUIDGID` the daemon keeps the
+//! numeric owners and modes from the tar.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -14,23 +14,22 @@ use std::{
 
 use bollard::{
     Docker, body_full, body_try_stream,
-    models::{ContainerCreateBody, HostConfig, Mount, MountType, MountVolumeOptions},
+    errors::Error as DockerError,
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
-        ListImagesOptions, RemoveContainerOptionsBuilder, RemoveImageOptions,
-        UploadToContainerOptions,
+        InspectImageOptions, ListImagesOptions, RemoveImageOptions, UploadToContainerOptions,
     },
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, info, warn};
+use wisp_volume_helper::{HelperImage, HelperSpec, MOUNT_DIR, remove_options};
 
 use super::api::ApiError;
 
 /// Marks helper containers and images, so a leftover is recognisable.
 pub const HELPER_LABEL: &str = "dev.wisp.volume-helper";
-const MOUNT_DIR: &str = "/wisp-vol";
 const HELPER_REPO: &str = "wisp-volume-helper";
 const HELPER_TAG: &str = "empty";
 const HELPER_IMAGE: &str = "wisp-volume-helper:empty";
@@ -163,15 +162,28 @@ impl VolumeArchive {
         Ok(read.load(Ordering::Relaxed))
     }
 
-    /// Any local image does: the container never starts. An engine without images gets an
-    /// empty imported one, removed again afterwards.
-    async fn helper_image(&self) -> Result<(String, bool), ApiError> {
-        let images = self
+    /// A local image, preferably one without `VOLUME`s. An engine without images gets an empty
+    /// imported one, removed again afterwards.
+    async fn helper_image(&self) -> Result<(HelperImage, bool), ApiError> {
+        let mut images = self
             .docker
             .list_images(Some(ListImagesOptions::default()))
             .await?;
-        if let Some(image) = images.iter().min_by_key(|image| image.size) {
-            return Ok((image.id.clone(), false));
+        images.sort_by_key(|image| image.size);
+        let ids = images.into_iter().map(|image| image.id);
+        let docker = &self.docker;
+        let picked = HelperImage::pick(ids, |id| async move {
+            match docker.inspect_image(&id, None::<InspectImageOptions>).await {
+                Ok(image) => Ok(Some(image)),
+                Err(DockerError::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => Ok(None),
+                Err(error) => Err(error),
+            }
+        })
+        .await?;
+        if let Some(image) = picked {
+            return Ok((image, false));
         }
         let options = CreateImageOptions {
             from_src: Some("-".to_owned()),
@@ -188,33 +200,18 @@ impl VolumeArchive {
             )
             .try_collect::<Vec<_>>()
             .await?;
-        Ok((HELPER_IMAGE.to_owned(), true))
+        Ok((HelperImage::plain(HELPER_IMAGE), true))
     }
 
     async fn helper(&self, volume: &str, read_only: bool) -> Result<Helper, ApiError> {
         let (image, imported_image) = self.helper_image().await?;
-        let body = ContainerCreateBody {
-            image: Some(image),
-            entrypoint: Some(vec!["/wisp-none".to_owned()]),
-            labels: Some(HashMap::from([(HELPER_LABEL.to_owned(), "1".to_owned())])),
-            network_disabled: Some(true),
-            host_config: Some(HostConfig {
-                network_mode: Some("none".to_owned()),
-                mounts: Some(vec![Mount {
-                    typ: Some(MountType::VOLUME),
-                    source: Some(volume.to_owned()),
-                    target: Some(MOUNT_DIR.to_owned()),
-                    read_only: Some(read_only),
-                    volume_options: Some(MountVolumeOptions {
-                        no_copy: Some(true),
-                        ..MountVolumeOptions::default()
-                    }),
-                    ..Mount::default()
-                }]),
-                ..HostConfig::default()
-            }),
-            ..ContainerCreateBody::default()
-        };
+        let body = HelperSpec {
+            image: &image,
+            volume,
+            read_only,
+            label: (HELPER_LABEL, "1"),
+        }
+        .body();
         let options = CreateContainerOptions {
             name: None,
             platform: String::new(),
@@ -228,7 +225,13 @@ impl VolumeArchive {
                 return Err(error.into());
             }
         };
-        debug!(id = %created.id, volume, read_only, "volume helper created");
+        debug!(
+            id = %created.id,
+            volume,
+            read_only,
+            covered = ?image.covered,
+            "volume helper created",
+        );
         Ok(Helper {
             container: created.id,
             imported_image,
@@ -236,10 +239,9 @@ impl VolumeArchive {
     }
 
     async fn release(&self, helper: Helper) {
-        let options = RemoveContainerOptionsBuilder::new().force(true).build();
         if let Err(error) = self
             .docker
-            .remove_container(&helper.container, Some(options))
+            .remove_container(&helper.container, Some(remove_options()))
             .await
         {
             warn!(%error, id = helper.container, "cannot remove a volume helper container");

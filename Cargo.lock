@@ -6196,6 +6196,9 @@ dependencies = [
  "bytes",
  "clap",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde_json",
  "slint",
  "slint-build",
@@ -6208,6 +6211,7 @@ dependencies = [
  "wisp-engine",
  "wisp-ipc",
  "wisp-platform",
+ "wisp-volume-helper",
 ]
 
 [[package]]
@@ -6246,6 +6250,7 @@ dependencies = [
  "tracing",
  "wisp-agent-proto",
  "wisp-core",
+ "wisp-volume-helper",
 ]
 
 [[package]]
@@ -6263,6 +6268,14 @@ dependencies = [
  "windows",
  "wisp-agent-proto",
  "wisp-core",
+]
+
+[[package]]
+name = "wisp-volume-helper"
+version = "0.1.0"
+dependencies = [
+ "bollard",
+ "tokio",
 ]
 
 [[package]]

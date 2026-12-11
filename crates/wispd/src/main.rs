@@ -147,7 +147,17 @@ async fn main() -> anyhow::Result<()> {
         stderr: !args.background,
         default_level: LevelFilter::INFO,
     })?;
-    if args.background && !login_start_wanted(&paths, &args) {
+    logging::log_panics();
+    // A release wispd has no console: an error that ends it must reach the log file.
+    let result = run(&paths, &args).await;
+    if let Err(e) = &result {
+        error!(error = %format_args!("{e:#}"), "wispd stopped on an error");
+    }
+    result
+}
+
+async fn run(paths: &Paths, args: &Args) -> anyhow::Result<()> {
+    if args.background && !login_start_wanted(paths, args) {
         return Ok(());
     }
     let endpoint = match &args.endpoint {
@@ -155,7 +165,7 @@ async fn main() -> anyhow::Result<()> {
         None => Endpoint::for_current_user()?,
     };
     match wisp_ipc::acquire(&endpoint, PeerInfo::new("wispd")).await? {
-        Instance::Primary(listener) => serve(listener, &paths, &args).await,
+        Instance::Primary(listener) => serve(listener, paths, args).await,
         Instance::Secondary(client) => {
             hand_over(&client, args.show).await;
             Ok(())
@@ -174,11 +184,15 @@ async fn hand_over(client: &Client, show: bool) {
 }
 
 /// A login start from a `Run` entry the user turned off by editing config.toml removes the
-/// entry instead of starting.
+/// entry instead of starting. A config.toml that does not load is no reason to remove it.
 fn login_start_wanted(paths: &Paths, args: &Args) -> bool {
-    let wanted = Config::load(&paths.config_file())
-        .map(|loaded| loaded.config.general.start_at_login)
-        .unwrap_or(true);
+    let wanted = match Config::load(&paths.config_file()) {
+        Ok(loaded) => loaded.config.general.start_at_login,
+        Err(e) => {
+            error!(error = %e, "cannot load the settings for the login start");
+            true
+        }
+    };
     if !wanted {
         info!("general.start_at_login is off; not starting at login");
         if let Some(entry) = autostart::for_current_exe(args.endpoint.is_some()) {

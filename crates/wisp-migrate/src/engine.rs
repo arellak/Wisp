@@ -11,7 +11,7 @@ use bollard::{
     },
     query_parameters::{
         InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions, ListVolumesOptions,
-        RemoveContainerOptions, RemoveImageOptions,
+        RemoveImageOptions,
     },
 };
 use tracing::debug;
@@ -205,12 +205,11 @@ impl Engine {
     /// `v=true` removes only the anonymous volumes the container itself caused; moby keeps
     /// every volume mounted by name, which the copied volume always is.
     pub(crate) async fn remove_container(&self, id: &str) -> Result<(), MigrateError> {
-        let options = RemoveContainerOptions {
-            v: true,
-            force: true,
-            link: false,
-        };
-        match self.api.remove_container(id, Some(options)).await {
+        match self
+            .api
+            .remove_container(id, Some(wisp_volume_helper::remove_options()))
+            .await
+        {
             Ok(())
             | Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..

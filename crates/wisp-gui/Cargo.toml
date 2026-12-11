@@ -47,14 +47,19 @@ wisp-doctor.workspace = true
 wisp-engine.workspace = true
 wisp-ipc.workspace = true
 wisp-platform.workspace = true
+wisp-volume-helper.workspace = true
 
 [build-dependencies]
 slint-build = "~1.19"
 
 [dev-dependencies]
+bollard = { version = "=0.22.0", default-features = false, features = ["http", "pipe"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 tempfile.workspace = true
 wisp-doctor = { workspace = true, features = ["fixtures"] }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["net", "test-util"] }
 
 [lints]
 workspace = true
