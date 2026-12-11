@@ -283,7 +283,8 @@ Before wisp-agent writes `daemon.json`, at engine start and for every change, it
   distro\     ext4.vhdx of the `wisp` WSL distro
   logs\       wispd.YYYY-MM-DD.log, wisp-cli.…, wisp-gui.…, kept 7 files per app
   cache\
-  state\      runtime state (migration progress, installed versions)
+  state\      runtime state (installed versions, engine.json)
+  migration\  migration progress (state.json)
   diag\       diagnostics bundles
   bin\        bundled docker CLI
 ```
