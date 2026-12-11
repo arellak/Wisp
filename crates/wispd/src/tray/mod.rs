@@ -1,0 +1,540 @@
+//! The tray icon (#44): engine state at a glance, engine control, the way into the GUI, and
+//! notifications for failures, slow starts and (opt-in) idle stops.
+
+mod icon;
+mod notices;
+mod view;
+
+use std::{sync::Arc, time::Instant};
+
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    task::JoinHandle,
+};
+use tracing::{info, warn};
+use wisp_core::{Config, EngineState};
+use wisp_ipc::{GuiPage, ShowGui};
+use wisp_platform::{
+    EngineHost,
+    tray::{Notice, NoticeLevel, Tray, TrayEvent, TrayModel},
+};
+
+use crate::gui::OpenGui;
+
+pub use notices::{NoticeSettings, Notifier, SLOW_START};
+pub use view::{Action, IconKind};
+
+const QUIT_TITLE: &str = "Quit Wisp";
+const QUIT_TEXT: &str = "Quitting Wisp stops the engine and all running containers.";
+
+pub trait TrayShell: Send + 'static {
+    fn icon_size(&self) -> u32;
+    fn update(&self, model: TrayModel);
+    fn notify(&self, notice: Notice);
+}
+
+impl TrayShell for Tray {
+    fn icon_size(&self) -> u32 {
+        Tray::icon_size(self)
+    }
+
+    fn update(&self, model: TrayModel) {
+        Tray::update(self, model);
+    }
+
+    fn notify(&self, notice: Notice) {
+        Tray::notify(self, notice);
+    }
+}
+
+/// Blocks until the user answers. It runs on its own thread, not tokio's blocking pool, so an
+/// open dialog never delays wispd's exit.
+pub type Confirm = fn(&str, &str) -> bool;
+
+pub fn model(state: &EngineState, icon_size: u32) -> TrayModel {
+    TrayModel {
+        icon: icon::render(IconKind::from(state), icon_size),
+        tooltip: view::tooltip(state),
+        menu: view::menu(state),
+    }
+}
+
+pub struct TrayController<H, S> {
+    engine: Arc<H>,
+    gui: Arc<dyn OpenGui>,
+    shutdown: Arc<Notify>,
+    config: watch::Receiver<Config>,
+    shell: S,
+    notifier: Notifier,
+    confirm: Confirm,
+}
+
+impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
+    pub fn new(
+        engine: Arc<H>,
+        gui: Arc<dyn OpenGui>,
+        shutdown: Arc<Notify>,
+        config: watch::Receiver<Config>,
+        shell: S,
+        confirm: Confirm,
+    ) -> Self {
+        let notifier = Notifier::new(engine.state(), Instant::now(), SLOW_START);
+        Self {
+            engine,
+            gui,
+            shutdown,
+            config,
+            shell,
+            notifier,
+            confirm,
+        }
+    }
+
+    fn settings(&self) -> NoticeSettings {
+        NoticeSettings::from(&*self.config.borrow())
+    }
+
+    pub fn on_state(&mut self, state: &EngineState) {
+        self.shell.update(model(state, self.shell.icon_size()));
+        if let Some(notice) = self
+            .notifier
+            .on_state(state, Instant::now(), self.settings())
+        {
+            self.shell.notify(notice);
+        }
+    }
+
+    pub fn on_idle_stop(&self) {
+        let idle_timeout = self.config.borrow().engine.idle_timeout;
+        if let Some(notice) = Notifier::on_idle_stop(idle_timeout, self.settings()) {
+            self.shell.notify(notice);
+        }
+    }
+
+    pub fn on_event(&self, event: TrayEvent) {
+        let action = match event {
+            TrayEvent::Activate => Some(Action::Open),
+            TrayEvent::Command(id) => Action::from_id(id),
+        };
+        if let Some(action) = action {
+            self.run(action);
+        }
+    }
+
+    fn run(&self, action: Action) {
+        info!(?action, "tray action");
+        match action {
+            Action::Open => self.open(ShowGui::default()),
+            Action::Troubleshoot => self.open(ShowGui::page(GuiPage::Troubleshoot)),
+            Action::Start => {
+                self.spawn_engine(action, |engine| async move { engine.start().await })
+            }
+            Action::Stop => self.spawn_engine(action, |engine| async move { engine.stop().await }),
+            Action::Restart => self.spawn_engine(action, |engine| async move {
+                engine.stop().await?;
+                engine.start().await
+            }),
+            Action::Quit => self.quit(),
+        }
+    }
+
+    fn open(&self, request: ShowGui) {
+        if let Err(e) = self.gui.show(request) {
+            warn!(error = %e, "cannot open the Wisp app");
+            self.shell.notify(Notice {
+                level: NoticeLevel::Error,
+                title: "Cannot open Wisp".to_owned(),
+                body: e.to_string(),
+            });
+        }
+    }
+
+    fn spawn_engine<F, Fut>(&self, action: Action, operation: F)
+    where
+        F: FnOnce(Arc<H>) -> Fut,
+        Fut: Future<Output = Result<(), wisp_platform::HostError>> + Send + 'static,
+    {
+        let running = operation(self.engine.clone());
+        tokio::spawn(async move {
+            if let Err(e) = running.await {
+                warn!(?action, error = %e, "the engine action failed");
+            }
+        });
+    }
+
+    fn quit(&self) {
+        let shutdown = self.shutdown.clone();
+        if !matches!(
+            self.engine.state(),
+            EngineState::Running | EngineState::Starting,
+        ) {
+            shutdown.notify_one();
+            return;
+        }
+        let confirm = self.confirm;
+        let asked = std::thread::Builder::new()
+            .name("wispd-quit".to_owned())
+            .spawn(move || {
+                if confirm(QUIT_TITLE, QUIT_TEXT) {
+                    shutdown.notify_one();
+                } else {
+                    info!("quit cancelled");
+                }
+            });
+        if let Err(e) = asked {
+            warn!(error = %e, "cannot ask whether to quit");
+        }
+    }
+
+    pub async fn run_loop(
+        mut self,
+        mut events: mpsc::UnboundedReceiver<TrayEvent>,
+        mut idle_stops: watch::Receiver<u64>,
+    ) {
+        let mut states = self.engine.subscribe();
+        let current = states.borrow_and_update().clone();
+        self.on_state(&current);
+        loop {
+            tokio::select! {
+                changed = states.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let state = states.borrow_and_update().clone();
+                    self.on_state(&state);
+                }
+                Ok(()) = idle_stops.changed() => self.on_idle_stop(),
+                event = events.recv() => match event {
+                    Some(event) => self.on_event(event),
+                    None => return,
+                },
+            }
+        }
+    }
+}
+
+/// Shows the tray icon unless `ui.tray` is off. Dropping the task removes the icon.
+pub fn spawn<H: EngineHost>(
+    engine: Arc<H>,
+    gui: Arc<dyn OpenGui>,
+    shutdown: Arc<Notify>,
+    config: watch::Receiver<Config>,
+    idle_stops: watch::Receiver<u64>,
+) -> Option<JoinHandle<()>> {
+    if !config.borrow().ui.tray {
+        info!("the tray icon is turned off (ui.tray = false)");
+        return None;
+    }
+    let (sender, events) = mpsc::unbounded_channel();
+    let tray = match Tray::spawn(Box::new(move |event| {
+        let _ = sender.send(event);
+    })) {
+        Ok(tray) => tray,
+        Err(e) => {
+            warn!(error = %e, "no tray icon");
+            return None;
+        }
+    };
+    let controller = TrayController::new(
+        engine,
+        gui,
+        shutdown,
+        config,
+        tray,
+        wisp_platform::tray::confirm,
+    );
+    Some(tokio::spawn(controller.run_loop(events, idle_stops)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    use wisp_core::ErrorCode;
+    use wisp_platform::{HostError, engine::Transport};
+
+    use super::*;
+    use crate::gui::{GuiError, Shown};
+
+    struct FakeEngine {
+        state: watch::Sender<EngineState>,
+        calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl FakeEngine {
+        fn new(state: EngineState) -> Arc<Self> {
+            Arc::new(Self {
+                state: watch::Sender::new(state),
+                calls: Mutex::default(),
+            })
+        }
+    }
+
+    impl EngineHost for FakeEngine {
+        fn state(&self) -> EngineState {
+            self.state.borrow().clone()
+        }
+
+        fn subscribe(&self) -> watch::Receiver<EngineState> {
+            self.state.subscribe()
+        }
+
+        async fn refresh(&self) -> EngineState {
+            self.state()
+        }
+
+        async fn start(&self) -> Result<(), HostError> {
+            self.calls.lock().unwrap().push("start");
+            self.state.send_replace(EngineState::Running);
+            Ok(())
+        }
+
+        async fn stop(&self) -> Result<(), HostError> {
+            self.calls.lock().unwrap().push("stop");
+            self.state.send_replace(EngineState::Stopped);
+            Ok(())
+        }
+
+        fn transport(&self) -> Option<Arc<dyn Transport>> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeGui {
+        requests: Mutex<Vec<ShowGui>>,
+        missing: AtomicBool,
+    }
+
+    impl OpenGui for FakeGui {
+        fn show(&self, request: ShowGui) -> Result<Shown, GuiError> {
+            if self.missing.load(Ordering::SeqCst) {
+                return Err(GuiError::Missing);
+            }
+            self.requests.lock().unwrap().push(request);
+            Ok(Shown::Launched)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeShell {
+        models: Mutex<Vec<TrayModel>>,
+        notices: Mutex<Vec<Notice>>,
+    }
+
+    impl TrayShell for Arc<FakeShell> {
+        fn icon_size(&self) -> u32 {
+            16
+        }
+
+        fn update(&self, model: TrayModel) {
+            self.models.lock().unwrap().push(model);
+        }
+
+        fn notify(&self, notice: Notice) {
+            self.notices.lock().unwrap().push(notice);
+        }
+    }
+
+    struct Harness {
+        engine: Arc<FakeEngine>,
+        gui: Arc<FakeGui>,
+        shell: Arc<FakeShell>,
+        shutdown: Arc<Notify>,
+        config: watch::Sender<Config>,
+        controller: TrayController<FakeEngine, Arc<FakeShell>>,
+    }
+
+    fn harness(state: EngineState, confirm: Confirm) -> Harness {
+        let engine = FakeEngine::new(state);
+        let gui = Arc::new(FakeGui::default());
+        let shell = Arc::new(FakeShell::default());
+        let shutdown = Arc::new(Notify::new());
+        let config = watch::Sender::new(Config::default());
+        let controller = TrayController::new(
+            engine.clone(),
+            gui.clone(),
+            shutdown.clone(),
+            config.subscribe(),
+            shell.clone(),
+            confirm,
+        );
+        Harness {
+            engine,
+            gui,
+            shell,
+            shutdown,
+            config,
+            controller,
+        }
+    }
+
+    fn yes(_: &str, _: &str) -> bool {
+        true
+    }
+
+    fn no(_: &str, _: &str) -> bool {
+        false
+    }
+
+    async fn notified(shutdown: &Notify) -> bool {
+        tokio::time::timeout(Duration::from_millis(500), shutdown.notified())
+            .await
+            .is_ok()
+    }
+
+    #[test]
+    fn the_model_follows_the_state() {
+        let running = model(&EngineState::Running, 20);
+        assert_eq!(running.icon, icon::render(IconKind::Running, 20));
+        assert_eq!(running.tooltip, "Wisp: Engine running");
+        assert_eq!(running.menu, view::menu(&EngineState::Running));
+        assert_ne!(model(&EngineState::Stopped, 20).icon, running.icon);
+    }
+
+    #[tokio::test]
+    async fn state_changes_redraw_the_tray_and_failures_notify() {
+        let mut h = harness(EngineState::Stopped, yes);
+        let failed = EngineState::Failed {
+            code: ErrorCode::EngineFailed,
+            message: "dockerd exited".to_owned(),
+        };
+        h.controller.on_state(&EngineState::Starting);
+        h.controller.on_state(&failed);
+        let models = h.shell.models.lock().unwrap().clone();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1].icon, icon::render(IconKind::Failed, 16));
+        let notices = h.shell.notices.lock().unwrap().clone();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].level, NoticeLevel::Error);
+
+        h.config.send_modify(|c| c.general.notifications = false);
+        h.controller.on_state(&EngineState::Stopped);
+        h.controller.on_state(&failed);
+        assert_eq!(h.shell.notices.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn idle_stops_notify_only_when_turned_on() {
+        let h = harness(EngineState::Running, yes);
+        h.controller.on_idle_stop();
+        assert!(h.shell.notices.lock().unwrap().is_empty());
+        h.config.send_modify(|c| c.ui.notify_idle_stop = true);
+        h.controller.on_idle_stop();
+        assert_eq!(h.shell.notices.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn open_and_troubleshoot_reach_the_gui() {
+        let h = harness(EngineState::Stopped, yes);
+        h.controller.on_event(TrayEvent::Activate);
+        h.controller.on_event(TrayEvent::Command(Action::Open.id()));
+        h.controller
+            .on_event(TrayEvent::Command(Action::Troubleshoot.id()));
+        h.controller.on_event(TrayEvent::Command(0));
+        assert_eq!(
+            *h.gui.requests.lock().unwrap(),
+            [
+                ShowGui::default(),
+                ShowGui::default(),
+                ShowGui::page(GuiPage::Troubleshoot),
+            ],
+        );
+
+        h.gui.missing.store(true, Ordering::SeqCst);
+        h.controller.on_event(TrayEvent::Activate);
+        let notices = h.shell.notices.lock().unwrap().clone();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title, "Cannot open Wisp");
+    }
+
+    #[tokio::test]
+    async fn engine_actions_reach_the_engine() {
+        let h = harness(EngineState::Stopped, yes);
+        let mut states = h.engine.subscribe();
+        h.controller
+            .on_event(TrayEvent::Command(Action::Start.id()));
+        states
+            .wait_for(|s| *s == EngineState::Running)
+            .await
+            .unwrap();
+        h.controller
+            .on_event(TrayEvent::Command(Action::Restart.id()));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while h.engine.calls.lock().unwrap().len() < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(*h.engine.calls.lock().unwrap(), ["start", "stop", "start"]);
+    }
+
+    #[tokio::test]
+    async fn quit_asks_only_while_the_engine_runs() {
+        let h = harness(EngineState::Stopped, no);
+        h.controller.on_event(TrayEvent::Command(Action::Quit.id()));
+        assert!(
+            notified(&h.shutdown).await,
+            "a stopped engine quits at once"
+        );
+
+        let h = harness(EngineState::Running, no);
+        h.controller.on_event(TrayEvent::Command(Action::Quit.id()));
+        assert!(!notified(&h.shutdown).await, "cancelled");
+
+        let h = harness(EngineState::Running, yes);
+        h.controller.on_event(TrayEvent::Command(Action::Quit.id()));
+        assert!(notified(&h.shutdown).await, "confirmed");
+    }
+
+    fn tooltips(shell: &FakeShell) -> Vec<String> {
+        shell
+            .models
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.tooltip.clone())
+            .collect()
+    }
+
+    async fn eventually(done: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !done() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_loop_draws_the_current_state_and_follows_changes() {
+        let h = harness(EngineState::Stopped, yes);
+        let (events, receiver) = mpsc::unbounded_channel();
+        let (idle, idle_stops) = watch::channel(0u64);
+        let task = tokio::spawn(h.controller.run_loop(receiver, idle_stops));
+        eventually(|| !tooltips(&h.shell).is_empty()).await;
+        assert_eq!(tooltips(&h.shell), ["Wisp: Engine stopped"]);
+
+        h.engine.state.send_replace(EngineState::Running);
+        events.send(TrayEvent::Command(Action::Open.id())).unwrap();
+        idle.send_replace(1);
+        eventually(|| {
+            tooltips(&h.shell).last().map(String::as_str) == Some("Wisp: Engine running")
+                && !h.gui.requests.lock().unwrap().is_empty()
+        })
+        .await;
+        drop(events);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}

@@ -7,7 +7,7 @@ use std::{
 };
 
 use wisp_core::{Config, EngineState};
-use wisp_ipc::{Client, Endpoint, PeerInfo};
+use wisp_ipc::{Client, Endpoint, Event, PeerInfo, ShowGui, Topic};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -77,12 +77,20 @@ async fn second_wispd_exits_and_the_first_serves_until_shutdown() {
         "unexpected engine state {state}",
     );
 
+    let mut show_gui = client.subscribe(Topic::ShowGui).await.unwrap();
     let mut second = Wispd::spawn(home.path(), &name, &["--show"]);
     assert!(second.wait().await.success());
     assert!(
         first.0.try_wait().unwrap().is_none(),
         "the first wispd must keep running",
     );
+    let shown = tokio::time::timeout(WAIT, show_gui.recv()).await.unwrap();
+    assert_eq!(
+        shown,
+        Some(Event::ShowGui(ShowGui::default())),
+        "a subscribed GUI is asked to come to the front instead of a new one being started",
+    );
+    drop(show_gui);
 
     let mut config = client.get_config().await.unwrap();
     config.general.notifications = !config.general.notifications;

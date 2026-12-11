@@ -41,6 +41,7 @@ pub struct IdleMonitor<H, C> {
     config: watch::Receiver<Config>,
     memo: Option<RestartMemo>,
     disk: Option<Arc<dyn DiskApi>>,
+    stops: watch::Sender<u64>,
 }
 
 impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
@@ -58,6 +59,7 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             config,
             memo,
             disk: None,
+            stops: watch::Sender::new(0),
         }
     }
 
@@ -65,6 +67,11 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
     pub fn trim_before_stop(mut self, disk: Arc<dyn DiskApi>) -> Self {
         self.disk = Some(disk);
         self
+    }
+
+    /// Counts the idle stops, for the tray's notification.
+    pub fn stops(&self) -> watch::Receiver<u64> {
+        self.stops.subscribe()
     }
 
     pub async fn run(mut self) {
@@ -149,6 +156,7 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             {
                 warn!(error = %e, "cannot trim the engine disk before the idle stop");
             }
+            self.stops.send_modify(|stops| *stops += 1);
             if let Err(e) = self.engine.stop().await {
                 warn!(error = %e, "the idle engine did not stop cleanly");
             }
@@ -250,6 +258,7 @@ mod tests {
         activity: Arc<Activity>,
         containers: FakeContainers,
         config: watch::Sender<Config>,
+        idle_stops: watch::Receiver<u64>,
         started: Instant,
     }
 
@@ -260,21 +269,21 @@ mod tests {
         let mut config = Config::default();
         config.engine.idle_timeout = idle_timeout;
         let config = watch::Sender::new(config);
-        tokio::spawn(
-            IdleMonitor::new(
-                engine.clone(),
-                activity.clone(),
-                containers.clone(),
-                config.subscribe(),
-                None,
-            )
-            .run(),
+        let idle = IdleMonitor::new(
+            engine.clone(),
+            activity.clone(),
+            containers.clone(),
+            config.subscribe(),
+            None,
         );
+        let idle_stops = idle.stops();
+        tokio::spawn(idle.run());
         Harness {
             engine,
             activity,
             containers,
             config,
+            idle_stops,
             started: Instant::now(),
         }
     }
@@ -303,9 +312,15 @@ mod tests {
         let h = monitor(IDLE);
         sleep(IDLE - Duration::from_secs(1)).await;
         assert!(h.engine.stops().is_empty());
+        assert_eq!(*h.idle_stops.borrow(), 0);
         sleep(Duration::from_secs(5)).await;
         assert_eq!(stopped_after(&h), [IDLE]);
         assert_eq!(h.engine.state(), EngineState::Stopped);
+        assert_eq!(
+            *h.idle_stops.borrow(),
+            1,
+            "the tray learns about idle stops"
+        );
     }
 
     struct TrimRecorder {

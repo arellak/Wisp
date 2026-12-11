@@ -30,7 +30,7 @@ use crate::{
     protocol::{
         ClientMessage, EngineVersions, ErrorPayload, Event, Hello, HelloAck, Method, Outcome,
         PROTOCOL_VERSION, PeerInfo, ProtocolVersion, Rejection, Reply, RequestId, Response,
-        ServerMessage, Topic, VersionInfo, decode_server_message,
+        ServerMessage, ShowGui, Topic, VersionInfo, decode_server_message,
     },
     transport::{self, ConnectError},
 };
@@ -384,8 +384,8 @@ impl Client {
         self.expect_ok(Method::Shutdown).await
     }
 
-    pub async fn show_gui(&self) -> Result<(), ClientError> {
-        self.expect_ok(Method::ShowGui).await
+    pub async fn show_gui(&self, request: ShowGui) -> Result<(), ClientError> {
+        self.expect_ok(Method::ShowGui(request)).await
     }
 
     async fn expect_ok(&self, method: Method) -> Result<(), ClientError> {
@@ -686,7 +686,7 @@ mod tests {
         let after = Duration::from_millis(50);
         let err = fake
             .client
-            .request_with_timeout(Method::ShowGui, after)
+            .request_with_timeout(Method::ShowGui(ShowGui::default()), after)
             .await
             .unwrap_err();
         assert!(

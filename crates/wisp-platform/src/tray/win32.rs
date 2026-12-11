@@ -1,0 +1,519 @@
+#![allow(unsafe_code)]
+
+use std::{
+    cell::RefCell,
+    io,
+    sync::mpsc,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use tracing::{debug, warn};
+use windows::{
+    Win32::{
+        Foundation::{ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            HiDpi::{
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
+                GetSystemMetricsForDpi, SetThreadDpiAwarenessContext,
+            },
+            Input::KeyboardAndMouse::GetDoubleClickTime,
+            Shell::{
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_ERROR, NIIF_INFO,
+                NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+                Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::{
+                AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
+                DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+                GetMessageW, HICON, HMENU, IDOK, LR_DEFAULTCOLOR, MB_ICONQUESTION, MB_OKCANCEL,
+                MB_SETFOREGROUND, MB_TOPMOST, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
+                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+                SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON,
+                TrackPopupMenuEx, TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+                WM_LBUTTONDBLCLK, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+            },
+        },
+    },
+    core::{HSTRING, PCWSTR, w},
+};
+
+use super::{
+    EventSink, IconImage, MenuEntry, Notice, NoticeLevel, TrayEvent, TrayModel, fill_wide,
+    icon_resource,
+};
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_WAKE: u32 = WM_APP + 2;
+const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+const ICON_ID: u32 = 1;
+const CLASS_NAME: PCWSTR = w!("WispTray");
+
+enum Message {
+    Update(TrayModel),
+    Notify(Notice),
+    Close,
+}
+
+#[derive(Clone, Copy)]
+struct WindowHandle(HWND);
+
+// SAFETY: a window handle is an opaque id. It is only used for PostMessageW, which may be called
+// from any thread and fails harmlessly once the window is gone.
+unsafe impl Send for WindowHandle {}
+
+type Started = io::Result<(WindowHandle, u32)>;
+
+pub(super) struct Shell {
+    window: WindowHandle,
+    sender: mpsc::Sender<Message>,
+    icon_size: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Shell {
+    pub(super) fn spawn(events: EventSink) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let (ready, started) = mpsc::sync_channel::<Started>(1);
+        let thread = thread::Builder::new()
+            .name("wispd-tray".to_owned())
+            .spawn(move || run(receiver, events, ready))?;
+        let outcome = started.recv();
+        match outcome {
+            Ok(Ok((window, icon_size))) => Ok(Self {
+                window,
+                sender,
+                icon_size,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(io::Error::other("the tray thread ended while starting"))
+            }
+        }
+    }
+
+    pub(super) fn icon_size(&self) -> u32 {
+        self.icon_size
+    }
+
+    pub(super) fn update(&self, model: TrayModel) {
+        self.post(Message::Update(model));
+    }
+
+    pub(super) fn notify(&self, notice: Notice) {
+        self.post(Message::Notify(notice));
+    }
+
+    fn post(&self, message: Message) {
+        if self.sender.send(message).is_err() {
+            return;
+        }
+        // SAFETY: see `WindowHandle`.
+        if let Err(e) = unsafe { PostMessageW(Some(self.window.0), WM_WAKE, WPARAM(0), LPARAM(0)) }
+        {
+            debug!(error = %e, "cannot wake the tray thread");
+        }
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.post(Message::Close);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub(super) fn confirm(title: &str, text: &str) -> bool {
+    // SAFETY: MessageBoxW only reads the two strings, which outlive the call.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from(title),
+            MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    answer == IDOK
+}
+
+struct OwnedIcon(HICON);
+
+impl OwnedIcon {
+    fn new(image: &IconImage) -> windows::core::Result<Self> {
+        let size = i32::try_from(image.size).unwrap_or(16);
+        // SAFETY: the buffer is a complete icon resource (see `icon_resource`) and outlives the call.
+        unsafe {
+            CreateIconFromResourceEx(
+                &icon_resource(image),
+                true,
+                0x0003_0000,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )
+        }
+        .map(Self)
+    }
+}
+
+impl Drop for OwnedIcon {
+    fn drop(&mut self) {
+        // SAFETY: the icon was created by CreateIconFromResourceEx and is destroyed exactly once.
+        let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
+struct State {
+    window: HWND,
+    receiver: mpsc::Receiver<Message>,
+    events: EventSink,
+    model: Option<TrayModel>,
+    icon: Option<OwnedIcon>,
+    shown: bool,
+    taskbar_created: u32,
+    last_activate: Option<Instant>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the tray state of this thread. Returns `None` before the state exists and when
+/// the state is already borrowed further up the stack (a window message sent from inside `f`).
+fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    STATE.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+impl State {
+    fn data(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.window,
+            uID: ICON_ID,
+            ..Default::default()
+        }
+    }
+
+    fn apply(&mut self, model: TrayModel) {
+        let previous = if self.model.as_ref().map(|m| &m.icon) == Some(&model.icon) {
+            None
+        } else {
+            match OwnedIcon::new(&model.icon) {
+                Ok(icon) => self.icon.replace(icon),
+                Err(e) => {
+                    warn!(error = %e, "cannot create the tray icon image");
+                    None
+                }
+            }
+        };
+        self.model = Some(model);
+        self.show();
+        drop(previous);
+    }
+
+    fn show(&mut self) {
+        let Some(model) = &self.model else {
+            return;
+        };
+        let mut data = self.data();
+        data.uFlags = NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+        data.uCallbackMessage = WM_TRAY;
+        if let Some(icon) = &self.icon {
+            data.uFlags |= NIF_ICON;
+            data.hIcon = icon.0;
+        }
+        fill_wide(&model.tooltip, &mut data.szTip);
+        // SAFETY: `data` is a fully initialised NOTIFYICONDATAW for this thread's window.
+        unsafe {
+            if self.shown {
+                if !Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
+                    debug!("cannot update the tray icon");
+                }
+            } else if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+                data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+                self.shown = true;
+            } else {
+                debug!("the notification area is not ready, the icon is added when it is");
+            }
+        }
+    }
+
+    fn balloon(&self, notice: &Notice) {
+        if !self.shown {
+            debug!(title = %notice.title, "no tray icon to show a notification at");
+            return;
+        }
+        let mut data = self.data();
+        data.uFlags = NIF_INFO;
+        fill_wide(&notice.title, &mut data.szInfoTitle);
+        fill_wide(&notice.body, &mut data.szInfo);
+        data.dwInfoFlags = NIIF_RESPECT_QUIET_TIME
+            | match notice.level {
+                NoticeLevel::Info => NIIF_INFO,
+                NoticeLevel::Warning => NIIF_WARNING,
+                NoticeLevel::Error => NIIF_ERROR,
+            };
+        // SAFETY: as in `show`.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+            debug!(title = %notice.title, "tray notification shown");
+        } else {
+            debug!(title = %notice.title, "cannot show a tray notification");
+        }
+    }
+
+    fn remove(&mut self) {
+        if self.shown {
+            // SAFETY: as in `show`.
+            let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data()) };
+            self.shown = false;
+        }
+    }
+
+    /// One activation per double-click: the shell reports both clicks.
+    fn take_activation(&mut self) -> bool {
+        // SAFETY: no preconditions.
+        let window = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+        let now = Instant::now();
+        let fresh = self
+            .last_activate
+            .is_none_or(|last| now.duration_since(last) > window);
+        if fresh {
+            self.last_activate = Some(now);
+        }
+        fresh
+    }
+}
+
+fn run(receiver: mpsc::Receiver<Message>, events: EventSink, ready: mpsc::SyncSender<Started>) {
+    // SAFETY: plain Win32 calls that create a window owned by this thread.
+    let created = unsafe { create_window() };
+    let window = match created {
+        Ok(window) => window,
+        Err(e) => {
+            let _ = ready.send(Err(e.into()));
+            return;
+        }
+    };
+    // SAFETY: no preconditions; the string is a static literal.
+    let (icon_size, taskbar_created) = unsafe {
+        let size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem());
+        (
+            u32::try_from(size).unwrap_or(16).max(16),
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+        )
+    };
+    STATE.with_borrow_mut(|state| {
+        *state = Some(State {
+            window,
+            receiver,
+            events,
+            model: None,
+            icon: None,
+            shown: false,
+            taskbar_created,
+            last_activate: None,
+        });
+    });
+    if ready.send(Ok((WindowHandle(window), icon_size))).is_err() {
+        // SAFETY: the window belongs to this thread.
+        let _ = unsafe { DestroyWindow(window) };
+    }
+    let mut message = MSG::default();
+    // SAFETY: the standard message loop of this thread; GetMessageW returns -1 on error, 0 on
+    // WM_QUIT.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    STATE.with_borrow_mut(|state| *state = None);
+}
+
+unsafe fn create_window() -> windows::core::Result<HWND> {
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = HINSTANCE::from(GetModuleHandleW(None)?);
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            let error = windows::core::Error::from_thread();
+            if error.code() != ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+                return Err(error);
+            }
+        }
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CLASS_NAME,
+            w!("Wisp"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+fn emit(event: TrayEvent) {
+    with_state(|state| (state.events)(event));
+}
+
+fn drain(window: HWND) {
+    loop {
+        match with_state(|state| state.receiver.try_recv().ok()).flatten() {
+            Some(Message::Update(model)) => {
+                with_state(|state| state.apply(model));
+            }
+            Some(Message::Notify(notice)) => {
+                with_state(|state| state.balloon(&notice));
+            }
+            Some(Message::Close) => {
+                // SAFETY: the window belongs to this thread; WM_DESTROY removes the icon.
+                let _ = unsafe { DestroyWindow(window) };
+                return;
+            }
+            None => return,
+        }
+    }
+}
+
+fn low_word(value: usize) -> u32 {
+    (value & 0xFFFF) as u32
+}
+
+fn signed_low(value: usize) -> i32 {
+    i32::from((value & 0xFFFF) as u16 as i16)
+}
+
+fn signed_high(value: usize) -> i32 {
+    i32::from(((value >> 16) & 0xFFFF) as u16 as i16)
+}
+
+fn on_tray(window: HWND, wparam: WPARAM, lparam: LPARAM) {
+    match low_word(lparam.0 as usize) {
+        WM_CONTEXTMENU => show_menu(window, signed_low(wparam.0), signed_high(wparam.0)),
+        NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK
+            if with_state(State::take_activation).unwrap_or(false) =>
+        {
+            emit(TrayEvent::Activate);
+        }
+        _ => {}
+    }
+}
+
+fn show_menu(window: HWND, x: i32, y: i32) {
+    let Some(entries) = with_state(|state| state.model.as_ref().map(|m| m.menu.clone())).flatten()
+    else {
+        return;
+    };
+    // SAFETY: the menu is created, shown and destroyed on this thread. Selections arrive as
+    // WM_COMMAND. Making the window foreground first and posting WM_NULL afterwards is the
+    // documented way to make the menu close when the user clicks elsewhere.
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        for entry in &entries {
+            if let Err(e) = append(menu, entry) {
+                debug!(error = %e, "cannot add a tray menu entry");
+            }
+        }
+        let _ = SetForegroundWindow(window);
+        let _ = TrackPopupMenuEx(
+            menu,
+            (TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0,
+            x,
+            y,
+            window,
+            None,
+        );
+        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+    }
+}
+
+unsafe fn append(menu: HMENU, entry: &MenuEntry) -> windows::core::Result<()> {
+    unsafe {
+        match entry {
+            MenuEntry::Label(text) => AppendMenuW(
+                menu,
+                MF_STRING | MF_GRAYED,
+                0,
+                &HSTRING::from(text.as_str()),
+            ),
+            MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+            MenuEntry::Item {
+                id,
+                label,
+                enabled,
+                default,
+            } => {
+                let flags = if *enabled {
+                    MF_STRING
+                } else {
+                    MF_STRING | MF_GRAYED
+                };
+                AppendMenuW(
+                    menu,
+                    flags,
+                    usize::from(*id),
+                    &HSTRING::from(label.as_str()),
+                )?;
+                if *default {
+                    SetMenuDefaultItem(menu, u32::from(*id), 0)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_WAKE => drain(window),
+        WM_TRAY => on_tray(window, wparam, lparam),
+        WM_COMMAND => {
+            if let Ok(id) = u16::try_from(low_word(wparam.0)) {
+                emit(TrayEvent::Command(id));
+            }
+        }
+        WM_DESTROY => {
+            with_state(State::remove);
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+        }
+        _ if with_state(|state| state.taskbar_created == message).unwrap_or(false) => {
+            with_state(|state| {
+                state.shown = false;
+                state.show();
+            });
+        }
+        // SAFETY: default handling for every other message of this window.
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}

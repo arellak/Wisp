@@ -23,8 +23,8 @@ use wisp_gui::{
     state::{Connection, OfflineReason},
 };
 use wisp_ipc::{
-    Endpoint, ErrorPayload, Event, EventBus, Handler, Instance, LogLevel, LogLine, Method,
-    PeerInfo, Reply, Server, VersionInfo,
+    Endpoint, ErrorPayload, Event, EventBus, GuiPage, Handler, Instance, LogLevel, LogLine, Method,
+    PeerInfo, Reply, Server, ShowGui, VersionInfo,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -161,6 +161,14 @@ async fn follows_engine_state_and_reports_failed_actions() {
     };
     server.events.publish(Event::Log(line.clone()));
     assert_eq!(next(&mut updates).await, Update::Log(line));
+
+    let show = ShowGui::page(GuiPage::Troubleshoot);
+    assert_eq!(
+        server.events.publish(Event::ShowGui(show)),
+        1,
+        "an online GUI listens for show_gui, so wispd raises it instead of starting another",
+    );
+    assert_eq!(next(&mut updates).await, Update::Show(show));
 
     commands.send(Command::Engine(EngineAction::Start)).unwrap();
     match next(&mut updates).await {

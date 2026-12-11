@@ -49,7 +49,7 @@ The client's first message is `hello`. The server answers `hello_ack`, or an `er
 {"type":"hello_ack","protocol_version":{"major":1,"minor":1},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.1 (1.1 added `get_engine_versions`). Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.2. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -104,7 +104,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":1}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
-| `show_gui` | | `"ok"` (sent by a second `wispd --show`) |
+| `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
 | `get_stats` | | `{"stats": EngineStats}`; `engine_not_running` while the engine is stopped (since 1.1) |
 | `disk_usage` | | `{"disk": DiskReport}`: the VHDX's file size and allocated size, sparse mode, the drive's free space, ext4 usage and `docker system df` (the last two only while the engine runs), and `warnings` (since 1.2) |
 | `disk_trim` | | `{"disk_trim": {"discarded_bytes", "elapsed_ms", "allocated_before", "allocated_after"}}`; `engine_not_running` while stopped (since 1.2) |
@@ -127,8 +127,6 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 `EngineVersions` is what wisp-agent read from dockerd's `/version` when dockerd started: `{"agent": "0.1.0", "dockerd": "29.1.3", "containerd": "v2.2.1"}`; `dockerd` and `containerd` are missing when the agent could not read them. wispd asks the agent over its control channel, not through the Docker API relay, so reading it is not engine use and does not keep an idle engine running; `wisp status` uses it for that reason. A wispd older than 1.1 answers `unknown_method`.
 
 `Config` is the same structure as `config.toml` ([config.md](config.md)) in JSON, with durations as strings (`"5m"`) and sizes as strings (`"4GiB"`). `set_config` rejects unknown fields with `invalid_argument`, so a setting the daemon does not know is never silently dropped. `docker.daemon` is the exception: it is a `daemon.json` object, and keys without a typed field pass through. A `docker.daemon` value with the wrong JSON type is rejected with `invalid_argument`; one that sets a key Wisp owns or would break the engine with `config_invalid`, and the message names the key ([config.md](config.md#engine-settings-dockerdaemon)). A `Config` read with `get_config` ignores unknown fields (see below).
-
-Until the engine supervisor lands (#24), wispd answers `start_engine`, `stop_engine`, `restart_engine` and `show_gui` with `not_implemented`.
 
 ### Unknown methods and invalid messages
 
@@ -166,6 +164,7 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 | `engine_state` | `EngineState` |
 | `log` | `{"level": "error"\|"warn"\|"info"\|"debug"\|"trace", "target": "...", "message": "..."}` |
 | `oom` | `{"kills": 1, "total": 3, "memory_max": 536870912}`: the kernel killed `kills` processes in the engine for going over `resources.memory_max` (`total` since the engine started). wispd checks every 10 s. Since 1.1. |
+| `show_gui` | `{"page": GuiPage}`, `page` optional; only wisp-gui subscribes. Since 1.2. |
 
 `EngineState` is `{"status": ...}` with status `not_installed`, `stopped`, `starting`, `running`, `stopping` or `failed`; `failed` adds `code` and `message`:
 
@@ -174,6 +173,16 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 ```
 
 Events are fanned out through a bounded buffer per topic. A client that falls more than 256 events behind loses the oldest ones (logged by wispd); clients should re-read state with `get_state` if they care.
+
+### Showing the GUI
+
+`show_gui` opens the Wisp app (sent by the tray, by a second `wispd --show`, or by any client). `GuiPage` is one of `dashboard`, `containers`, `compose`, `images`, `volumes`, `networks`, `settings`, `troubleshoot`; without a page the app keeps the page it shows.
+
+1. A running wisp-gui subscribes to the `show_gui` topic while it is connected. When at least one subscriber exists, wispd publishes the request as a `show_gui` event and answers `ok`. The app switches to the page, restores the window if it is minimized and brings it to the front.
+2. Otherwise wispd starts `wisp-gui.exe` from its own directory with `--page <page>` (and its `--endpoint`/`--docker-pipe` overrides). While that process runs and has not subscribed yet, further requests within 20 s do not start a second one.
+3. Without a `wisp-gui.exe` next to wispd the answer is `not_found`; a failed start is `io`.
+
+A client older than 1.2 sends `{"name":"show_gui"}` without `params`; wispd reads that as `{}`.
 
 ## Errors
 

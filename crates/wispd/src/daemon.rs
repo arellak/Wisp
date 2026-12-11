@@ -15,8 +15,11 @@ use wisp_ipc::{
 };
 use wisp_platform::{EngineHost, HostError, engine::AgentControl};
 
-use crate::disk::DiskApi;
-use crate::resources::{ResourceState, request_stats};
+use crate::{
+    disk::DiskApi,
+    gui::OpenGui,
+    resources::{ResourceState, request_stats},
+};
 
 pub struct Daemon<H> {
     engine: Arc<H>,
@@ -25,6 +28,7 @@ pub struct Daemon<H> {
     shutdown: Arc<Notify>,
     resources: Arc<ResourceState>,
     disk: Option<Arc<dyn DiskApi>>,
+    gui: Arc<dyn OpenGui>,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -34,6 +38,7 @@ impl<H: EngineHost> Daemon<H> {
         config_path: PathBuf,
         shutdown: Arc<Notify>,
         resources: Arc<ResourceState>,
+        gui: Arc<dyn OpenGui>,
     ) -> Self {
         Self {
             engine,
@@ -42,6 +47,7 @@ impl<H: EngineHost> Daemon<H> {
             shutdown,
             resources,
             disk: None,
+            gui,
         }
     }
 
@@ -157,10 +163,11 @@ impl<H: EngineHost> Handler for Daemon<H> {
                 .map(|report| Reply::Disk(Box::new(report))),
             Method::DiskTrim => self.disk(&method)?.trim().await.map(Reply::DiskTrim),
             Method::DiskCompact => self.disk(&method)?.compact().await.map(Reply::DiskCompact),
-            Method::ShowGui => Err(ErrorPayload::new(
-                ErrorCode::NotImplemented,
-                format!("`{}` is not implemented yet", method.name()),
-            )),
+            Method::ShowGui(request) => self
+                .gui
+                .show(request)
+                .map(|_| Reply::Ok)
+                .map_err(|e| ErrorPayload::from_error(&e)),
         }
     }
 }
@@ -223,14 +230,30 @@ pub fn publish_engine_states(
 mod tests {
     use std::{sync::Mutex, time::Duration};
 
-    use wisp_core::HasErrorCode;
-    use wisp_ipc::Topic;
+    use wisp_core::{ErrorCode, HasErrorCode};
+    use wisp_ipc::{GuiPage, ShowGui, Topic};
     use wisp_platform::{
         engine::{AgentControl, RequestFuture, Transport},
         wsl::WslError,
     };
 
     use super::*;
+    use crate::gui::{GuiError, Shown};
+
+    #[derive(Default)]
+    struct StubGui {
+        requests: Mutex<Vec<ShowGui>>,
+    }
+
+    impl OpenGui for StubGui {
+        fn show(&self, request: ShowGui) -> Result<Shown, GuiError> {
+            self.requests.lock().unwrap().push(request);
+            match request.page {
+                Some(GuiPage::Settings) => Err(GuiError::Missing),
+                _ => Ok(Shown::Launched),
+            }
+        }
+    }
 
     struct StubEngine {
         state: watch::Sender<EngineState>,
@@ -324,15 +347,25 @@ mod tests {
         dir: &tempfile::TempDir,
         engine: Arc<StubEngine>,
     ) -> (Daemon<StubEngine>, Arc<Notify>) {
+        let (daemon, shutdown, _) = daemon_with_gui(dir, engine);
+        (daemon, shutdown)
+    }
+
+    fn daemon_with_gui(
+        dir: &tempfile::TempDir,
+        engine: Arc<StubEngine>,
+    ) -> (Daemon<StubEngine>, Arc<Notify>, Arc<StubGui>) {
         let shutdown = Arc::new(Notify::new());
+        let gui = Arc::new(StubGui::default());
         let daemon = Daemon::new(
             engine,
             Arc::new(watch::Sender::new(Config::default())),
             dir.path().join("config.toml"),
             shutdown.clone(),
             Arc::default(),
+            gui.clone(),
         );
-        (daemon, shutdown)
+        (daemon, shutdown, gui)
     }
 
     #[tokio::test]
@@ -491,6 +524,7 @@ mod tests {
             dir.path().join("config.toml"),
             Arc::new(Notify::new()),
             resources,
+            Arc::new(StubGui::default()),
         );
         let mut config = Config::default();
         config.resources.memory_high = Some(wisp_core::ByteSize::gib(6));
@@ -554,11 +588,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn show_gui_is_not_implemented_yet() {
+    async fn show_gui_reaches_the_gui_control() {
         let dir = tempfile::tempdir().unwrap();
-        let (daemon, _) = daemon(&dir, StubEngine::new(false));
-        let err = daemon.handle(Method::ShowGui).await.unwrap_err();
-        assert_eq!(err.code, ErrorCode::NotImplemented);
+        let (daemon, _, gui) = daemon_with_gui(&dir, StubEngine::new(false));
+        let troubleshoot = ShowGui::page(GuiPage::Troubleshoot);
+        assert_eq!(
+            daemon.handle(Method::ShowGui(troubleshoot)).await.unwrap(),
+            Reply::Ok,
+        );
+        let err = daemon
+            .handle(Method::ShowGui(ShowGui::page(GuiPage::Settings)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(gui.requests.lock().unwrap()[0], troubleshoot);
     }
 
     #[tokio::test]

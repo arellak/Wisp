@@ -113,12 +113,25 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub theme: Theme,
+    pub tray: bool,
+    pub notify_idle_stop: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowGeometry>,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            tray: true,
+            notify_idle_stop: false,
+            window: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -355,6 +368,17 @@ mod tests {
         let text = cfg.to_toml().unwrap();
         let loaded = Config::parse(&text, &p()).unwrap();
         assert_eq!(loaded.config, cfg);
+        assert!(loaded.unknown_keys.is_empty());
+    }
+
+    #[test]
+    fn tray_is_on_and_idle_stop_notices_off_by_default() {
+        let ui = Config::default().ui;
+        assert!(ui.tray);
+        assert!(!ui.notify_idle_stop);
+        let loaded = Config::parse("[ui]\ntray = false\nnotify_idle_stop = true\n", &p()).unwrap();
+        assert!(!loaded.config.ui.tray);
+        assert!(loaded.config.ui.notify_idle_stop);
         assert!(loaded.unknown_keys.is_empty());
     }
 

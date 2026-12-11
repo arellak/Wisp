@@ -13,7 +13,7 @@ use tokio::sync::{
 };
 use tracing::{debug, warn};
 use wisp_core::{Config, EngineState, Paths, config::WindowGeometry};
-use wisp_ipc::{Endpoint, EndpointError};
+use wisp_ipc::{Endpoint, EndpointError, GuiPage};
 
 use crate::{
     services::{
@@ -22,7 +22,7 @@ use crate::{
         ipc,
     },
     state::{
-        LogModel, StoreContext, store,
+        LogModel, StoreContext, navigation, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
     },
     ui::AppWindow,
@@ -47,6 +47,7 @@ pub struct Options {
     pub endpoint: Option<String>,
     pub docker_pipe: String,
     pub start_daemon: bool,
+    pub page: Option<GuiPage>,
 }
 
 pub fn run(options: Options) -> Result<(), GuiError> {
@@ -69,6 +70,9 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     };
 
     let app = build_window(&config, &context)?;
+    if let Some(page) = options.page {
+        app.set_page(navigation::ui_page(page));
+    }
     let closing = watch_close(&app);
 
     let launcher = options

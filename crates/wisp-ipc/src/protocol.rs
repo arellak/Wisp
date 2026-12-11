@@ -131,11 +131,87 @@ methods! {
     GetVersion => "get_version",
     GetEngineVersions => "get_engine_versions",
     Shutdown => "shutdown",
-    ShowGui => "show_gui",
+    ShowGui(ShowGui) => "show_gui",
     GetStats => "get_stats",
     DiskUsage => "disk_usage",
     DiskTrim => "disk_trim",
     DiskCompact => "disk_compact",
+}
+
+/// The GUI pages a client can ask wispd to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuiPage {
+    Dashboard,
+    Containers,
+    Compose,
+    Images,
+    Volumes,
+    Networks,
+    Settings,
+    Troubleshoot,
+}
+
+impl GuiPage {
+    pub const ALL: [Self; 8] = [
+        Self::Dashboard,
+        Self::Containers,
+        Self::Compose,
+        Self::Images,
+        Self::Volumes,
+        Self::Networks,
+        Self::Settings,
+        Self::Troubleshoot,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Containers => "containers",
+            Self::Compose => "compose",
+            Self::Images => "images",
+            Self::Volumes => "volumes",
+            Self::Networks => "networks",
+            Self::Settings => "settings",
+            Self::Troubleshoot => "troubleshoot",
+        }
+    }
+}
+
+impl fmt::Display for GuiPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown page `{0}`")]
+pub struct UnknownPage(String);
+
+impl std::str::FromStr for GuiPage {
+    type Err = UnknownPage;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|page| page.as_str() == s)
+            .ok_or_else(|| UnknownPage(s.to_owned()))
+    }
+}
+
+/// Params of `show_gui` and payload of the `show_gui` event. A 1.0 client sends no params; the
+/// server reads that as `{}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShowGui {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<GuiPage>,
+}
+
+impl ShowGui {
+    pub fn page(page: GuiPage) -> Self {
+        Self { page: Some(page) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,6 +260,7 @@ pub enum Topic {
     EngineState,
     Log,
     Oom,
+    ShowGui,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +270,7 @@ pub enum Event {
     Log(LogLine),
     /// The kernel killed a process in the engine for going over `resources.memory_max`.
     Oom(OomEvent),
+    ShowGui(ShowGui),
 }
 
 impl Event {
@@ -201,6 +279,7 @@ impl Event {
             Self::EngineState(_) => Topic::EngineState,
             Self::Log(_) => Topic::Log,
             Self::Oom(_) => Topic::Oom,
+            Self::ShowGui(_) => Topic::ShowGui,
         }
     }
 }
@@ -254,8 +333,25 @@ pub struct Rejection {
     pub error: ErrorPayload,
 }
 
+/// Methods whose params were added in a minor version; a request without them gets `{}`.
+const OPTIONAL_PARAMS: &[&str] = &["show_gui"];
+
+fn default_optional_params(value: &mut Value) {
+    if let Some(method) = value.get_mut("method").and_then(Value::as_object_mut)
+        && method
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| OPTIONAL_PARAMS.contains(&name))
+    {
+        method
+            .entry("params")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    }
+}
+
 pub fn decode_client_message(frame: &[u8]) -> Result<ClientMessage, Rejection> {
-    let value = parse_frame(frame)?;
+    let mut value = parse_frame(frame)?;
+    default_optional_params(&mut value);
     let message = ClientMessage::deserialize(&value).map_err(|e| classify_rejection(&value, &e))?;
     if let ClientMessage::Request {
         id,
@@ -367,7 +463,7 @@ mod tests {
             Method::GetVersion,
             Method::GetEngineVersions,
             Method::Shutdown,
-            Method::ShowGui,
+            Method::ShowGui(ShowGui::page(GuiPage::Troubleshoot)),
             Method::GetStats,
             Method::DiskUsage,
             Method::DiskTrim,
@@ -616,6 +712,56 @@ mod tests {
 
         let rejection = decode_client_message(br#"{"type":"dance"}"#).unwrap_err();
         assert_eq!(rejection.error.code, ErrorCode::IpcProtocol);
+    }
+
+    #[test]
+    fn show_gui_without_params_still_decodes() {
+        let frame = br#"{"type":"request","id":1,"method":{"name":"show_gui"}}"#;
+        assert_eq!(
+            decode_client_message(frame).unwrap(),
+            ClientMessage::Request {
+                id: 1,
+                method: Method::ShowGui(ShowGui::default()),
+            },
+        );
+        let frame =
+            br#"{"type":"request","id":2,"method":{"name":"show_gui","params":{"page":"troubleshoot"}}}"#;
+        assert_eq!(
+            decode_client_message(frame).unwrap(),
+            ClientMessage::Request {
+                id: 2,
+                method: Method::ShowGui(ShowGui::page(GuiPage::Troubleshoot)),
+            },
+        );
+        let frame =
+            br#"{"type":"request","id":3,"method":{"name":"show_gui","params":{"page":"spa"}}}"#;
+        assert_eq!(
+            decode_client_message(frame).unwrap_err().error.code,
+            ErrorCode::InvalidArgument,
+        );
+    }
+
+    #[test]
+    fn show_gui_event_wire_format() {
+        let event = ServerMessage::Event(Event::ShowGui(ShowGui::page(GuiPage::Settings)));
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            json!({ "type": "event", "topic": "show_gui", "payload": { "page": "settings" } }),
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(json).unwrap(),
+            event,
+        );
+    }
+
+    #[test]
+    fn gui_pages_parse_from_their_names() {
+        for page in GuiPage::ALL {
+            assert_eq!(page.as_str().parse::<GuiPage>().unwrap(), page);
+            assert_eq!(serde_json::to_value(page).unwrap(), json!(page.as_str()),);
+        }
+        assert!("gallery".parse::<GuiPage>().is_err());
     }
 
     #[test]

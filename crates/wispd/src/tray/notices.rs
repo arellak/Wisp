@@ -1,0 +1,205 @@
+use std::time::{Duration, Instant};
+
+use wisp_core::{Config, EngineState};
+use wisp_platform::tray::{Notice, NoticeLevel};
+
+/// A start that takes at least this long gets a notification when it completes.
+pub const SLOW_START: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeSettings {
+    pub enabled: bool,
+    pub idle_stop: bool,
+}
+
+impl From<&Config> for NoticeSettings {
+    fn from(config: &Config) -> Self {
+        Self {
+            enabled: config.general.notifications,
+            idle_stop: config.ui.notify_idle_stop,
+        }
+    }
+}
+
+/// Turns engine state changes into the few notifications worth interrupting for.
+#[derive(Debug)]
+pub struct Notifier {
+    previous: EngineState,
+    starting_since: Option<Instant>,
+    slow_start: Duration,
+}
+
+impl Notifier {
+    pub fn new(current: EngineState, now: Instant, slow_start: Duration) -> Self {
+        let starting_since = (current == EngineState::Starting).then_some(now);
+        Self {
+            previous: current,
+            starting_since,
+            slow_start,
+        }
+    }
+
+    pub fn on_state(
+        &mut self,
+        state: &EngineState,
+        now: Instant,
+        settings: NoticeSettings,
+    ) -> Option<Notice> {
+        let previous = std::mem::replace(&mut self.previous, state.clone());
+        let notice = match state {
+            EngineState::Starting => {
+                if previous != EngineState::Starting {
+                    self.starting_since = Some(now);
+                }
+                None
+            }
+            EngineState::Running => self
+                .starting_since
+                .take()
+                .map(|since| now.saturating_duration_since(since))
+                .filter(|took| *took >= self.slow_start)
+                .map(|took| Notice {
+                    level: NoticeLevel::Info,
+                    title: "Wisp engine is running".to_owned(),
+                    body: format!("Starting took {}.", seconds(took)),
+                }),
+            EngineState::Failed { message, .. } => {
+                self.starting_since = None;
+                (!matches!(previous, EngineState::Failed { .. })).then(|| Notice {
+                    level: NoticeLevel::Error,
+                    title: "Wisp engine failed".to_owned(),
+                    body: message.clone(),
+                })
+            }
+            EngineState::NotInstalled | EngineState::Stopped | EngineState::Stopping => {
+                self.starting_since = None;
+                None
+            }
+        };
+        notice.filter(|_| settings.enabled)
+    }
+
+    pub fn on_idle_stop(idle_timeout: Duration, settings: NoticeSettings) -> Option<Notice> {
+        (settings.enabled && settings.idle_stop).then(|| Notice {
+            level: NoticeLevel::Info,
+            title: "Wisp stopped the idle engine".to_owned(),
+            body: format!(
+                "Nothing used it for {}. The next Docker command starts it again.",
+                wisp_core::duration::format(idle_timeout),
+            ),
+        })
+    }
+}
+
+fn seconds(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs < 120 {
+        format!("{secs} s")
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wisp_core::ErrorCode;
+
+    use super::*;
+
+    const ON: NoticeSettings = NoticeSettings {
+        enabled: true,
+        idle_stop: false,
+    };
+
+    fn failed(message: &str) -> EngineState {
+        EngineState::Failed {
+            code: ErrorCode::EngineFailed,
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_failure_is_announced_once() {
+        let now = Instant::now();
+        let mut notifier = Notifier::new(EngineState::Stopped, now, SLOW_START);
+        assert_eq!(notifier.on_state(&EngineState::Starting, now, ON), None);
+        let notice = notifier
+            .on_state(&failed("dockerd exited"), now, ON)
+            .unwrap();
+        assert_eq!(notice.level, NoticeLevel::Error);
+        assert_eq!(notice.body, "dockerd exited");
+        assert_eq!(notifier.on_state(&failed("still broken"), now, ON), None);
+        assert_eq!(notifier.on_state(&EngineState::Stopped, now, ON), None);
+        assert!(notifier.on_state(&failed("again"), now, ON).is_some());
+    }
+
+    #[test]
+    fn a_failure_present_at_startup_is_not_announced() {
+        let now = Instant::now();
+        let mut notifier = Notifier::new(failed("old"), now, SLOW_START);
+        assert_eq!(notifier.on_state(&failed("old"), now, ON), None);
+    }
+
+    #[test]
+    fn only_slow_starts_are_announced() {
+        let start = Instant::now();
+        let mut notifier = Notifier::new(EngineState::Stopped, start, SLOW_START);
+        notifier.on_state(&EngineState::Starting, start, ON);
+        assert_eq!(
+            notifier.on_state(&EngineState::Running, start + Duration::from_secs(3), ON),
+            None,
+        );
+
+        notifier.on_state(&EngineState::Stopped, start, ON);
+        notifier.on_state(&EngineState::Starting, start, ON);
+        let notice = notifier
+            .on_state(&EngineState::Running, start + Duration::from_secs(42), ON)
+            .unwrap();
+        assert_eq!(notice.level, NoticeLevel::Info);
+        assert_eq!(notice.body, "Starting took 42 s.");
+        assert_eq!(
+            notifier.on_state(&EngineState::Running, start + Duration::from_secs(50), ON),
+            None,
+            "a running engine is announced once",
+        );
+    }
+
+    #[test]
+    fn a_start_under_way_at_startup_counts_from_then() {
+        let start = Instant::now();
+        let mut notifier = Notifier::new(EngineState::Starting, start, SLOW_START);
+        let notice = notifier.on_state(&EngineState::Running, start + Duration::from_secs(150), ON);
+        assert_eq!(notice.unwrap().body, "Starting took 2 min 30 s.");
+    }
+
+    #[test]
+    fn notifications_can_be_turned_off() {
+        let now = Instant::now();
+        let off = NoticeSettings {
+            enabled: false,
+            idle_stop: true,
+        };
+        let mut notifier = Notifier::new(EngineState::Running, now, SLOW_START);
+        assert_eq!(notifier.on_state(&failed("x"), now, off), None);
+        assert_eq!(Notifier::on_idle_stop(Duration::from_secs(300), off), None);
+    }
+
+    #[test]
+    fn idle_stops_are_announced_only_when_asked_for() {
+        let idle = Duration::from_secs(300);
+        assert_eq!(Notifier::on_idle_stop(idle, ON), None);
+        let notice = Notifier::on_idle_stop(
+            idle,
+            NoticeSettings {
+                enabled: true,
+                idle_stop: true,
+            },
+        )
+        .unwrap();
+        assert!(notice.body.contains("5m"), "{}", notice.body);
+
+        let defaults = NoticeSettings::from(&Config::default());
+        assert!(defaults.enabled);
+        assert!(!defaults.idle_stop);
+    }
+}

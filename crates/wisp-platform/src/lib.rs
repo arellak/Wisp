@@ -4,6 +4,7 @@ pub mod host_path;
 #[cfg(windows)]
 pub mod hvsock;
 pub mod probe;
+pub mod tray;
 pub mod vm_memory;
 pub mod wsl;
 

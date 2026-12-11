@@ -36,6 +36,8 @@ inject_host_docker_internal = true
 
 [ui]
 theme = "system"               # system | light | dark
+tray = true                    # show the tray icon (read when wispd starts)
+notify_idle_stop = false       # notify when the idle shutdown stops the engine
 # window = { x = 100, y = 80, width = 1180, height = 720 }  # written by the GUI on close, physical pixels
 
 [updates]
@@ -94,6 +96,14 @@ Linux keeps freed memory as page cache, so after a pull or a build the WSL VM (`
 There is no reclaim while a pull, build, image load, save, push, commit, export, archive copy or prune is in flight, none when less than 192 MiB could be freed, and at most one per minute. wispd logs `memory.current` before and after each run and the `vmmemWSL` working set before and 10 s after. `vmmemWSL` holds all running WSL distros, not only Wisp. `get_stats` reports the last run ([ipc.md](ipc.md#methods)). The VM-wide `full` reclaim (`compact_memory`) is not used on WSL because the VM is shared with the user's other distros. WSL's own `autoMemoryReclaim` stays as it is.
 
 Durations are written as `90s`, `5m`, `1h30m`, `1h 30m`, `2d` (units `ms`, `s`, `m`, `h`, `d`) or plain seconds; `0` means zero. Sizes accept `B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes. `K`/`KB`, `M`/`MB`, `G`/`GB` and `T`/`TB` are treated as the same **binary** units (1 GB = 1 GiB), matching how Docker and WSL read memory sizes. Decimals are allowed (`1.5GiB`); values above 2^64 bytes are rejected. Sizes are written back exactly (`4GiB`, or plain bytes such as `1000001B`).
+
+### Tray icon and notifications
+
+wispd shows an icon in the notification area while it runs (`ui.tray`, read when wispd starts). Its color and shape follow the engine state: a gray ring with a slash when the engine is not installed, a gray ring when it is stopped, an amber ring with a dot while it starts, an amber ring while it stops, a green disc while it runs and a red disc with an exclamation mark when it failed. The tooltip and the first menu line spell the state out.
+
+A click on the icon opens the Wisp app, or brings it to the front when it is open. The context menu has *Open Wisp*, *Start engine*, *Stop engine*, *Restart engine* (enabled when the state allows it), *Troubleshoot* (opens the app on its Troubleshoot page) and *Quit Wisp*. Quitting stops the engine, like `wisp shutdown`; while the engine runs or starts, wispd asks first.
+
+Notifications are shown through the tray icon, so they need `ui.tray = true`. With `general.notifications = true` wispd notifies when the engine fails and when a start took 20 s or longer. `ui.notify_idle_stop = true` also announces each idle shutdown; it is off by default because the next Docker command starts the engine again anyway. Windows shows them as toasts and holds them back during Focus / Do not disturb. Both notification settings apply at once when saved through wispd.
 
 ## Engine settings (`[docker.daemon]`)
 

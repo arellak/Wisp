@@ -10,7 +10,9 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 use wisp_core::config::WindowGeometry;
-use wisp_ipc::{Client, ClientError, Endpoint, Event, LogLine, PeerInfo, Topic};
+use wisp_ipc::{
+    Client, ClientError, Endpoint, Event, LogLine, PeerInfo, ShowGui, Subscription, Topic,
+};
 
 use crate::{
     services::daemon::DaemonLauncher,
@@ -60,6 +62,7 @@ pub enum Update {
     Log(LogLine),
     Feed(FeedStatus),
     Resources(Vec<Change>),
+    Show(ShowGui),
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -168,6 +171,13 @@ async fn session(
         Ok(subscribed) => subscribed,
         Err(error) => return SessionEnd::Disconnected(Some(error)),
     };
+    let mut show_requests = match client.subscribe(Topic::ShowGui).await {
+        Ok(subscription) => Some(subscription),
+        Err(error) => {
+            warn!(error = %error, "wispd cannot bring this window to the front");
+            None
+        }
+    };
     info!(version = %daemon_version, state = %engine, "connected to wispd");
     let online = |engine| {
         Update::Connection(Connection::Online {
@@ -188,6 +198,11 @@ async fn session(
                 Some(_) => {}
                 None => return SessionEnd::Disconnected(None),
             },
+            event = next_event(&mut show_requests) => match event {
+                Some(Event::ShowGui(request)) => sink(Update::Show(request)),
+                Some(_) => {}
+                None => show_requests = None,
+            },
             command = commands.recv() => match command {
                 None => return SessionEnd::Exit,
                 Some(Command::Reconnect) => match client.get_state().await {
@@ -203,6 +218,13 @@ async fn session(
                 }
             },
         }
+    }
+}
+
+async fn next_event(subscription: &mut Option<Subscription>) -> Option<Event> {
+    match subscription {
+        Some(subscription) => subscription.recv().await,
+        None => std::future::pending().await,
     }
 }
 

@@ -10,6 +10,7 @@ use crate::{
         connection::engine_status,
         details::{self, Diagnostics},
         logs::{self, LogModel},
+        navigation,
         resources::{Change, FeedStatus, ResourceView, Resources},
     },
     ui::{
@@ -131,6 +132,7 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         }
         Update::Feed(status) => app.set_resource_feed(feed_row(&status)),
         Update::Resources(changes) => apply_resources(app, changes),
+        Update::Show(request) => navigation::show(app, request),
     }
 }
 

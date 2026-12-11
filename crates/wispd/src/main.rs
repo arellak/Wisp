@@ -2,9 +2,11 @@ mod containers;
 mod daemon;
 mod disk;
 mod docker;
+mod gui;
 mod idle;
 mod reclaim;
 mod resources;
+mod tray;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -23,7 +25,7 @@ use wisp_engine::{
     PathRewriter,
     relay::{EngineUpstream, Relay, Upstream},
 };
-use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server};
+use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui};
 use wisp_platform::{
     EngineHost,
     engine::{AgentSettings, CarrierConnector, Supervisor, Timeouts},
@@ -34,6 +36,7 @@ use crate::{
     containers::{DockerContainers, RestartMemo},
     daemon::{Daemon, publish_engine_states, sync_daemon_settings},
     disk::{DiskApi, DiskService, TRIM_INTERVAL, spawn_maintenance},
+    gui::{ExeLauncher, GuiControl, OpenGui, STARTUP_GRACE},
     idle::IdleMonitor,
     resources::{ResourceMonitor, ResourceState},
 };
@@ -61,7 +64,7 @@ fn serve_docker<U: Upstream>(_args: &Args, _relay: Arc<Relay<U>>) -> Option<Join
 #[derive(Parser)]
 #[command(version, about = "Wisp host daemon")]
 struct Args {
-    /// Ask an already running wispd to show its window
+    /// Open the Wisp app; when wispd is already running, ask it to
     #[arg(long)]
     show: bool,
     /// Serve the control endpoint under this name instead of the per-user default
@@ -109,7 +112,7 @@ async fn hand_over(client: &Client, show: bool) {
         version = %client.server().server.version,
         "wispd is already running",
     );
-    if show && let Err(e) = client.show_gui().await {
+    if show && let Err(e) = client.show_gui(ShowGui::default()).await {
         warn!(error = %e, "the running wispd could not show its window");
     }
 }
@@ -193,17 +196,16 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         upstream,
         Arc::new(PathRewriter::new(host_paths)),
     ));
-    let idle = tokio::spawn(
-        IdleMonitor::new(
-            engine.clone(),
-            relay.activity(),
-            DockerContainers::new(engine.clone()),
-            config.subscribe(),
-            Some(memo),
-        )
-        .trim_before_stop(disk.clone() as Arc<dyn DiskApi>)
-        .run(),
-    );
+    let idle = IdleMonitor::new(
+        engine.clone(),
+        relay.activity(),
+        DockerContainers::new(engine.clone()),
+        config.subscribe(),
+        Some(memo),
+    )
+    .trim_before_stop(disk.clone() as Arc<dyn DiskApi>);
+    let idle_stops = idle.stops();
+    let idle = tokio::spawn(idle.run());
     let activity = relay.activity();
     let docker = serve_docker(args, relay);
     let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
@@ -219,12 +221,30 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         .run(),
     );
     let shutdown = Arc::new(Notify::new());
+    let gui: Arc<dyn OpenGui> = GuiControl::new(
+        events.clone(),
+        ExeLauncher::next_to_current_exe(args.endpoint.clone(), args.docker_pipe.clone()),
+        STARTUP_GRACE,
+    );
+    let tray = tray::spawn(
+        engine.clone(),
+        gui.clone(),
+        shutdown.clone(),
+        config.subscribe(),
+        idle_stops,
+    );
+    if args.show
+        && let Err(e) = gui.show(ShowGui::default())
+    {
+        warn!(error = %e, "cannot open the Wisp app");
+    }
     let daemon = Daemon::new(
         engine.clone(),
         config,
         config_path,
         shutdown.clone(),
         resource_state,
+        gui,
     )
     .with_disk(disk);
     let ctrl_c = async {
@@ -247,6 +267,10 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     }
     if let Some(docker) = docker {
         docker.abort();
+    }
+    if let Some(tray) = tray {
+        tray.abort();
+        let _ = tray.await;
     }
     mount_root.abort();
     idle.abort();

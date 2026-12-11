@@ -41,6 +41,7 @@ pub struct EventBus {
     engine_state: broadcast::Sender<Event>,
     log: broadcast::Sender<Event>,
     oom: broadcast::Sender<Event>,
+    show_gui: broadcast::Sender<Event>,
 }
 
 impl EventBus {
@@ -49,11 +50,13 @@ impl EventBus {
             engine_state: broadcast::channel(EVENT_CAPACITY).0,
             log: broadcast::channel(EVENT_CAPACITY).0,
             oom: broadcast::channel(EVENT_CAPACITY).0,
+            show_gui: broadcast::channel(EVENT_CAPACITY).0,
         }
     }
 
-    pub fn publish(&self, event: Event) {
-        let _ = self.sender(event.topic()).send(event);
+    /// Returns how many subscribers the event reached.
+    pub fn publish(&self, event: Event) -> usize {
+        self.sender(event.topic()).send(event).unwrap_or(0)
     }
 
     pub fn subscribe(&self, topic: Topic) -> broadcast::Receiver<Event> {
@@ -65,6 +68,7 @@ impl EventBus {
             Topic::EngineState => &self.engine_state,
             Topic::Log => &self.log,
             Topic::Oom => &self.oom,
+            Topic::ShowGui => &self.show_gui,
         }
     }
 }

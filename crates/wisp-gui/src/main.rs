@@ -6,7 +6,7 @@ use wisp_core::{
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_gui::app::{self, Options};
-use wisp_ipc::docker_pipe::DEFAULT_DOCKER_PIPE;
+use wisp_ipc::{GuiPage, docker_pipe::DEFAULT_DOCKER_PIPE};
 
 #[derive(Parser)]
 #[command(version, about = "Wisp desktop app")]
@@ -20,6 +20,10 @@ struct Args {
     /// Do not start wispd when it is not running
     #[arg(long)]
     no_start_daemon: bool,
+    /// Open this page: dashboard, containers, compose, images, volumes, networks, settings or
+    /// troubleshoot
+    #[arg(long)]
+    page: Option<GuiPage>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -36,6 +40,7 @@ fn main() -> anyhow::Result<()> {
         endpoint: args.endpoint,
         docker_pipe: args.docker_pipe,
         start_daemon: !args.no_start_daemon,
+        page: args.page,
     })?;
     Ok(())
 }
