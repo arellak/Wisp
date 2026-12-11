@@ -152,20 +152,36 @@ impl<V: Validator> DaemonFile<V> {
         Ok(change)
     }
 
+    /// The candidate is removed again on every failure, and when the future is dropped while
+    /// dockerd checks it.
     async fn validated_candidate(&self, settings: &DaemonSettings) -> Result<(), DaemonFileError> {
         let text = daemon::render(settings)?;
+        let candidate = Candidate(Some(&self.candidate));
         write_synced(&self.candidate, text.as_bytes()).map_err(|source| {
-            let _ = fs::remove_file(&self.candidate);
             DaemonFileError::Write {
                 path: self.candidate.clone(),
                 source,
             }
         })?;
-        if let Err(e) = self.validator.validate(&self.candidate).await {
-            let _ = fs::remove_file(&self.candidate);
-            return Err(e.into());
-        }
+        self.validator.validate(&self.candidate).await?;
+        candidate.keep();
         Ok(())
+    }
+}
+
+struct Candidate<'a>(Option<&'a Path>);
+
+impl Candidate<'_> {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Candidate<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 

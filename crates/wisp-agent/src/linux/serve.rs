@@ -4,6 +4,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,7 +16,7 @@ use tokio::{
     task::JoinHandle,
 };
 use wisp_agent_proto::{
-    AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ApplyMode, ComponentState,
+    AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ComponentState,
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
     PROTOCOL_VERSION, Ready, ReclaimMode, Reply, Request, RequestId, Stats, Target, Token,
     Versions,
@@ -33,6 +34,7 @@ use crate::{
     carrier::{self, CarrierError, Outbox},
     cgroup::{CgroupError, Cgroups, own_cgroup},
     control_auth::{SecretError, SecretSource},
+    daemon_apply::{DaemonApplier, Reloader},
     daemon_file::DaemonFile,
     data_preamble::ProbeIdentity,
     log::Logger,
@@ -226,7 +228,26 @@ struct Engine {
     vsock: Option<JoinHandle<()>>,
     vsock_port: Option<u32>,
     supervisor: Option<(mpsc::Sender<Command>, JoinHandle<()>)>,
-    daemon: DaemonSettings,
+    daemon: Option<DaemonApplier<DockerdValidator, DockerdReloader>>,
+}
+
+struct DockerdReloader(watch::Receiver<Health>);
+
+impl Reloader for DockerdReloader {
+    fn reload(&self) -> Result<(), AgentError> {
+        let (state, pid) = {
+            let health = self.0.borrow();
+            (health.dockerd.state, health.dockerd.pid)
+        };
+        if state == ComponentState::Running
+            && let Some(pid) = pid
+        {
+            sys::kill(pid, libc::SIGHUP).map_err(|e| {
+                AgentError::new(AgentErrorCode::Io, format!("cannot signal dockerd: {e}"))
+            })?;
+        }
+        Ok(())
+    }
 }
 
 struct Agent {
@@ -236,7 +257,7 @@ struct Agent {
     boot_id: Option<String>,
     /// WSL's utility VM runs the user's other distros too, so nothing VM-wide is touched.
     shared_vm: bool,
-    daemon_file: DaemonFile<DockerdValidator>,
+    daemon_file: Arc<DaemonFile<DockerdValidator>>,
     streams: Streams<DockerSocket>,
     engine: Option<Engine>,
     health: Option<watch::Receiver<Health>>,
@@ -259,7 +280,7 @@ impl Agent {
             cgroup_root,
             boot_id,
             shared_vm,
-            daemon_file: DaemonFile::new(env::DOCKER_CONFIG_DIR, DockerdValidator),
+            daemon_file: Arc::new(DaemonFile::new(env::DOCKER_CONFIG_DIR, DockerdValidator)),
             engine: None,
             health: None,
             events: None,
@@ -320,6 +341,13 @@ impl Agent {
                 self.spawn_trim(id);
                 None
             }
+            HostMessage::Request {
+                id,
+                request: Request::ApplyDaemon(settings),
+            } => {
+                self.spawn_apply_daemon(id, *settings).await;
+                None
+            }
             HostMessage::Request { id, request } => {
                 let result = self.handle(request).await;
                 self.respond(id, result).await;
@@ -356,6 +384,17 @@ impl Agent {
                 logger.warn(format!("cannot answer the trim request: {e}"));
             }
         });
+    }
+
+    async fn spawn_apply_daemon(&mut self, id: RequestId, settings: DaemonSettings) {
+        match self.engine.as_mut().and_then(|e| e.daemon.as_mut()) {
+            Some(applier) => applier.spawn(id, settings),
+            None => {
+                let error =
+                    AgentError::new(AgentErrorCode::NotReady, "the engine is not configured");
+                self.respond(id, Err(error)).await;
+            }
+        }
     }
 
     async fn respond(&mut self, id: RequestId, result: Result<Reply, AgentError>) {
@@ -424,7 +463,6 @@ impl Agent {
         applied.map_err(cgroup_error)?;
 
         self.daemon_file.install(&config.engine.daemon).await?;
-        engine.daemon = config.engine.daemon.clone();
 
         if let Some(port) = config.vsock_port {
             let identity = ProbeIdentity {
@@ -452,6 +490,13 @@ impl Agent {
         );
         let (commands, commands_rx) = mpsc::channel(1);
         engine.supervisor = Some((commands, tokio::spawn(supervisor.run(commands_rx))));
+        engine.daemon = Some(DaemonApplier::new(
+            Arc::clone(&self.daemon_file),
+            config.engine.daemon.clone(),
+            DockerdReloader(health.clone()),
+            self.outbox.clone(),
+            self.logger.clone(),
+        ));
         self.health = Some(health);
         self.events = Some(events_rx);
         Ok(())
@@ -493,42 +538,13 @@ impl Agent {
                 self.logger.info(format!("applied limits {limits:?}"));
                 Ok(Reply::Ok)
             }
-            Request::ApplyDaemon(settings) => self.apply_daemon(*settings).await,
             Request::FsUsage => disk::usage(Path::new(ROOT_FS))
                 .map(Reply::FsUsage)
                 .map_err(|e| {
                     AgentError::new(AgentErrorCode::Io, format!("statvfs {ROOT_FS}: {e}"))
                 }),
-            Request::Trim | Request::Shutdown { .. } => Ok(Reply::Ok),
+            Request::Trim | Request::ApplyDaemon(_) | Request::Shutdown { .. } => Ok(Reply::Ok),
         }
-    }
-
-    async fn apply_daemon(&mut self, settings: DaemonSettings) -> Result<Reply, AgentError> {
-        let dockerd = self.current_health().dockerd;
-        let engine = self
-            .engine
-            .as_mut()
-            .filter(|e| e.supervisor.is_some())
-            .ok_or_else(|| {
-                AgentError::new(AgentErrorCode::NotReady, "the engine is not configured")
-            })?;
-        let change = self.daemon_file.apply(&engine.daemon, &settings).await?;
-        if change.mode == ApplyMode::Reload {
-            engine.daemon = settings;
-            if dockerd.state == ComponentState::Running
-                && let Some(pid) = dockerd.pid
-            {
-                sys::kill(pid, libc::SIGHUP).map_err(|e| {
-                    AgentError::new(AgentErrorCode::Io, format!("cannot signal dockerd: {e}"))
-                })?;
-            }
-        }
-        self.logger.info(format!(
-            "daemon.json change {:?}: {}",
-            change.mode,
-            change.changed.join(", "),
-        ));
-        Ok(Reply::Daemon(change))
     }
 
     fn cgroups(&self) -> Result<&Cgroups, AgentError> {
@@ -585,9 +601,12 @@ impl Agent {
 
     async fn shutdown(&mut self, timeout: Duration) {
         self.streams.abort_all();
-        let Some(engine) = self.engine.take() else {
+        let Some(mut engine) = self.engine.take() else {
             return;
         };
+        if let Some(applier) = engine.daemon.as_mut() {
+            applier.shutdown().await;
+        }
         if let Some(task) = engine.vsock {
             task.abort();
         }
