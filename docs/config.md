@@ -69,6 +69,12 @@ check = true
 channel = "stable"             # stable | beta
 ```
 
+### Docker context
+
+With `docker.manage_context = true`, wispd creates or repairs the `wisp` context at startup after binding its Docker pipe. It leaves the active context and `config.json` unchanged. Run `wisp context use` to select it. A foreign context with the same name and a different endpoint is left alone. Setting this option to false disables maintenance on the next launch and leaves any existing context in place.
+
+An isolated daemon with a custom home, endpoint, Docker pipe, distro or bundle only maintains a context when the Docker configuration directory is inside its `WISP_HOME`.
+
 ### Start at login
 
 `wisp autostart on` registers wispd under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` as `"<install dir>\wispd.exe" --background` and sets `general.start_at_login = true`; `wisp autostart off` removes the value and sets it to `false`; `wisp autostart status` (`--json`) shows both. The value is named `Wisp`. Neither needs admin rights. The first-run setup of the installer asks before turning it on (#58), so the default is `false`.

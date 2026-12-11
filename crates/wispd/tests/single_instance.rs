@@ -20,6 +20,8 @@ impl Wispd {
             .arg(endpoint)
             .args(extra)
             .env("WISP_HOME", home)
+            .env("DOCKER_CONFIG", home.join("docker"))
+            .env("WISP_DOCKER_PIPE", format!("{endpoint}-docker"))
             .env("WISP_DISTRO", "wisp-test-wispd")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -100,4 +102,42 @@ async fn second_wispd_exits_and_the_first_serves_until_shutdown() {
 
     client.shutdown().await.unwrap();
     assert!(first.wait().await.success());
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn maintains_context_at_start_only_when_enabled() {
+    use wisp_engine::context::{CONFIG_FILE, WISP_CONTEXT, meta_path};
+    for enabled in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let docker = home.path().join("docker");
+        std::fs::create_dir_all(&docker).unwrap();
+        let original = br#"{"currentContext":"other","auths":{"example.org":{}}}"#;
+        std::fs::write(docker.join(CONFIG_FILE), original).unwrap();
+        let mut config = Config::default();
+        config.docker.manage_context = enabled;
+        config
+            .save(&home.path().join("config/config.toml"))
+            .unwrap();
+
+        let name = format!("wisp-test-context-{}-{enabled}", std::process::id());
+        let endpoint = Endpoint::named(&name).unwrap();
+        let mut daemon = Wispd::spawn(home.path(), &name, &[]);
+        let client = connect(&endpoint).await;
+        client.shutdown().await.unwrap();
+        assert!(daemon.wait().await.success());
+
+        assert_eq!(std::fs::read(docker.join(CONFIG_FILE)).unwrap(), original);
+        let path = meta_path(&docker, WISP_CONTEXT);
+        if enabled {
+            let meta: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(
+                meta["Endpoints"]["docker"]["Host"],
+                format!("npipe:////./pipe/{name}-docker")
+            );
+        } else {
+            assert!(!docker.join("contexts").exists());
+        }
+    }
 }

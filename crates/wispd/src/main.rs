@@ -2,6 +2,8 @@
 
 mod autostart;
 mod containers;
+#[cfg(windows)]
+mod context;
 mod daemon;
 mod disk;
 mod docker;
@@ -49,8 +51,12 @@ use crate::{
 
 #[cfg(windows)]
 fn default_pipe_allowed(args: &Args, config: &Config, custom_home: bool) -> bool {
-    config.docker.serve_default_pipe
-        && !custom_home
+    config.docker.serve_default_pipe && normal_instance(args, custom_home)
+}
+
+#[cfg(windows)]
+fn normal_instance(args: &Args, custom_home: bool) -> bool {
+    !custom_home
         && args.docker_pipe.is_none()
         && args.endpoint.is_none()
         && args.distro.is_none()
@@ -74,7 +80,13 @@ fn serve_docker<U: Upstream>(
         }
     };
     let mut tasks = vec![tokio::spawn(docker::serve_pipe(primary, relay.clone()))];
-    if default_pipe_allowed(args, config, std::env::var_os("WISP_HOME").is_some()) {
+    let custom_home = std::env::var_os("WISP_HOME").is_some();
+    context::maintain(
+        config.docker.manage_context,
+        name,
+        !normal_instance(args, custom_home),
+    );
+    if default_pipe_allowed(args, config, custom_home) {
         // First-instance creation is the ownership check. A separate probe could race Docker Desktop.
         match DockerPipeListener::bind("docker_engine") {
             Ok(listener) => tasks.push(tokio::spawn(docker::serve_pipe(listener, relay))),
