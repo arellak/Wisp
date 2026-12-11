@@ -1,7 +1,13 @@
-use std::{ffi::OsStr, path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    io,
+    path::Path,
+    process::{Output, Stdio},
+    time::Duration,
+};
 
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
 };
 
@@ -89,13 +95,7 @@ async fn capture(
             }
         });
     }
-    let output = tokio::time::timeout(limit, child.wait_with_output())
-        .await
-        .map_err(|_| WslError::Timeout {
-            action,
-            after: limit,
-        })?
-        .map_err(|e| WslError::spawn(action, e))?;
+    let output = collect(&mut child, action, limit).await?;
     let stdout = decode_output(&output.stdout);
     let stderr = decode_output(&output.stderr);
     let text = format!("{}\n{}", stdout.trim(), stderr.trim())
@@ -107,6 +107,50 @@ async fn capture(
         stdout,
         text,
     })
+}
+
+/// Reads the output and waits for the exit. Past `limit` or on a pipe error it kills the child
+/// and waits for that too, so no `wsl.exe` outlives the call (GH-88). A dropped call kills it
+/// through `kill_on_drop` and the job.
+async fn collect(
+    child: &mut Child,
+    action: WslAction,
+    limit: Duration,
+) -> Result<Output, WslError> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let finished = async {
+        let (status, stdout, stderr) =
+            tokio::try_join!(child.wait(), read_all(stdout), read_all(stderr))?;
+        io::Result::Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    };
+    let result = tokio::time::timeout(limit, finished).await;
+    let error = match result {
+        Ok(Ok(output)) => return Ok(output),
+        Ok(Err(e)) => WslError::spawn(action, e),
+        Err(_) => WslError::Timeout {
+            action,
+            after: limit,
+        },
+    };
+    if let Ok(None) = child.try_wait()
+        && let Err(e) = child.kill().await
+    {
+        tracing::warn!(error = %e, %action, "cannot kill wsl.exe");
+    }
+    Err(error)
+}
+
+async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
 }
 
 async fn run(
@@ -257,4 +301,55 @@ pub async fn exec_with_input<S: AsRef<OsStr>>(
 ) -> Result<String, WslError> {
     let cmd = exec_command(distro, program, args);
     run_with_input(WslAction::Exec, Some(distro), cmd, QUICK, Some(input)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    fn fake_wsl(seconds: u32) -> Command {
+        let mut cmd = Command::new("ping.exe");
+        cmd.args(["-n", &(seconds + 1).to_string(), "127.0.0.1"]);
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    fn fake_wsl(seconds: u32) -> Command {
+        let mut cmd = Command::new("sleep");
+        cmd.arg(seconds.to_string());
+        cmd
+    }
+
+    fn spawn_fake(seconds: u32) -> Child {
+        let mut cmd = fake_wsl(seconds);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd.spawn().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_child_past_the_limit_is_killed_and_reaped() {
+        let mut child = spawn_fake(60);
+        let error = collect(&mut child, WslAction::Exec, Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, WslError::Timeout { .. }), "{error:?}");
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "the child exited before collect returned",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finished_child_is_reaped_with_its_output() {
+        let mut child = spawn_fake(0);
+        let output = collect(&mut child, WslAction::Exec, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert!(child.try_wait().unwrap().is_some());
+    }
 }
