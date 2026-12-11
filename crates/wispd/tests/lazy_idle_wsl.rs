@@ -413,20 +413,14 @@ async fn lazy_start_and_idle_shutdown() {
     let mut events = docker.command(&["events"]).spawn().unwrap();
     blocking(|| docker.run(&["rm", "-f", &follow]));
     let _ = blocking(|| logs.wait());
-    stays_running(
-        &client,
-        IDLE + IDLE_SLACK,
-        "docker events keeps the engine running",
-    )
-    .await;
-    events.kill().unwrap();
-    events.wait().unwrap();
     let ended = Instant::now();
     let stopped = wait_for_state(&client, &EngineState::Stopped, IDLE + IDLE_SLACK).await;
     eprintln!(
-        "[idle] stopped {:?} after docker events ended",
+        "[idle] stopped {:?} after docker logs ended, with docker events still open",
         stopped - ended,
     );
+    let _ = events.kill();
+    let _ = events.wait();
 
     let flaky = format!("wisp-test-idle-restarting-{suffix}");
     blocking(|| {
