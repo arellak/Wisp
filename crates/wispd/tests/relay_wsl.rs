@@ -328,6 +328,86 @@ fn suite(docker: &Docker, transport: EngineTransport) {
     );
 }
 
+fn mapped_host(hosts: &str, name: &str) -> std::net::Ipv4Addr {
+    hosts
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split('#').next()?.split_whitespace();
+            let address = fields.next()?;
+            if fields.any(|field| field == name) {
+                address.parse().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("missing IPv4 mapping for {name} in {hosts}"))
+}
+
+#[test]
+fn host_mapping_matches_a_whole_alias() {
+    let hosts = "10.1.1.9 host.docker.internal.test # host.docker.internal\n192.168.3.1\tgateway.docker.internal host.docker.internal\n";
+    for alias in ["host.docker.internal", "gateway.docker.internal"] {
+        assert_eq!(mapped_host(hosts, alias).octets(), [192, 168, 3, 1]);
+    }
+}
+
+async fn check_host_http(docker: &Docker, port: u16) {
+    let hosts =
+        tokio::task::block_in_place(|| docker.run(&["run", "--rm", "alpine", "cat", "/etc/hosts"]));
+    let address = mapped_host(&hosts, "host.docker.internal");
+    assert_eq!(address, mapped_host(&hosts, "gateway.docker.internal"));
+    assert!(!address.is_unspecified() && !address.is_loopback() && !address.is_multicast());
+    let listener = tokio::net::TcpListener::bind((address, port))
+        .await
+        .unwrap();
+    let bound = listener.local_addr().unwrap();
+    eprintln!("checking the host gateway at {bound}");
+    let server = tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket.take(8192));
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /wisp-check HTTP/"), "{line}");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let reply =
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nwisp-host";
+            reader
+                .into_inner()
+                .into_inner()
+                .write_all(reply)
+                .await
+                .unwrap();
+        })
+        .await
+    });
+    let url = format!("http://host.docker.internal:{}/wisp-check", bound.port());
+    let output = tokio::task::block_in_place(|| {
+        wait(
+            docker
+                .command(&[
+                    "run", "--rm", "alpine", "wget", "-Y", "off", "-T", "10", "-qO-", &url,
+                ])
+                .spawn()
+                .unwrap(),
+            Duration::from_secs(25),
+        )
+    });
+    let served = server.await.unwrap();
+    assert!(
+        served.is_ok() && output.status.success(),
+        "cannot fetch {url} through {bound}. Check the Windows inbound firewall rule and, for mirrored mode, hostAddressLoopback. {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"wisp-host");
+}
+
 fn build_big_image(docker: &Docker) {
     let context = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -417,6 +497,11 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
 
     let docker = Docker::new(&pipe);
+    if let Ok(port) = std::env::var("WISP_TEST_HOST_HTTP_PORT") {
+        check_host_http(&docker, port.parse().unwrap()).await;
+        client.shutdown().await.unwrap();
+        return;
+    }
     let docker_ref = &docker;
     tokio::task::block_in_place(|| build_big_image(docker_ref));
 
