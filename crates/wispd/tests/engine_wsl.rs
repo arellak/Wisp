@@ -71,7 +71,10 @@ async fn start_installs_the_distro_runs_the_agent_and_publishes_states() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let _guard = Guard { child, distro };
+    let mut guard = Guard {
+        child,
+        distro: distro.clone(),
+    };
     let client = connect(&endpoint).await;
     let mut states = client.subscribe(Topic::EngineState).await.unwrap();
 
@@ -92,5 +95,31 @@ async fn start_installs_the_distro_runs_the_agent_and_publishes_states() {
     client.stop_engine().await.unwrap();
     eprintln!("stop took {:?}", started.elapsed());
     assert_eq!(client.get_state().await.unwrap(), EngineState::Stopped);
-    client.shutdown().await.unwrap();
+
+    client.start_engine().await.unwrap();
+    assert!(running(&distro));
+    guard.child.kill().unwrap();
+    guard.child.wait().unwrap();
+    let killed = Instant::now();
+    while running(&distro) {
+        assert!(
+            killed.elapsed() < Duration::from_secs(120),
+            "the distro keeps running after wispd was killed",
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    eprintln!(
+        "the distro stopped {:?} after wispd was killed",
+        killed.elapsed()
+    );
+}
+
+fn running(distro: &str) -> bool {
+    let listed = Command::new("wsl.exe")
+        .args(["--list", "--running", "--quiet"])
+        .env("WSL_UTF8", "1")
+        .output()
+        .unwrap();
+    let names = wisp_platform::wsl::decode_output(&listed.stdout);
+    wisp_platform::wsl::parse_distro_list(&names).contains(&distro.to_owned())
 }
