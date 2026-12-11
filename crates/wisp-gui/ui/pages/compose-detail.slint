@@ -1,0 +1,81 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { ComposeOp, EngineStatus } from "../types.slint";
+import { ComposeDetailHeader } from "../components/compose-detail-header.slint";
+import { ComposeLogs } from "../components/compose-logs.slint";
+import { ComposeServices } from "../components/compose-services.slint";
+import { Notice } from "../components/notice.slint";
+import { Tabs } from "../components/tabs.slint";
+import { ComposeState } from "../globals/compose-state.slint";
+
+export component ComposeDetailView inherits Rectangle {
+    in property <EngineStatus> engine;
+    in property <bool> busy;
+    callback down();
+    callback start-engine();
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-l;
+        accessible-role: AccessibleRole.main;
+        accessible-label: "Compose project " + ComposeState.detail.name;
+
+        ComposeDetailHeader {
+            detail: ComposeState.detail;
+            engine: root.engine;
+            busy: root.busy;
+            back => {
+                ComposeState.close-project();
+            }
+            action(op) => {
+                ComposeState.action(op, false);
+            }
+            down => {
+                root.down();
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        if ComposeState.detail.actions.note != "": Notice {
+            text: ComposeState.detail.actions.note;
+            tone: StatusTone.warning;
+        }
+        Tabs {
+            tabs: ["Services (" + ComposeState.services.length + ")", "Logs"];
+            current <=> ComposeState.detail-tab;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+
+            if ComposeState.detail-tab == 0: ComposeServices {
+                services: ComposeState.services;
+                open-service(index) => {
+                    ComposeState.open-service(index);
+                }
+                open-link(url) => {
+                    ComposeState.open-link(url);
+                }
+            }
+            if ComposeState.detail-tab == 1: ComposeLogs {
+                project: ComposeState.detail.name;
+                lines: ComposeState.log-lines;
+                revision: ComposeState.detail.log-revision;
+                search: ComposeState.log-search;
+                note: ComposeState.detail.log-note;
+                follow <=> ComposeState.log-follow;
+                search-changed(query) => {
+                    ComposeState.log-search-changed(query);
+                }
+                find(forward) => {
+                    return ComposeState.log-find(forward);
+                }
+                copy => {
+                    ComposeState.copy-logs();
+                }
+                save => {
+                    ComposeState.save-logs();
+                }
+            }
+        }
+    }
+}

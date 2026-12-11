@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod bindings;
+pub mod compose;
 pub mod connection;
 pub mod detail;
 pub mod details;

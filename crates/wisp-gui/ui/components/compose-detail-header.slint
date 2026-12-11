@@ -1,0 +1,96 @@
+import { Theme } from "../theme.slint";
+import { ComposeDetail, ComposeOp, EngineStatus } from "../types.slint";
+import { ComposeActions } from "compose-actions.slint";
+import { StartEngineButton } from "engine-gate.slint";
+import { IconButton } from "icon-button.slint";
+import { Icons } from "icon.slint";
+import { StatusBadge } from "status-badge.slint";
+import { Toolbar } from "toolbar.slint";
+
+component ProjectTitle inherits VerticalLayout {
+    in property <ComposeDetail> detail;
+
+    alignment: center;
+    spacing: 2px;
+    horizontal-stretch: 1;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.space-m;
+
+        Text {
+            text: root.detail.name;
+            color: Theme.fg;
+            font-size: Theme.font-size-xl;
+            font-weight: Theme.weight-semibold;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
+        }
+        VerticalLayout {
+            alignment: center;
+            StatusBadge {
+                text: root.detail.status;
+                tone: root.detail.tone;
+            }
+        }
+    }
+    Text {
+        text: root.detail.working-dir != "" ? root.detail.working-dir : root.detail.config-files;
+        color: Theme.fg-muted;
+        font-family: Theme.mono-family;
+        font-size: Theme.font-size-s;
+        overflow: elide;
+        accessible-role: AccessibleRole.text;
+    }
+}
+
+export component ComposeDetailHeader inherits HorizontalLayout {
+    in property <ComposeDetail> detail;
+    in property <EngineStatus> engine;
+    in property <bool> busy;
+    callback back();
+    callback action(op: ComposeOp);
+    callback down();
+    callback start-engine();
+
+    property <bool> running: root.engine.can-stop;
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Compose project " + root.detail.name;
+
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            icon: Icons.chevron-left;
+            label: "Back to Compose projects";
+            clicked => {
+                root.back();
+            }
+        }
+    }
+    ProjectTitle {
+        detail: root.detail;
+    }
+    Toolbar {
+        alignment: end;
+        accessible-label: "Project actions";
+
+        if !root.running: StartEngineButton {
+            engine: root.engine;
+            clicked => {
+                root.start-engine();
+            }
+        }
+        ComposeActions {
+            actions: root.detail.actions;
+            enabled: root.running && !root.busy;
+            action(op) => {
+                root.action(op);
+            }
+            down => {
+                root.down();
+            }
+        }
+    }
+}

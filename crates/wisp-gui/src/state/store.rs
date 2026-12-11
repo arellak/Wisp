@@ -12,6 +12,7 @@ use crate::{
     state::{
         Connection,
         bindings::{self, Requests},
+        compose,
         connection::engine_status,
         detail,
         details::{self, Diagnostics},
@@ -71,6 +72,7 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     bindings::bind_actions(app, requests);
     volumes::bind(app, requests, context.downloads_dir.clone());
     networks::bind(app, requests);
+    compose::bind(app, requests, context.downloads_dir.clone());
     detail::bind(app, requests, context.downloads_dir.clone());
     render(app, &Connection::Connecting, context);
 }
@@ -247,6 +249,7 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Show(request) => navigation::show(app, request),
         Update::Action(update) => apply_action(app, update),
         Update::Detail(update) => detail::apply(app, update),
+        Update::Compose(update) => compose::apply(app, update),
         Update::Stats(stats) => apply_stats(app, &stats),
         Update::Oom(oom) => app.invoke_show_toast(toast(
             StatusTone::Danger,

@@ -20,6 +20,7 @@ use wisp_ipc::{
 
 use crate::{
     services::{
+        compose::ComposeUpdate,
         daemon::DaemonLauncher,
         docker::{ActionUpdate, DetailUpdate},
     },
@@ -74,6 +75,7 @@ pub enum Update {
     Show(ShowGui),
     Action(ActionUpdate),
     Detail(DetailUpdate),
+    Compose(ComposeUpdate),
     Stats(Box<EngineStats>),
     Oom(OomEvent),
 }

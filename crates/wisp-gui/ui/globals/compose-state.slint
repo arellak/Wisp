@@ -1,0 +1,26 @@
+import { ComposeDetail, ComposeOp, ComposeRun, ComposeSelection, ContainerRow, LogLine, LogSearch } from "../types.slint";
+
+export global ComposeState {
+    in-out property <ComposeSelection> selection;
+    in-out property <ComposeRun> run;
+    in-out property <[LogLine]> run-lines;
+    in-out property <ComposeDetail> detail;
+    in-out property <int> detail-tab;
+    in-out property <[ContainerRow]> services;
+    in-out property <[LogLine]> log-lines;
+    in-out property <LogSearch> log-search;
+    in-out property <bool> log-follow: true;
+    callback open-project();
+    callback close-project();
+    callback action(op: ComposeOp, volumes: bool);
+    callback cancel-run();
+    callback close-run();
+    callback show-run();
+    callback copy-output();
+    callback open-service(index: int);
+    callback log-search-changed(query: string);
+    callback log-find(forward: bool) -> int;
+    callback copy-logs();
+    callback save-logs();
+    callback open-link(url: string);
+}

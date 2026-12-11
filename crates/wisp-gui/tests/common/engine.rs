@@ -1,3 +1,5 @@
+#![allow(dead_code, clippy::unwrap_used)]
+
 use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},

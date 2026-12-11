@@ -376,6 +376,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
     app.on_theme_dark_changed(move |dark| {
         if let Some(app) = weak.upgrade() {
             with_logs(&app, |logs| logs.set_dark(dark));
+            crate::state::compose::set_dark(&app, dark);
         }
     });
     with_logs(app, |logs| logs.set_dark(app.get_dark_theme()));

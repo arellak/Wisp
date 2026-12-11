@@ -20,6 +20,7 @@ use wisp_ipc::{Endpoint, EndpointError, GuiPage};
 use crate::{
     services::{
         Command, DaemonLauncher, EngineAction, IpcOptions, Sink, Update,
+        compose::{self, ComposeCli, ComposeCommand, ComposeOptions, TokioRunner},
         docker::{
             self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
             DetailOptions, FeedOptions, Hooks, Request,
@@ -80,9 +81,11 @@ pub fn run(options: Options) -> Result<(), GuiError> {
 
     let (request_sender, requests) = unbounded_channel();
     let (detail_sender, detail_commands) = unbounded_channel();
+    let (compose_sender, compose_commands) = unbounded_channel();
     let send: Requests = Rc::new(move |request| {
         let sent = match request {
             Request::Detail(command) => detail_sender.send(command).is_ok(),
+            Request::Compose(command) => compose_sender.send(command).is_ok(),
             request => request_sender.send(request).is_ok(),
         };
         if !sent {
@@ -105,6 +108,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         .flatten()
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
     let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
+    let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
     let commands = spawn_services(
         IpcOptions {
             endpoint,
@@ -116,8 +120,10 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         Channels {
             requests,
             detail: detail_commands,
+            compose: compose_commands,
         },
         terminal,
+        compose,
         ui_sink(&app, context),
     )?;
     wire_callbacks(&app, &commands);
@@ -218,16 +224,18 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
 struct Channels {
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
+    compose: UnboundedReceiver<ComposeCommand>,
 }
 
-/// Runs the wispd client, the Docker feed, the action service and the container detail service
-/// on one background thread. All but the wispd client follow the engine state that wispd
+/// Runs the wispd client, the Docker feed, the action service, the container detail service and
+/// the compose service on one background thread. All but the wispd client follow the engine state that wispd
 /// reports, so they only talk to the Docker API while the engine runs.
 fn spawn_services(
     options: IpcOptions,
     docker_pipe: &str,
     channels: Channels,
     terminal: TerminalLauncher,
+    compose: ComposeCli,
     sink: Sink,
 ) -> Result<UnboundedSender<Command>, GuiError> {
     let (commands, receiver) = unbounded_channel();
@@ -265,7 +273,11 @@ fn spawn_services(
         })
     };
     let trim = commands.clone();
-    let Channels { requests, detail } = channels;
+    let Channels {
+        requests,
+        detail,
+        compose: compose_commands,
+    } = channels;
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
@@ -291,6 +303,14 @@ fn spawn_services(
                         }
                     }
                 };
+                let compose = compose::service::run(
+                    TokioRunner,
+                    compose,
+                    ComposeOptions::default(),
+                    compose_commands,
+                    running.clone(),
+                    sink.clone(),
+                );
                 let feed = async move {
                     if let Some(api) = api {
                         docker::feed::run(api, FeedOptions::default(), running, feed_sink).await;
@@ -301,6 +321,7 @@ fn spawn_services(
                     feed,
                     actions,
                     details,
+                    compose,
                 );
             });
         })?;

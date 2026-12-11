@@ -276,6 +276,45 @@ export struct ComposeRow {
     selected: bool,
 }
 
+export enum ComposeOp { up, pull, restart, stop, down }
+
+export struct ComposeSelection {
+    count: int,
+    name: string,
+    can-up: bool,
+    can-pull: bool,
+    can-restart: bool,
+    can-stop: bool,
+    can-down: bool,
+    note: string,
+}
+
+export enum ProcessPhase { idle, running, done, failed, cancelled }
+
+export struct ComposeRun {
+    visible: bool,
+    id: int,
+    phase: ProcessPhase,
+    title: string,
+    command: string,
+    message: string,
+    revision: int,
+}
+
+export struct ComposeDetail {
+    open: bool,
+    session: int,
+    name: string,
+    status: string,
+    tone: StatusTone,
+    working-dir: string,
+    config-files: string,
+    actions: ComposeSelection,
+    log-live: bool,
+    log-note: string,
+    log-revision: int,
+}
+
 export enum DetailStatus { loading, ready, failed, engine-stopped }
 
 export struct EnvRow {

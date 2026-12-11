@@ -1,0 +1,60 @@
+import { ButtonKind, ComposeOp, ComposeSelection, EngineStatus } from "../types.slint";
+import { Button } from "button.slint";
+import { ComposeActions } from "compose-actions.slint";
+import { StartEngineButton } from "engine-gate.slint";
+import { Icons } from "icon.slint";
+import { Spinner } from "spinner.slint";
+import { Toolbar, ToolbarSeparator, ToolbarSpacer } from "toolbar.slint";
+
+export component ComposeToolbar inherits Toolbar {
+    in property <ComposeSelection> selection;
+    in property <EngineStatus> engine;
+    in property <bool> busy;
+    callback open();
+    callback action(op: ComposeOp);
+    callback down();
+    callback show-run();
+    callback start-engine();
+
+    property <bool> running: root.engine.can-stop;
+
+    accessible-label: "Compose project actions";
+
+    if !root.running: StartEngineButton {
+        engine: root.engine;
+        clicked => {
+            root.start-engine();
+        }
+    }
+    Button {
+        text: "Open";
+        icon: Icons.info;
+        kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
+        enabled: root.selection.count == 1;
+        clicked => {
+            root.open();
+        }
+    }
+    ToolbarSeparator { }
+    ComposeActions {
+        actions: root.selection;
+        enabled: root.running && !root.busy;
+        action(op) => {
+            root.action(op);
+        }
+        down => {
+            root.down();
+        }
+    }
+    ToolbarSpacer { }
+    if root.busy: Spinner {
+        label: "Running";
+    }
+    if root.busy: Button {
+        text: "Show output";
+        kind: ButtonKind.ghost;
+        clicked => {
+            root.show-run();
+        }
+    }
+}

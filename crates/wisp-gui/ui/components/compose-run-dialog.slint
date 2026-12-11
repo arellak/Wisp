@@ -1,0 +1,80 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { ButtonKind, ComposeRun, LogLine, ProcessPhase } from "../types.slint";
+import { Button } from "button.slint";
+import { CodeBlock } from "code-block.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { LogView } from "log-view.slint";
+import { Notice } from "notice.slint";
+import { StatusBadge } from "status-badge.slint";
+
+export component ComposeRunDialog inherits Dialog {
+    in property <ComposeRun> run;
+    in property <[LogLine]> lines;
+    callback cancel-run();
+    callback copy-output();
+    callback closed();
+
+    property <bool> busy: root.run.phase == ProcessPhase.running;
+
+    title: root.run.title;
+    card-width: 760px;
+    cancelled => {
+        root.closed();
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+
+        CodeBlock {
+            horizontal-stretch: 1;
+            label: "Command";
+            text: root.run.command;
+        }
+        VerticalLayout {
+            alignment: start;
+            StatusBadge {
+                text: root.busy ? "Running"
+                    : root.run.phase == ProcessPhase.done ? "Done"
+                    : root.run.phase == ProcessPhase.cancelled ? "Cancelled"
+                    : "Failed";
+                tone: root.busy ? StatusTone.info
+                    : root.run.phase == ProcessPhase.done ? StatusTone.success
+                    : root.run.phase == ProcessPhase.cancelled ? StatusTone.neutral
+                    : StatusTone.danger;
+            }
+        }
+    }
+    LogView {
+        height: 320px;
+        label: "Output of " + root.run.title;
+        lines: root.lines;
+        revision: root.run.revision;
+    }
+    if root.run.message != "": Notice {
+        text: root.run.message;
+        tone: root.run.phase == ProcessPhase.failed ? StatusTone.danger : StatusTone.info;
+    }
+    DialogButtons {
+        Button {
+            text: "Copy output";
+            kind: ButtonKind.ghost;
+            clicked => {
+                root.copy-output();
+            }
+        }
+        if root.busy: Button {
+            text: "Cancel";
+            kind: ButtonKind.danger;
+            clicked => {
+                root.cancel-run();
+            }
+        }
+        Button {
+            text: root.busy ? "Hide" : "Close";
+            kind: ButtonKind.primary;
+            clicked => {
+                root.closed();
+            }
+        }
+    }
+}

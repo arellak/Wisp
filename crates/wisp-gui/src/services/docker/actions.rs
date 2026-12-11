@@ -16,7 +16,7 @@ use super::{
     objects::{DockerObjects, NetworkDetail, VolumeDetail},
 };
 use crate::{
-    services::{Sink, Update},
+    services::{Sink, Update, compose::ComposeCommand},
     state::{
         pull::{PullProgress, PullView},
         resources::format::{short_id, size},
@@ -53,6 +53,8 @@ pub enum Request {
     Network(NetworkRequest),
     /// For the container detail service; routed to it before the action service.
     Detail(DetailCommand),
+    /// For the compose service; routed to it before the action service.
+    Compose(ComposeCommand),
     /// Opens a terminal with `docker exec` in the container; handled on the UI side.
     OpenTerminal(Target),
 }
@@ -288,9 +290,11 @@ async fn execute(
         }
         Request::Volume(request) => object_actions::volume(api, request, after_prune).await,
         Request::Network(request) => object_actions::network(api, request).await,
-        Request::Pull(_) | Request::CancelPull | Request::Detail(_) | Request::OpenTerminal(_) => {
-            None
-        }
+        Request::Pull(_)
+        | Request::CancelPull
+        | Request::Detail(_)
+        | Request::Compose(_)
+        | Request::OpenTerminal(_) => None,
     };
     if let Some(update) = update {
         if let ActionUpdate::Failed { title, message } = &update {

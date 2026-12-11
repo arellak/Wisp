@@ -10,7 +10,7 @@ use crate::{
     },
     state::{
         actions::{self, count, stats},
-        networks, reference,
+        compose, networks, reference,
         resources::{
             Container, Filter, ImageEntry, Nav, Resource, ResourceList, ResourceView, Sort,
             query::Column,
@@ -84,6 +84,7 @@ pub fn sync(app: &AppWindow, view: &ResourceView<'_>) {
     app.set_prune_estimate(actions::prune_estimate(&all_images));
     volumes::sync(app, view);
     networks::sync(app, view);
+    compose::sync(app, view);
 }
 
 fn nav(key: ListKey) -> Option<Nav> {

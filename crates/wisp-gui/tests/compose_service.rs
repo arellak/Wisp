@@ -1,0 +1,452 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::stream;
+use tokio::{
+    sync::{
+        mpsc::{UnboundedSender, unbounded_channel},
+        watch,
+    },
+    task::LocalSet,
+    time::sleep,
+};
+use wisp_gui::{
+    services::{
+        Sink, Update,
+        compose::{
+            ComposeCli, ComposeCommand, ComposeOp, ComposeOptions, ComposeUpdate, ProcessEvent,
+            ProcessRunner, ProcessStream, ProjectRef, cli::CommandLine, service,
+        },
+        docker::ActionUpdate,
+    },
+    state::logs::LogSource,
+};
+
+struct Alive(Rc<Cell<bool>>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+struct Process {
+    line: CommandLine,
+    events: UnboundedSender<ProcessEvent>,
+    alive: Rc<Cell<bool>>,
+}
+
+impl Process {
+    fn print(&self, text: &str) {
+        let _ = self.events.send(ProcessEvent::Output(
+            LogSource::Stdout,
+            text.as_bytes().to_vec(),
+        ));
+    }
+
+    fn exit(&self, code: i32) {
+        let _ = self.events.send(ProcessEvent::Exited(Ok(code)));
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeRunner {
+    spawned: Rc<RefCell<Vec<Process>>>,
+    missing: Rc<Cell<bool>>,
+}
+
+impl ProcessRunner for FakeRunner {
+    fn spawn(&self, line: &CommandLine) -> io::Result<ProcessStream> {
+        if self.missing.get() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "program not found"));
+        }
+        let (events, receiver) = unbounded_channel();
+        let alive = Rc::new(Cell::new(true));
+        let guard = Alive(alive.clone());
+        self.spawned.borrow_mut().push(Process {
+            line: line.clone(),
+            events,
+            alive,
+        });
+        Ok(Box::pin(stream::unfold(
+            (receiver, guard),
+            |(mut receiver, guard)| async move {
+                let event = receiver.recv().await?;
+                let done = matches!(event, ProcessEvent::Exited(_));
+                if done {
+                    receiver.close();
+                }
+                Some((event, (receiver, guard)))
+            },
+        )))
+    }
+}
+
+impl FakeRunner {
+    fn count(&self) -> usize {
+        self.spawned.borrow().len()
+    }
+
+    fn with<R>(&self, index: usize, f: impl FnOnce(&Process) -> R) -> R {
+        f(&self.spawned.borrow()[index])
+    }
+
+    fn args(&self, index: usize) -> Vec<String> {
+        self.with(index, |p| {
+            p.line
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<Update>>>);
+
+impl Recorder {
+    fn sink(&self) -> Sink {
+        let updates = self.0.clone();
+        Arc::new(move |update| updates.lock().unwrap().push(update))
+    }
+
+    fn take(&self) -> Vec<Update> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+
+    fn compose(&self) -> Vec<ComposeUpdate> {
+        self.take()
+            .into_iter()
+            .filter_map(|update| match update {
+                Update::Compose(update) => Some(update),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+struct Harness {
+    runner: FakeRunner,
+    commands: UnboundedSender<ComposeCommand>,
+    running: watch::Sender<bool>,
+    recorder: Recorder,
+}
+
+impl Harness {
+    fn start(local: &LocalSet, running: bool) -> Self {
+        let runner = FakeRunner::default();
+        let (commands, receiver) = unbounded_channel();
+        let (sender, watched) = watch::channel(running);
+        let recorder = Recorder::default();
+        local.spawn_local(service::run(
+            runner.clone(),
+            ComposeCli {
+                program: PathBuf::from("docker-compose.exe"),
+                plugin: false,
+                host: "npipe:////./pipe/wisp-test".to_owned(),
+            },
+            ComposeOptions::default(),
+            receiver,
+            watched,
+            recorder.sink(),
+        ));
+        Self {
+            runner,
+            commands,
+            running: sender,
+            recorder,
+        }
+    }
+
+    async fn send(&self, command: ComposeCommand) {
+        self.commands.send(command).unwrap();
+        settle().await;
+    }
+}
+
+async fn settle() {
+    sleep(Duration::from_millis(1)).await;
+}
+
+fn project() -> ProjectRef {
+    ProjectRef {
+        name: "shop".to_owned(),
+        files: vec![PathBuf::from(r"Z:\gone\compose.yaml")],
+        working_dir: Some(PathBuf::from(r"Z:\gone")),
+    }
+}
+
+fn texts(update: &ComposeUpdate) -> Vec<String> {
+    match update {
+        ComposeUpdate::RunOutput { lines, .. } | ComposeUpdate::Logs { lines, .. } => {
+            lines.iter().map(|l| l.line.text.to_string()).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_engine_starts_no_compose_and_logs_resume_when_it_runs() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, false);
+            h.send(ComposeCommand::Run {
+                run: 1,
+                project: project(),
+                op: ComposeOp::Up,
+            })
+            .await;
+            h.send(ComposeCommand::Logs {
+                session: 1,
+                project: project(),
+            })
+            .await;
+            assert_eq!(h.runner.count(), 0, "compose would start the engine itself");
+            let updates = h.recorder.take();
+            assert!(matches!(
+                updates[0],
+                Update::Action(ActionUpdate::EngineRequired)
+            ));
+            assert!(matches!(
+                &updates[1],
+                Update::Compose(ComposeUpdate::RunEnded {
+                    run: 1,
+                    result: Err(_)
+                }),
+            ));
+            assert!(matches!(
+                &updates[2],
+                Update::Compose(ComposeUpdate::LogsEnded {
+                    session: 1,
+                    error: Some(_)
+                }),
+            ));
+
+            h.running.send_replace(true);
+            settle().await;
+            assert_eq!(
+                h.runner.count(),
+                1,
+                "the open project's log starts with the engine"
+            );
+            assert!(h.runner.args(0).ends_with(&[
+                "logs".to_owned(),
+                "--follow".to_owned(),
+                "--tail".to_owned(),
+                "500".to_owned(),
+            ]));
+            h.runner.with(0, |p| p.print("web-1  | ready\n"));
+            sleep(Duration::from_millis(60)).await;
+            let logs = h.recorder.compose();
+            assert_eq!(texts(&logs[0]), ["web-1  | ready"]);
+
+            h.running.send_replace(false);
+            settle().await;
+            assert!(
+                !h.runner.with(0, |p| p.alive.get()),
+                "the log process is killed"
+            );
+            assert!(matches!(
+                h.recorder.compose().as_slice(),
+                [ComposeUpdate::LogsEnded {
+                    session: 1,
+                    error: Some(_)
+                }],
+            ));
+            h.send(ComposeCommand::CloseLogs).await;
+            h.running.send_replace(true);
+            settle().await;
+            assert_eq!(h.runner.count(), 1, "a closed log does not come back");
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_streams_its_output_and_reports_the_exit_code() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            h.send(ComposeCommand::Run {
+                run: 7,
+                project: project(),
+                op: ComposeOp::Stop,
+            })
+            .await;
+            assert_eq!(
+                h.runner.args(0),
+                [
+                    "--ansi",
+                    "never",
+                    "--progress",
+                    "plain",
+                    "--project-name",
+                    "shop",
+                    "stop",
+                ],
+                "without its files, stop goes by the project name",
+            );
+            assert_eq!(
+                h.runner.with(0, |p| p.line.host.clone()),
+                "npipe:////./pipe/wisp-test"
+            );
+            for chunk in [" Container shop-web-1  Stop", "ping\n Container shop-web-1  St", "opped\n"] {
+                h.runner.with(0, |p| p.print(chunk));
+            }
+            settle().await;
+            let started = h.recorder.compose();
+            assert!(matches!(
+                started.as_slice(),
+                [ComposeUpdate::RunStarted { run: 7, command }] if command.starts_with("docker compose --ansi never"),
+            ));
+            sleep(Duration::from_millis(60)).await;
+            let output = h.recorder.compose();
+            assert_eq!(output.len(), 1, "one batch per frame");
+            assert_eq!(
+                texts(&output[0]),
+                [" Container shop-web-1  Stopping", " Container shop-web-1  Stopped"],
+            );
+            h.runner.with(0, |p| p.exit(0));
+            settle().await;
+            assert_eq!(
+                h.recorder.compose(),
+                [ComposeUpdate::RunEnded {
+                    run: 7,
+                    result: Ok(()),
+                }],
+            );
+
+            h.send(ComposeCommand::Run {
+                run: 8,
+                project: project(),
+                op: ComposeOp::Up,
+            })
+            .await;
+            h.runner.with(1, |p| {
+                p.print("no configuration file provided: not found");
+                p.exit(14);
+            });
+            settle().await;
+            let ended = h.recorder.compose();
+            assert_eq!(
+                texts(&ended[1]),
+                ["no configuration file provided: not found"],
+                "the unterminated last line is not lost",
+            );
+            assert_eq!(
+                ended[2],
+                ComposeUpdate::RunEnded {
+                    run: 8,
+                    result: Err("compose exited with code 14.".to_owned()),
+                },
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_kills_compose_and_a_missing_cli_is_reported() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            h.send(ComposeCommand::Run {
+                run: 1,
+                project: project(),
+                op: ComposeOp::Pull,
+            })
+            .await;
+            h.send(ComposeCommand::Cancel(99)).await;
+            assert!(
+                h.runner.with(0, |p| p.alive.get()),
+                "another run's cancel is ignored"
+            );
+            h.send(ComposeCommand::Cancel(1)).await;
+            assert!(!h.runner.with(0, |p| p.alive.get()));
+            let updates = h.recorder.compose();
+            assert_eq!(
+                updates.last(),
+                Some(&ComposeUpdate::RunEnded {
+                    run: 1,
+                    result: Err("Cancelled.".to_owned()),
+                }),
+            );
+
+            h.runner.missing.set(true);
+            h.send(ComposeCommand::Run {
+                run: 2,
+                project: project(),
+                op: ComposeOp::Down { volumes: true },
+            })
+            .await;
+            let updates = h.recorder.compose();
+            assert!(
+                matches!(
+                    updates.last(),
+                    Some(ComposeUpdate::RunEnded { run: 2, result: Err(message) })
+                        if message.starts_with("Cannot start docker-compose.exe"),
+                ),
+                "{updates:?}",
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_log_that_ended_starts_again_after_an_action() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            h.send(ComposeCommand::Logs {
+                session: 3,
+                project: project(),
+            })
+            .await;
+            h.runner.with(0, |p| p.exit(0));
+            settle().await;
+            assert_eq!(
+                h.recorder.compose(),
+                [ComposeUpdate::LogsEnded {
+                    session: 3,
+                    error: None,
+                }],
+                "compose logs ends when no container of the project runs",
+            );
+            h.send(ComposeCommand::Run {
+                run: 1,
+                project: project(),
+                op: ComposeOp::Restart,
+            })
+            .await;
+            h.runner.with(1, |p| p.exit(1));
+            settle().await;
+            assert_eq!(
+                h.runner.count(),
+                2,
+                "a failed action leaves the log stopped"
+            );
+            h.send(ComposeCommand::Run {
+                run: 2,
+                project: project(),
+                op: ComposeOp::Up,
+            })
+            .await;
+            h.runner.with(2, |p| p.exit(0));
+            settle().await;
+            assert_eq!(h.runner.count(), 4);
+            assert_eq!(h.runner.args(3)[4], "logs");
+            assert!(h.runner.with(3, |p| p.alive.get()));
+        })
+        .await;
+}

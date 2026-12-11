@@ -1,0 +1,44 @@
+import { ListView } from "std-widgets.slint";
+import { ColumnDef, ContainerRow } from "../types.slint";
+import { ContainerCells } from "container-cells.slint";
+import { DataTable, DataTableRow } from "data-table.slint";
+import { EmptyState } from "empty-state.slint";
+import { Icons } from "icon.slint";
+
+export component ComposeServices inherits DataTable {
+    in property <[ContainerRow]> services;
+    callback open-service(index: int);
+    callback open-link(url: string);
+
+    columns: [
+        { title: "Name", width: 260px, sortable: false },
+        { title: "Image", width: 220px, sortable: false },
+        { title: "State", width: 120px, sortable: false },
+        { title: "Ports", width: 200px, sortable: false },
+        { title: "Created", width: 120px, sortable: false },
+    ];
+    vertical-stretch: 1;
+
+    if root.services.length == 0: EmptyState {
+        icon: Icons.containers;
+        title: "No containers";
+        message: "Up creates the project's containers from its compose files.";
+    }
+    if root.services.length > 0: ListView {
+        vertical-stretch: 1;
+        for row[i] in root.services: DataTableRow {
+            index: i;
+            label: row.name + ", " + row.state;
+            double-clicked(index) => {
+                root.open-service(index);
+            }
+            ContainerCells {
+                item: row;
+                columns: root.columns;
+                open-link(url) => {
+                    root.open-link(url);
+                }
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@ import { Palette } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "theme.slint";
 import { ButtonKind, ComposeRow, ContainerDetail, ContainerOp, ContainerRow, ContainerSelection, EnginePhase, EngineStatus, FeedPhase, ImageDetail, ImageRow, ImageSelection, JsonRow, KeyValue, ListFilter, ListKey, ListStats, LogLine, LogOptions, LogSearch, NavEntry, NetworkRow, Page, PruneEstimate, PruneScope, PullState, ResourceFeed, ResourceKind, RunForm, RunPreview, SortState, StatTile, ToastAction, ToastData, VolumeRow } from "types.slint";
 import { AppHeader } from "components/app-header.slint";
+import { ComposeState } from "globals/compose-state.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
 import { Icons } from "components/icon.slint";
@@ -107,6 +108,9 @@ export component AppWindow inherits Window {
     changed page => {
         if root.page != Page.containers && root.container-detail.open {
             root.close-container();
+        }
+        if root.page != Page.compose && ComposeState.detail.open {
+            ComposeState.close-project();
         }
     }
 

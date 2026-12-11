@@ -9,6 +9,7 @@ import { Toolbar, ToolbarSeparator, ToolbarSpacer, ToolbarText } from "toolbar.s
 export component LogToolbar inherits Toolbar {
     in property <LogOptions> options;
     in property <LogSearch> search;
+    in property <bool> filters: true;
     callback options-changed(options: LogOptions);
     callback search-changed(query: string);
     callback find(forward: bool);
@@ -43,8 +44,8 @@ export component LogToolbar inherits Toolbar {
             root.find(true);
         }
     }
-    ToolbarSeparator { }
-    SegmentedControl {
+    if root.filters: ToolbarSeparator { }
+    if root.filters: SegmentedControl {
         label: "Show lines since";
         options: ["All", "24 h", "1 h", "15 min", "5 min"];
         current: root.options.since;
@@ -53,7 +54,7 @@ export component LogToolbar inherits Toolbar {
         }
     }
     ToolbarSpacer { }
-    Checkbox {
+    if root.filters: Checkbox {
         text: "Timestamps";
         checked: root.options.timestamps;
         toggled(checked) => {

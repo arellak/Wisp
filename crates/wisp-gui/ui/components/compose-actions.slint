@@ -1,0 +1,59 @@
+import { ButtonKind, ComposeOp, ComposeSelection } from "../types.slint";
+import { Theme } from "../theme.slint";
+import { Button } from "button.slint";
+import { Icons } from "icon.slint";
+
+export component ComposeActions inherits HorizontalLayout {
+    in property <ComposeSelection> actions;
+    in property <bool> enabled;
+    callback action(op: ComposeOp);
+    callback down();
+
+    spacing: Theme.space-s;
+
+    Button {
+        text: "Up";
+        icon: Icons.play;
+        kind: ButtonKind.ghost;
+        enabled: root.enabled && root.actions.can-up;
+        clicked => {
+            root.action(ComposeOp.up);
+        }
+    }
+    Button {
+        text: "Pull";
+        icon: Icons.download;
+        kind: ButtonKind.ghost;
+        enabled: root.enabled && root.actions.can-pull;
+        clicked => {
+            root.action(ComposeOp.pull);
+        }
+    }
+    Button {
+        text: "Restart";
+        icon: Icons.refresh;
+        kind: ButtonKind.ghost;
+        enabled: root.enabled && root.actions.can-restart;
+        clicked => {
+            root.action(ComposeOp.restart);
+        }
+    }
+    Button {
+        text: "Stop";
+        icon: Icons.stop;
+        kind: ButtonKind.ghost;
+        enabled: root.enabled && root.actions.can-stop;
+        clicked => {
+            root.action(ComposeOp.stop);
+        }
+    }
+    Button {
+        text: "Down";
+        icon: Icons.trash;
+        kind: ButtonKind.ghost;
+        enabled: root.enabled && root.actions.can-down;
+        clicked => {
+            root.down();
+        }
+    }
+}

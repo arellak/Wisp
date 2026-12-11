@@ -1,0 +1,16 @@
+import { ButtonKind } from "../types.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+
+export component ComposeDownDialog inherits ConfirmDialog {
+    in property <string> project;
+    callback down(volumes: bool);
+
+    title: "Take down " + root.project + "?";
+    message: "docker compose down stops and removes the project's containers and networks.";
+    confirm-text: "Down";
+    confirm-kind: ButtonKind.danger;
+    option-text: "Also remove the project's volumes (-v). Their data is lost.";
+    confirmed => {
+        root.down(root.option-checked);
+    }
+}

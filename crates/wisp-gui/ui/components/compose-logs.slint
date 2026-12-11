@@ -1,0 +1,55 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { LogLine, LogSearch } from "../types.slint";
+import { LogToolbar } from "log-toolbar.slint";
+import { LogView } from "log-view.slint";
+import { Notice } from "notice.slint";
+
+export component ComposeLogs inherits VerticalLayout {
+    in property <string> project;
+    in property <[LogLine]> lines;
+    in property <int> revision;
+    in property <LogSearch> search;
+    in property <string> note;
+    in-out property <bool> follow;
+    callback search-changed(query: string);
+    callback find(forward: bool) -> int;
+    callback copy();
+    callback save();
+
+    spacing: Theme.space-m;
+
+    LogToolbar {
+        filters: false;
+        options: { follow: root.follow, timestamps: false, since: 0 };
+        search: root.search;
+        options-changed(options) => {
+            root.follow = options.follow;
+        }
+        search-changed(query) => {
+            root.search-changed(query);
+        }
+        find(forward) => {
+            log.scroll-to-row(root.find(forward));
+        }
+        copy => {
+            root.copy();
+        }
+        save => {
+            root.save();
+        }
+    }
+    if root.note != "": Notice {
+        text: root.note;
+        tone: StatusTone.warning;
+    }
+    log := LogView {
+        vertical-stretch: 1;
+        label: "Logs of " + root.project;
+        lines: root.lines;
+        revision: root.revision;
+        follow: root.follow;
+        follow-changed(follow) => {
+            root.follow = follow;
+        }
+    }
+}

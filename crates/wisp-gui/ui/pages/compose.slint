@@ -1,13 +1,20 @@
 import { ListView } from "std-widgets.slint";
-import { ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, ComposeRow } from "../types.slint";
+import { StatusTone } from "../theme.slint";
+import { ColumnDef, ComposeOp, ComposeRow, EngineStatus, ListFilter, ListKey, ProcessPhase, ResourceFeed } from "../types.slint";
 import { ComposeCells } from "../components/compose-cells.slint";
+import { ComposeDownDialog } from "../components/compose-down-dialog.slint";
+import { ComposeRunDialog } from "../components/compose-run-dialog.slint";
+import { ComposeToolbar } from "../components/compose-toolbar.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
+import { Notice } from "../components/notice.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
+import { ComposeState } from "../globals/compose-state.slint";
+import { ComposeDetailView } from "compose-detail.slint";
 
-export component ComposePage inherits ResourcePage {
+export component ComposePage inherits Rectangle {
     in property <EngineStatus> engine;
     in property <ResourceFeed> feed;
     in property <[ComposeRow]> rows;
@@ -17,60 +24,129 @@ export component ComposePage inherits ResourcePage {
     callback start-engine();
 
     property <[ColumnDef]> columns: [
-        { title: "Project", width: 240px, sortable: false },
-        { title: "Status", width: 160px, sortable: false },
-        { title: "Containers", width: 120px, sortable: false },
-        { title: "Config files", width: 360px, sortable: false },
+        { title: "Project", width: 200px, sortable: false },
+        { title: "Status", width: 140px, sortable: false },
+        { title: "Containers", width: 110px, sortable: false },
+        { title: "Working directory", width: 300px, sortable: false },
+        { title: "Config files", width: 320px, sortable: false },
     ];
     property <string> search-text;
     property <int> cursor: -1;
+    property <bool> confirm-down;
+    property <bool> busy: ComposeState.run.phase == ProcessPhase.running;
 
-    title: "Compose";
-    subtitle: "Compose projects";
-    noun: "Compose projects";
-    search-edited(text) => {
-        root.search-text = text;
-        root.filter-changed({ search: text, show-all: true, grouped: false });
-    }
-
-    ResourceTable {
-        icon: Icons.compose;
+    if !ComposeState.detail.open: ResourcePage {
+        title: "Compose";
+        subtitle: root.rows.length + (root.rows.length == 1 ? " project" : " projects") + ", grouped by their com.docker.compose labels";
         noun: "Compose projects";
+        search: root.search-text;
+        search-edited(text) => {
+            root.search-text = text;
+            root.filter-changed({ search: text, show-all: true, grouped: false });
+        }
+
+        ComposeToolbar {
+            selection: ComposeState.selection;
+            engine: root.engine;
+            busy: root.busy;
+            open => {
+                ComposeState.open-project();
+            }
+            action(op) => {
+                ComposeState.action(op, false);
+            }
+            down => {
+                root.confirm-down = true;
+            }
+            show-run => {
+                ComposeState.show-run();
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        if ComposeState.selection.note != "": Notice {
+            text: ComposeState.selection.note;
+            tone: StatusTone.warning;
+        }
+        ResourceTable {
+            icon: Icons.compose;
+            noun: "Compose projects";
+            engine: root.engine;
+            feed: root.feed;
+            count: root.rows.length;
+            filtered: root.search-text != "";
+            columns: root.columns;
+            start-engine => {
+                root.start-engine();
+            }
+
+            if root.rows.length > 0: keys := TableKeys {
+                vertical-stretch: 1;
+                key(key, shift) => {
+                    root.cursor = root.key-pressed(key, shift);
+                    if root.cursor >= 0 {
+                        list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                        if key == ListKey.activate {
+                            ComposeState.open-project();
+                        }
+                    }
+                }
+
+                list := ListView {
+                    for row[i] in root.rows: DataTableRow {
+                        index: i;
+                        selected: row.selected;
+                        focused: i == root.cursor && keys.has-focus;
+                        label: row.name + ", " + row.status;
+                        clicked(index, ctrl, shift) => {
+                            keys.focus();
+                            root.cursor = index;
+                            root.row-clicked(index, ctrl, shift);
+                        }
+                        double-clicked => {
+                            ComposeState.open-project();
+                        }
+                        ComposeCells {
+                            item: row;
+                            columns: root.columns;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ComposeState.detail.open: ComposeDetailView {
         engine: root.engine;
-        feed: root.feed;
-        count: root.rows.length;
-        filtered: root.search-text != "";
-        columns: root.columns;
+        busy: root.busy;
+        down => {
+            root.confirm-down = true;
+        }
         start-engine => {
             root.start-engine();
         }
-
-        if root.rows.length > 0: keys := TableKeys {
-            vertical-stretch: 1;
-            key(key, shift) => {
-                root.cursor = root.key-pressed(key, shift);
-                if root.cursor >= 0 {
-                    list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
-                }
-            }
-
-            list := ListView {
-                for row[i] in root.rows: DataTableRow {
-                    index: i;
-                    selected: row.selected;
-                    focused: i == root.cursor && keys.has-focus;
-                    label: row.name + ", " + row.status;
-                    clicked(index, ctrl, shift) => {
-                        keys.focus();
-                        root.cursor = index;
-                        root.row-clicked(index, ctrl, shift);
-                    }
-                    ComposeCells {
-                        item: row;
-                        columns: root.columns;
-                    }
-                }
-            }
+    }
+    if root.confirm-down: ComposeDownDialog {
+        project: ComposeState.detail.open ? ComposeState.detail.name : ComposeState.selection.name;
+        down(volumes) => {
+            root.confirm-down = false;
+            ComposeState.action(ComposeOp.down, volumes);
+        }
+        cancelled => {
+            root.confirm-down = false;
+        }
+    }
+    if ComposeState.run.visible: ComposeRunDialog {
+        run: ComposeState.run;
+        lines: ComposeState.run-lines;
+        cancel-run => {
+            ComposeState.cancel-run();
+        }
+        copy-output => {
+            ComposeState.copy-output();
+        }
+        closed => {
+            ComposeState.close-run();
         }
     }
 }

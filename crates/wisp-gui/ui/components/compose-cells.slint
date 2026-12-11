@@ -22,6 +22,12 @@ export component ComposeCells inherits HorizontalLayout {
     }
     TextCell {
         width: root.columns[3].width;
+        text: root.item.working-dir;
+        mono: true;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[4].width;
         text: root.item.config-files;
         mono: true;
         muted: true;
