@@ -39,7 +39,9 @@ use crate::{
     daemon_file::DaemonFile,
     data_preamble::ProbeIdentity,
     log::Logger,
-    meminfo, netinfo,
+    meminfo,
+    metrics::MetricsReader,
+    netinfo,
     streams::{Connector, Streams},
     supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
 };
@@ -237,6 +239,7 @@ async fn health_changed(health: &mut Option<watch::Receiver<Health>>) {
 #[derive(Default)]
 struct Engine {
     cgroups: Option<Cgroups>,
+    metrics: Option<MetricsReader>,
     vsock: Option<JoinHandle<()>>,
     vsock_port: Option<u32>,
     supervisor: Option<(mpsc::Sender<Command>, JoinHandle<()>)>,
@@ -475,6 +478,7 @@ impl Agent {
             self.cgroup_root.display(),
         ));
         let applied = cgroups.apply_limits(limits);
+        engine.metrics = Some(MetricsReader::new(cgroups.root()));
         engine.cgroups = Some(cgroups);
         applied.map_err(cgroup_error)?;
 
@@ -543,6 +547,16 @@ impl Agent {
                     });
                 Ok(Reply::Stats(Stats { memory, cpu, disk }))
             }
+            Request::Metrics => self
+                .engine
+                .as_mut()
+                .and_then(|e| e.metrics.as_mut())
+                .ok_or_else(|| {
+                    AgentError::new(AgentErrorCode::NotReady, "the engine is not configured")
+                })?
+                .read()
+                .map(Reply::Metrics)
+                .map_err(cgroup_error),
             Request::Reclaim(ReclaimMode::Full) if self.shared_vm => Err(AgentError::new(
                 AgentErrorCode::Unsupported,
                 "full reclaim compacts the memory of the whole VM, which WSL shares with other \

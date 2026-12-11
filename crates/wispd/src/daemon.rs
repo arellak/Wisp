@@ -18,6 +18,7 @@ use wisp_platform::{EngineHost, HostError, engine::AgentControl};
 use crate::{
     disk::DiskApi,
     gui::OpenGui,
+    metrics::History,
     resources::{ResourceState, request_stats},
 };
 
@@ -29,6 +30,7 @@ pub struct Daemon<H> {
     resources: Arc<ResourceState>,
     disk: Option<Arc<dyn DiskApi>>,
     gui: Arc<dyn OpenGui>,
+    metrics: Arc<History>,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -48,11 +50,17 @@ impl<H: EngineHost> Daemon<H> {
             resources,
             disk: None,
             gui,
+            metrics: Arc::default(),
         }
     }
 
     pub fn with_disk(mut self, disk: Arc<dyn DiskApi>) -> Self {
         self.disk = Some(disk);
+        self
+    }
+
+    pub fn with_metrics(mut self, metrics: Arc<History>) -> Self {
+        self.metrics = metrics;
         self
     }
 
@@ -151,6 +159,7 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
             Method::GetStats => self.stats().await.map(|s| Reply::Stats(Box::new(s))),
             Method::GetEngineVersions => self.engine_versions().await.map(Reply::EngineVersions),
+            Method::GetMetrics => Ok(Reply::Metrics(self.metrics.snapshot())),
             Method::Shutdown => {
                 info!("shutdown requested over IPC");
                 self.shutdown.notify_one();
@@ -536,6 +545,27 @@ mod tests {
         assert_eq!(err.code, ErrorCode::ConfigInvalid);
         assert!(err.message.contains("memory_high"), "{}", err.message);
         assert!(!dir.path().join("config.toml").exists());
+    }
+
+    #[tokio::test]
+    async fn metrics_come_from_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _) = daemon(&dir, StubEngine::new(false));
+        assert_eq!(
+            daemon.handle(Method::GetMetrics).await.unwrap(),
+            Reply::Metrics(Vec::new()),
+        );
+        let history = Arc::new(History::default());
+        let sample = wisp_core::metrics::MetricsSample {
+            at: 7,
+            ..Default::default()
+        };
+        history.push(sample.clone());
+        let daemon = daemon.with_metrics(history);
+        assert_eq!(
+            daemon.handle(Method::GetMetrics).await.unwrap(),
+            Reply::Metrics(vec![sample]),
+        );
     }
 
     #[tokio::test]

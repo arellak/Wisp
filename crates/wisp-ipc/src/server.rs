@@ -3,7 +3,7 @@ use std::{collections::HashMap, future::Future, io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::{
-        Semaphore,
+        Notify, Semaphore,
         broadcast::{self, error::RecvError},
         mpsc, watch,
     },
@@ -42,6 +42,8 @@ pub struct EventBus {
     log: broadcast::Sender<Event>,
     oom: broadcast::Sender<Event>,
     show_gui: broadcast::Sender<Event>,
+    metrics: broadcast::Sender<Event>,
+    subscribed: Arc<Notify>,
 }
 
 impl EventBus {
@@ -51,6 +53,8 @@ impl EventBus {
             log: broadcast::channel(EVENT_CAPACITY).0,
             oom: broadcast::channel(EVENT_CAPACITY).0,
             show_gui: broadcast::channel(EVENT_CAPACITY).0,
+            metrics: broadcast::channel(EVENT_CAPACITY).0,
+            subscribed: Arc::new(Notify::new()),
         }
     }
 
@@ -60,7 +64,25 @@ impl EventBus {
     }
 
     pub fn subscribe(&self, topic: Topic) -> broadcast::Receiver<Event> {
-        self.sender(topic).subscribe()
+        let receiver = self.sender(topic).subscribe();
+        self.subscribed.notify_waiters();
+        receiver
+    }
+
+    /// Connections and in-process receivers that currently follow `topic`.
+    pub fn subscribers(&self, topic: Topic) -> usize {
+        self.sender(topic).receiver_count()
+    }
+
+    /// Returns once `topic` has a subscriber, without polling.
+    pub async fn wait_for_subscriber(&self, topic: Topic) {
+        loop {
+            let subscribed = self.subscribed.notified();
+            if self.subscribers(topic) > 0 {
+                return;
+            }
+            subscribed.await;
+        }
     }
 
     fn sender(&self, topic: Topic) -> &broadcast::Sender<Event> {
@@ -69,6 +91,7 @@ impl EventBus {
             Topic::Log => &self.log,
             Topic::Oom => &self.oom,
             Topic::ShowGui => &self.show_gui,
+            Topic::Metrics => &self.metrics,
         }
     }
 }
@@ -682,5 +705,27 @@ mod tests {
             );
         }
         assert_eq!(handler.peak.load(Ordering::SeqCst), MAX_IN_FLIGHT_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_subscriber_wakes_on_subscribe() {
+        let events = EventBus::new();
+        assert_eq!(events.subscribers(Topic::Metrics), 0);
+        let waiter = tokio::spawn({
+            let events = events.clone();
+            async move { events.wait_for_subscriber(Topic::Metrics).await }
+        });
+        tokio::task::yield_now().await;
+        let _log = events.subscribe(Topic::Log);
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "another topic does not count");
+        let metrics = events.subscribe(Topic::Metrics);
+        timeout(Duration::from_secs(5), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.subscribers(Topic::Metrics), 1);
+        drop(metrics);
+        assert_eq!(events.subscribers(Topic::Metrics), 0);
     }
 }

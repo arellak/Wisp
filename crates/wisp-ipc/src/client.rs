@@ -21,6 +21,7 @@ use tracing::{debug, warn};
 use wisp_core::{
     Config, EngineState, ErrorCode, HasErrorCode,
     disk::{CompactResult, DiskReport, TrimResult},
+    metrics::MetricsSample,
     resources::EngineStats,
 };
 
@@ -333,6 +334,16 @@ impl Client {
             Reply::EngineVersions(versions) => Ok(versions),
             _ => Err(ClientError::UnexpectedReply {
                 method: Method::GetEngineVersions.name(),
+            }),
+        }
+    }
+
+    /// The recent samples of the `metrics` topic, oldest first (since 1.3).
+    pub async fn get_metrics(&self) -> Result<Vec<MetricsSample>, ClientError> {
+        match self.request(Method::GetMetrics).await? {
+            Reply::Metrics(samples) => Ok(samples),
+            _ => Err(ClientError::UnexpectedReply {
+                method: Method::GetMetrics.name(),
             }),
         }
     }

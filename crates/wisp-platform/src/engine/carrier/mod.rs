@@ -14,8 +14,8 @@ use tokio::{
 use tracing::{debug, error, info, trace, warn};
 use wisp_agent_proto::{
     AgentConfig, AgentHello, AgentMessage, EngineSettings, Event, Frame, FrameKind, Health,
-    HostMessage, Limits, LogLevel, LogLine, PROBE_PROOF_VERSION, PROTOCOL_VERSION, Ready, Reply,
-    Request, RequestId, TOKEN_LEN, Token,
+    HostMessage, Limits, LogLevel, LogLine, PROBE_PROOF_VERSION, PROTOCOL_VERSION, ProtocolVersion,
+    Ready, Reply, Request, RequestId, TOKEN_LEN, Token,
 };
 use wisp_core::{Config, config::EngineTransport, resources::ResourcesConfig};
 
@@ -156,6 +156,7 @@ struct Started {
 
 struct Running {
     vm_memory: Option<u64>,
+    protocol_version: ProtocolVersion,
     outbox: Outbox,
     writer: JoinHandle<()>,
     calls: mpsc::Sender<Call>,
@@ -353,6 +354,7 @@ impl AgentLink for CarrierLink {
         ));
         self.running = Some(Running {
             vm_memory: started.hello.mem_total,
+            protocol_version: started.hello.protocol_version,
             outbox: started.outbox,
             writer: started.writer,
             calls,
@@ -408,6 +410,7 @@ impl AgentLink for CarrierLink {
             Arc::new(CarrierControl {
                 calls: r.calls.clone(),
                 vm_memory: r.vm_memory,
+                protocol_version: r.protocol_version,
             }) as Arc<dyn AgentControl>
         })
     }
@@ -416,11 +419,16 @@ impl AgentLink for CarrierLink {
 struct CarrierControl {
     calls: mpsc::Sender<Call>,
     vm_memory: Option<u64>,
+    protocol_version: ProtocolVersion,
 }
 
 impl AgentControl for CarrierControl {
     fn vm_memory(&self) -> Option<u64> {
         self.vm_memory
+    }
+
+    fn protocol_version(&self) -> Option<ProtocolVersion> {
+        Some(self.protocol_version)
     }
 
     fn request(&self, request: Request) -> RequestFuture<'_> {

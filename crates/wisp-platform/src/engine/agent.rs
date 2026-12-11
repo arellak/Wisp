@@ -4,7 +4,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
 };
-use wisp_agent_proto::{AgentErrorCode, Reply, Request};
+use wisp_agent_proto::{AgentErrorCode, ProtocolVersion, Reply, Request};
 use wisp_core::{ErrorCode, HasErrorCode, resources::ResourcesError};
 
 use super::{Transport, TransportError};
@@ -62,6 +62,11 @@ pub trait AgentControl: Send + Sync + 'static {
 
     /// The VM's `MemTotal` from the agent's `hello`.
     fn vm_memory(&self) -> Option<u64> {
+        None
+    }
+
+    /// The protocol version from the agent's `hello`, which decides the requests it knows.
+    fn protocol_version(&self) -> Option<ProtocolVersion> {
         None
     }
 }

@@ -9,6 +9,7 @@ pub mod logs;
 pub mod migrate;
 pub mod output;
 pub mod session;
+pub mod stats;
 pub mod status;
 
 use cli::{Cli, Command, ConfigCommand, ContextCommand, LogsArgs};
@@ -24,6 +25,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Stop => engine::run(&session, EngineAction::Stop).await?,
         Command::Restart => engine::run(&session, EngineAction::Restart).await?,
         Command::Shutdown => engine::shutdown(&session).await?,
+        Command::Status(args) if args.watch => status::watch(&session).await?,
         Command::Status(args) => {
             let report = status::gather(&session).await;
             if args.json {
@@ -32,6 +34,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
                 print(&status::render(&report, Painter::ansi()));
             }
         }
+        Command::Stats(args) => stats::run(&session, &args).await?,
         Command::Logs(args) => logs(&session, &args)?,
         Command::Doctor(args) => return doctor::run(&session, args.json).await,
         Command::Context(ContextCommand::Use { name }) => context::use_context(&name)?,

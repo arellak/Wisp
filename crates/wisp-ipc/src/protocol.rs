@@ -5,14 +5,15 @@ use serde_json::Value;
 use wisp_core::{
     Config, EngineState, ErrorCode, HasErrorCode,
     disk::{CompactResult, DiskReport, TrimResult},
+    metrics::MetricsSample,
     resources::{EngineStats, OomEvent},
 };
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
     pub major: u16,
     pub minor: u16,
@@ -136,6 +137,7 @@ methods! {
     DiskUsage => "disk_usage",
     DiskTrim => "disk_trim",
     DiskCompact => "disk_compact",
+    GetMetrics => "get_metrics",
 }
 
 /// The GUI pages a client can ask wispd to open.
@@ -227,6 +229,8 @@ pub enum Reply {
     Disk(Box<DiskReport>),
     DiskTrim(TrimResult),
     DiskCompact(CompactResult),
+    /// The recent samples of the `metrics` topic, oldest first.
+    Metrics(Vec<MetricsSample>),
 }
 
 /// What the running engine reports about itself, without a Docker API request.
@@ -261,6 +265,20 @@ pub enum Topic {
     Log,
     Oom,
     ShowGui,
+    Metrics,
+}
+
+impl Topic {
+    /// The protocol version that added the topic; an older wispd rejects it.
+    pub fn since(self) -> ProtocolVersion {
+        let minor = match self {
+            Self::EngineState | Self::Log => 0,
+            Self::Oom => 1,
+            Self::ShowGui => 2,
+            Self::Metrics => 3,
+        };
+        ProtocolVersion { major: 1, minor }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -271,6 +289,8 @@ pub enum Event {
     /// The kernel killed a process in the engine for going over `resources.memory_max`.
     Oom(OomEvent),
     ShowGui(ShowGui),
+    /// Collected every 2 s while at least one client subscribes (GH-41).
+    Metrics(Box<MetricsSample>),
 }
 
 impl Event {
@@ -280,6 +300,7 @@ impl Event {
             Self::Log(_) => Topic::Log,
             Self::Oom(_) => Topic::Oom,
             Self::ShowGui(_) => Topic::ShowGui,
+            Self::Metrics(_) => Topic::Metrics,
         }
     }
 }
@@ -468,6 +489,7 @@ mod tests {
             Method::DiskUsage,
             Method::DiskTrim,
             Method::DiskCompact,
+            Method::GetMetrics,
         ]
     }
 
@@ -628,6 +650,11 @@ mod tests {
                     sparse: true,
                 })),
             }),
+            ServerMessage::Response(Response {
+                id: 9,
+                outcome: Outcome::Result(Reply::Metrics(vec![MetricsSample::default()])),
+            }),
+            ServerMessage::Event(Event::Metrics(Box::default())),
             ServerMessage::Event(Event::Log(LogLine {
                 level: LogLevel::Warn,
                 target: "wispd".to_owned(),
@@ -762,6 +789,12 @@ mod tests {
             assert_eq!(serde_json::to_value(page).unwrap(), json!(page.as_str()),);
         }
         assert!("gallery".parse::<GuiPage>().is_err());
+    }
+
+    #[test]
+    fn the_newest_topic_is_as_new_as_the_protocol() {
+        assert_eq!(Topic::Metrics.since(), PROTOCOL_VERSION);
+        assert!(Topic::Oom.since() < Topic::ShowGui.since());
     }
 
     #[test]

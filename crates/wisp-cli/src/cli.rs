@@ -40,7 +40,9 @@ pub enum Command {
     /// Stop and start the engine
     Restart,
     /// Show the state of wispd and the engine
-    Status(JsonArgs),
+    Status(StatusArgs),
+    /// Show live CPU, memory, network and disk use of the engine and its containers
+    Stats(StatsArgs),
     /// Show the logs of wispd and the engine
     Logs(LogsArgs),
     /// Check WSL, wispd, the engine and the docker setup
@@ -65,6 +67,26 @@ pub enum Command {
 #[derive(Debug, Args)]
 pub struct JsonArgs {
     /// Print machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Keep the status on screen and update the resource use every 2 s
+    #[arg(short, long, conflicts_with = "json")]
+    pub watch: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    /// Print one sample and exit
+    #[arg(long)]
+    pub no_stream: bool,
+    /// Print JSON: one object per line, or one document with --no-stream
     #[arg(long)]
     pub json: bool,
 }
@@ -202,6 +224,24 @@ mod tests {
             })),
         ));
         assert!(Cli::try_parse_from(["wisp", "disk"]).is_err());
+    }
+
+    #[test]
+    fn stats_and_status_watch_parse() {
+        let cli = Cli::try_parse_from(["wisp", "stats", "--no-stream", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Stats(StatsArgs {
+                no_stream: true,
+                json: true,
+            }),
+        ));
+        let cli = Cli::try_parse_from(["wisp", "status", "-w"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Status(StatusArgs { watch: true, .. }),
+        ));
+        assert!(Cli::try_parse_from(["wisp", "status", "--watch", "--json"]).is_err());
     }
 
     #[test]

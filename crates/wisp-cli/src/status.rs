@@ -4,11 +4,13 @@ use wisp_core::{
     config::{EngineTransport, ReclaimMode, SizeLimit},
     resources::EngineStats,
 };
-use wisp_ipc::{Client, EngineVersions};
+use wisp_core::{disk::DiskReport, metrics::MetricsSample};
+use wisp_ipc::{Client, ClientError, EngineVersions};
 
 use crate::{
-    output::{Painter, Table, Tone},
+    output::{Painter, Table, Tone, print},
     session::Session,
+    stats::{self, Screen},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,7 +116,12 @@ pub async fn gather(session: &Session) -> StatusReport {
             return report;
         }
     };
-    fill_from_daemon(&mut report, &client).await;
+    fill(&mut report, &client).await;
+    report
+}
+
+async fn fill(report: &mut StatusReport, client: &Client) {
+    fill_from_daemon(report, client).await;
     if report.engine == Some(EngineState::Running) {
         match client.get_engine_versions().await {
             Ok(versions) => report.docker = versions.and_then(DockerVersion::from_engine),
@@ -122,7 +129,46 @@ pub async fn gather(session: &Session) -> StatusReport {
             Err(e) => report.docker_error = Some(e.to_string()),
         }
     }
-    report
+}
+
+/// `wisp status --watch`: the status, read again with every metrics sample, and the live
+/// resource use below it.
+pub async fn watch(session: &Session) -> anyhow::Result<()> {
+    let painter = Painter::ansi();
+    let report = gather(session).await;
+    let Ok(Some(client)) = session.connect().await else {
+        print(&render(&report, painter));
+        return Ok(());
+    };
+    let mut samples = stats::subscribe(&client).await?;
+    let mut screen = Screen::default();
+    while let Some(sample) = stats::next_sample(&mut samples).await {
+        let mut report = report.clone();
+        fill(&mut report, &client).await;
+        let text = render_watch(&report, &sample, screen.disk(&sample), painter);
+        screen.show(&text);
+    }
+    Err(ClientError::Disconnected.into())
+}
+
+pub fn render_watch(
+    report: &StatusReport,
+    sample: &MetricsSample,
+    disk: Option<&DiskReport>,
+    painter: Painter,
+) -> String {
+    let report = StatusReport {
+        usage: None,
+        ..report.clone()
+    };
+    let mut out = render(&report, painter);
+    let mut table = Table::default();
+    stats::summary_rows(&mut table, sample, disk, painter);
+    out.push('\n');
+    out.push_str(&painter.paint(Tone::Bold, "Resource use"));
+    out.push('\n');
+    out.push_str(&table.render(painter));
+    out
 }
 
 async fn fill_from_daemon(report: &mut StatusReport, client: &Client) {
@@ -338,6 +384,29 @@ mod tests {
         assert_eq!(DockerVersion::from_engine(versions(None)), None);
         let docker = DockerVersion::from_engine(versions(Some("29.1.3"))).unwrap();
         assert_eq!(docker.summary(), "29.1.3");
+    }
+
+    #[test]
+    fn watch_replaces_the_memory_row_with_live_use() {
+        let sample = MetricsSample {
+            host: wisp_core::metrics::HostUsage {
+                wispd: Some(wisp_core::metrics::ProcessUsage {
+                    working_set: 20 << 20,
+                    cpu_percent: Some(0.5),
+                }),
+                vmmem: None,
+            },
+            ..MetricsSample::default()
+        };
+        let text = render_watch(&running(), &sample, None, Painter::plain());
+        assert!(!text.contains("memory     300MiB"), "{text}");
+        assert!(
+            text.ends_with(
+                "wisp       0.1.0\n\nResource use\nwispd   20MiB memory, 0.50% CPU\n\
+                 engine  not running\n",
+            ),
+            "{text}",
+        );
     }
 
     #[test]

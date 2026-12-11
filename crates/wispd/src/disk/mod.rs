@@ -23,7 +23,10 @@ use wisp_platform::{
     engine::{AgentControl, AgentError},
 };
 
-use crate::containers::{ContainerError, get_json};
+use crate::{
+    containers::{ContainerError, get_json},
+    metrics::{DiskSampler, SampleFuture},
+};
 use df::{SYSTEM_DF_PATH, SystemDf};
 pub use maintenance::{TRIM_INTERVAL, spawn_maintenance};
 
@@ -125,6 +128,10 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
     }
 
     pub async fn report(&self) -> Result<DiskReport, DiskServiceError> {
+        self.report_with(DockerUsage::Include).await
+    }
+
+    async fn report_with(&self, docker: DockerUsage) -> Result<DiskReport, DiskServiceError> {
         let vhdx = self.vhdx().await?;
         let disk = self.disk.clone();
         let host = match tokio::task::spawn_blocking(move || disk.host_drive()).await? {
@@ -138,7 +145,10 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
             vhdx,
             host,
             filesystem: self.filesystem().await,
-            docker: self.docker_usage().await,
+            docker: match docker {
+                DockerUsage::Include => self.docker_usage().await,
+                DockerUsage::Skip => None,
+            },
             warnings: Vec::new(),
         };
         report.assess();
@@ -298,6 +308,25 @@ async fn request_trim(
         Ok(Ok(_)) => Err(DiskServiceError::UnexpectedReply("trim")),
         Ok(Err(e)) => Err(e.into()),
         Err(_) => Err(DiskServiceError::TrimTimeout(TRIM_TIMEOUT)),
+    }
+}
+
+/// `docker system df` walks every volume and goes through the relay, where it counts as engine
+/// use; the resource monitor's samples leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockerUsage {
+    Include,
+    Skip,
+}
+
+impl<H: EngineHost, D: DiskControl> DiskSampler for DiskService<H, D> {
+    fn sample(&self) -> SampleFuture<'_> {
+        Box::pin(async move {
+            self.report_with(DockerUsage::Skip)
+                .await
+                .inspect_err(|e| warn!(error = %e, "cannot sample the engine disk"))
+                .ok()
+        })
     }
 }
 

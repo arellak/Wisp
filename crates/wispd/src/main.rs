@@ -4,6 +4,7 @@ mod disk;
 mod docker;
 mod gui;
 mod idle;
+mod metrics;
 mod reclaim;
 mod resources;
 mod tray;
@@ -38,6 +39,7 @@ use crate::{
     disk::{DiskApi, DiskService, TRIM_INTERVAL, spawn_maintenance},
     gui::{ExeLauncher, GuiControl, OpenGui, STARTUP_GRACE},
     idle::IdleMonitor,
+    metrics::{DiskSampler, History, MetricsMonitor, WindowsHost},
     resources::{ResourceMonitor, ResourceState},
     tray::TraySources,
 };
@@ -228,6 +230,17 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         )
         .run(),
     );
+    let history = Arc::new(History::default());
+    let metrics = tokio::spawn(
+        MetricsMonitor::new(
+            engine.clone(),
+            events.clone(),
+            history.clone(),
+            WindowsHost::default(),
+        )
+        .with_disk(disk.clone() as Arc<dyn DiskSampler>)
+        .run(),
+    );
     let shutdown = Arc::new(Notify::new());
     let gui: Arc<dyn OpenGui> = GuiControl::new(
         events.clone(),
@@ -258,7 +271,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         resource_state,
         gui,
     )
-    .with_disk(disk);
+    .with_disk(disk)
+    .with_metrics(history);
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             warn!(error = %e, "cannot listen for Ctrl+C");
@@ -287,6 +301,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     mount_root.abort();
     idle.abort();
     resources.abort();
+    metrics.abort();
     upkeep.abort();
     daemon_sync.abort();
     publisher.abort();

@@ -17,10 +17,12 @@ use crate::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
 /// The first version whose agent answers a probe with a proof of the token instead of
 /// expecting the token itself (GH-24).
 pub const PROBE_PROOF_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
+/// The first version whose agent answers `metrics` (GH-41); an older one ignores it.
+pub const METRICS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -182,6 +184,8 @@ impl Limits {
 pub enum Request {
     Health,
     Stats,
+    /// `/wisp`, every container cgroup and the VM's memory and load, in one read.
+    Metrics,
     Reclaim(ReclaimMode),
     ApplyLimits(Limits),
     /// New `[docker.daemon]` settings for the running engine. The agent rewrites
@@ -223,6 +227,7 @@ pub enum Reply {
     Ok,
     Health(Health),
     Stats(Stats),
+    Metrics(Metrics),
     Reclaim(ReclaimReport),
     Daemon(DaemonChange),
     Trim(TrimReport),
@@ -377,6 +382,76 @@ pub struct CpuStats {
     pub usage_usec: u64,
     pub nr_throttled: u64,
     pub throttled_usec: u64,
+}
+
+/// One reading for wispd's resource monitor. Counters are cumulative; wispd turns them into rates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Metrics {
+    /// The agent's monotonic clock when it read the counters, so rates do not depend on the
+    /// carrier's latency.
+    pub at_usec: u64,
+    pub vm: VmMetrics,
+    /// `/wisp`: the engine and all containers.
+    pub engine: CgroupMetrics,
+    pub containers: Vec<ContainerMetrics>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct VmMetrics {
+    pub mem_total: u64,
+    pub mem_available: u64,
+    /// Online CPUs of the VM.
+    pub cpus: u32,
+    /// `/proc/loadavg`: 1, 5 and 15 minutes.
+    pub load: [f64; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CgroupMetrics {
+    pub memory: CgroupMemory,
+    /// `usage_usec` of `cpu.stat`.
+    pub cpu_usage_usec: u64,
+    /// Summed over all devices of `io.stat`.
+    pub io: IoBytes,
+    /// `pids.current`.
+    pub pids: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CgroupMemory {
+    pub current: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u64>,
+    pub anon: u64,
+    pub file: u64,
+    /// Docker reports `current - inactive_file` as a container's memory usage.
+    pub inactive_file: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct IoBytes {
+    pub read: u64,
+    pub write: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerMetrics {
+    /// The full container id: the name of its cgroup under `/wisp/containers`.
+    pub id: String,
+    /// From dockerd's `config.v2.json`, without the leading `/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub usage: CgroupMetrics,
+    /// All interfaces of the container's network namespace except `lo`; `None` when it shares
+    /// the VM's namespace (`--network host`) or has no process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<NetBytes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct NetBytes {
+    pub rx: u64,
+    pub tx: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,6 +623,7 @@ mod tests {
         for request in [
             Request::Health,
             Request::Stats,
+            Request::Metrics,
             Request::Reclaim(ReclaimMode::Full),
             Request::ApplyLimits(Limits::default()),
             Request::ApplyDaemon(Box::default()),
@@ -606,6 +682,34 @@ mod tests {
                 memory: MemoryStats::default(),
                 cpu: CpuStats::default(),
                 disk: None,
+            })),
+        });
+        round_trip(&AgentMessage::Response {
+            id: 8,
+            outcome: Outcome::Result(Reply::Metrics(Metrics {
+                at_usec: 12_000_000,
+                vm: VmMetrics {
+                    mem_total: 8 << 30,
+                    mem_available: 6 << 30,
+                    cpus: 8,
+                    load: [0.5, 0.25, 0.0],
+                },
+                engine: CgroupMetrics::default(),
+                containers: vec![ContainerMetrics {
+                    id: "ab".repeat(32),
+                    name: Some("web".to_owned()),
+                    usage: CgroupMetrics {
+                        memory: CgroupMemory {
+                            current: 1 << 20,
+                            max: Some(1 << 30),
+                            ..CgroupMemory::default()
+                        },
+                        cpu_usage_usec: 5,
+                        io: IoBytes { read: 1, write: 2 },
+                        pids: 3,
+                    },
+                    net: Some(NetBytes { rx: 10, tx: 20 }),
+                }],
             })),
         });
         round_trip(&AgentMessage::Response {

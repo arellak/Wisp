@@ -259,11 +259,11 @@ fn populated(cgroup: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn read_to_string(path: &Path) -> Result<String, CgroupError> {
+pub(crate) fn read_to_string(path: &Path) -> Result<String, CgroupError> {
     fs::read_to_string(path).map_err(io_error("read", path))
 }
 
-fn read_u64(path: &Path) -> Result<u64, CgroupError> {
+pub(crate) fn read_u64(path: &Path) -> Result<u64, CgroupError> {
     let text = read_to_string(path)?;
     text.trim().parse().map_err(|_| CgroupError::Io {
         action: "parse",

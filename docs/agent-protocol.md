@@ -67,6 +67,7 @@ Every control message is a JSON object with a `type`.
 |---|---|---|
 | `health` | – | `health` |
 | `stats` | – | `stats` |
+| `metrics` | – | `metrics`: `/wisp`, every container cgroup and the VM, see below (since 1.2) |
 | `reclaim` | `"light"` or `"full"` | `reclaim` |
 | `apply_limits` | limits as in `config` | `ok` |
 | `apply_daemon` | `daemon.json` settings as `engine.daemon` | `daemon`: `{"mode": "unchanged" \| "reload" \| "restart", "changed": [keys]}` |
@@ -94,7 +95,7 @@ Every control message is a JSON object with a `type`.
 
 - Component states: `not_started`, `starting`, `running`, `restarting` (waiting for the backoff), `failed` (more than 5 crashes in 60 s), `stopping`, `stopped`. A `health` event is sent on every change.
 - Errors: `{"code": …, "message": …, "issue": n}` with codes `invalid_argument`, `not_ready`, `not_implemented` (`issue` names the issue that implements it), `unsupported`, `io`, `protocol`, `internal`.
-- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.1. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0.
+- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.2. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1.
 - Closing the agent's stdin (EOF on the carrier) acts like `shutdown` with the default timeout of 30 s. So do SIGTERM and SIGINT.
 
 ## vsock control channel
@@ -138,5 +139,14 @@ On `config`:
 `apply_daemon` compares the new settings with the applied ones (`daemon::classify`) and lets `dockerd --validate` check the rendered file. When every changed key is reloadable, the agent replaces `daemon.json` as above and sends dockerd SIGHUP. Otherwise it changes nothing and answers `restart`: wispd restarts the engine after the user confirmed, and the new `config` carries the settings. Settings that Wisp or dockerd rejects are answered with `invalid_argument`; for dockerd's verdict the message starts with `dockerd rejects the settings:`. The check runs in a task of its own, so streams, pings, logs, signals and other requests keep flowing, and the answer can come after later requests' answers. `apply_daemon` requests run one at a time in the order they arrived, each compared with the result of the one before. A shutdown (including SIGTERM) during a check kills `dockerd --validate`, leaves `daemon.json` as it was and answers the request with `not_ready`.
 
 `trim` issues `FITRIM` on `/`, the distro's `ext4.vhdx`, in a task of its own, so streams and other requests keep flowing; the answer can come after later requests' answers. `trimmed_bytes` is the kernel's count of discarded free space, which after a fresh mount is all of it, not what the host file shrank by ([disk.md](research/disk.md)). `fs_usage` is `statvfs("/")`, with `used_bytes` counting root-reserved blocks as free, like `df`.
+
+`metrics` reads, in one pass on the control loop, `memory.current`, `memory.max`, `memory.stat`, `cpu.stat`, `io.stat` and `pids.current` of `/wisp` and of each `/wisp/containers/<64 hex digits>` cgroup, the container's `Name` from `/var/lib/docker/containers/<id>/config.v2.json` (re-read only when the file's mtime changes), the interfaces except `lo` in `/proc/<pid>/net/dev` of the container's first process (none when it shares the agent's network namespace), and `MemTotal`, `MemAvailable`, `/proc/loadavg` and `/sys/devices/system/cpu/online`. `at_usec` is the agent's monotonic clock, so wispd computes CPU rates without the carrier's latency. A container that exits while it is read is left out.
+
+```json
+{"metrics":{"at_usec":12000000,"vm":{"mem_total":8589934592,"mem_available":6442450944,"cpus":8,"load":[0.5,0.25,0.0]},
+ "engine":{"memory":{"current":314572800,"max":4294967296,"anon":150994944,"file":104857600,"inactive_file":95420416},
+           "cpu_usage_usec":81234000,"io":{"read":52428800,"write":10485760},"pids":41},
+ "containers":[{"id":"4f1c…","name":"web","usage":{…},"net":{"rx":1296,"tx":648}}]}}
+```
 
 `reclaim`, `stats` and `apply_limits` work as described in ADR-012; the policy of when to reclaim belongs to wispd (#39, [config.md](config.md#memory-reclaim)), and the defaults for the limits to wispd (#38). On the stdio control channel (WSL, whose VM runs the user's other distros), `reclaim` `full` is answered with `unsupported`: it would compact the memory of the whole VM. The agent does not reap orphans when it runs as PID 1 itself; under an own VM, start it as `tini -- wisp-agent serve` (`tini` is in the image).

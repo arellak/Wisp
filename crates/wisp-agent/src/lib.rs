@@ -13,6 +13,7 @@ pub mod linux;
 pub mod log;
 pub mod logfmt;
 pub mod meminfo;
+pub mod metrics;
 pub mod mountinfo;
 pub mod netinfo;
 pub mod streams;

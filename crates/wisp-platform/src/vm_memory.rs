@@ -1,10 +1,18 @@
 //! The host memory of the engine VM (ADR-012 §4): the working set of `vmmemWSL`. WSL runs all
 //! distros in that one VM, so it includes the user's other distros.
 
-use std::io;
+use std::{io, time::Duration};
 
 #[cfg(windows)]
 const VMMEM_WSL: &str = "vmmemwsl";
+
+/// A process's memory and CPU time as Windows reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessUsage {
+    pub working_set: u64,
+    /// User plus kernel time since the process started.
+    pub cpu_time: Duration,
+}
 
 /// The `vmmemWSL` working set in bytes, or `None` while no WSL VM runs.
 #[cfg(windows)]
@@ -15,6 +23,47 @@ pub fn vm_working_set() -> io::Result<Option<u64>> {
 #[cfg(not(windows))]
 pub fn vm_working_set() -> io::Result<Option<u64>> {
     Ok(None)
+}
+
+/// The usage of the calling process.
+#[cfg(windows)]
+pub fn own_usage() -> io::Result<Option<ProcessUsage>> {
+    win32::own_usage().map(Some)
+}
+
+#[cfg(not(windows))]
+pub fn own_usage() -> io::Result<Option<ProcessUsage>> {
+    Ok(None)
+}
+
+/// Keeps a handle to `vmmemWSL` between readings, so only a new VM costs a process snapshot.
+#[derive(Debug, Default)]
+pub struct VmProcess {
+    #[cfg(windows)]
+    process: Option<win32::OwnedHandle>,
+}
+
+impl VmProcess {
+    /// `None` while no WSL VM runs.
+    #[cfg(windows)]
+    pub fn usage(&mut self) -> io::Result<Option<ProcessUsage>> {
+        if let Some(process) = &self.process
+            && process.is_running()
+            && let Ok(usage) = process.usage()
+        {
+            return Ok(Some(usage));
+        }
+        self.process = win32::open_process(VMMEM_WSL)?;
+        self.process
+            .as_ref()
+            .map(win32::OwnedHandle::usage)
+            .transpose()
+    }
+
+    #[cfg(not(windows))]
+    pub fn usage(&mut self) -> io::Result<Option<ProcessUsage>> {
+        Ok(None)
+    }
 }
 
 #[cfg(windows)]
@@ -29,25 +78,48 @@ fn is_process(exe_file: &str, name: &str) -> bool {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win32 {
-    use std::io;
+    use std::{io, time::Duration};
 
     use windows::Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, FILETIME, HANDLE, STILL_ACTIVE},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{
+                GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
     };
 
-    struct OwnedHandle(HANDLE);
+    use super::ProcessUsage;
+
+    #[derive(Debug)]
+    pub struct OwnedHandle(HANDLE);
+
+    // SAFETY: a process handle is a kernel object reference that any thread may use or close.
+    unsafe impl Send for OwnedHandle {}
+    // SAFETY: the methods only pass the handle to thread-safe query functions.
+    unsafe impl Sync for OwnedHandle {}
 
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    impl OwnedHandle {
+        pub fn is_running(&self) -> bool {
+            let mut code = 0u32;
+            unsafe { GetExitCodeProcess(self.0, &raw mut code) }.is_ok()
+                && code == STILL_ACTIVE.0.cast_unsigned()
+        }
+
+        pub fn usage(&self) -> io::Result<ProcessUsage> {
+            usage_of(self.0)
         }
     }
 
@@ -60,7 +132,42 @@ mod win32 {
         String::from_utf16_lossy(&entry.szExeFile[..len])
     }
 
-    pub fn working_set_of(name: &str) -> io::Result<Option<u64>> {
+    fn working_set(process: HANDLE) -> io::Result<u64> {
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).map_err(io::Error::other)?;
+        if !unsafe { K32GetProcessMemoryInfo(process, &raw mut counters, size) }.as_bool() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(counters.WorkingSetSize as u64)
+    }
+
+    fn filetime(time: FILETIME) -> Duration {
+        let ticks = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        Duration::from_nanos(ticks.saturating_mul(100))
+    }
+
+    fn usage_of(process: HANDLE) -> io::Result<ProcessUsage> {
+        let (mut creation, mut exit, mut kernel, mut user) = Default::default();
+        unsafe {
+            GetProcessTimes(
+                process,
+                &raw mut creation,
+                &raw mut exit,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        }?;
+        Ok(ProcessUsage {
+            working_set: working_set(process)?,
+            cpu_time: filetime(kernel) + filetime(user),
+        })
+    }
+
+    pub fn own_usage() -> io::Result<ProcessUsage> {
+        usage_of(unsafe { GetCurrentProcess() })
+    }
+
+    pub fn open_process(name: &str) -> io::Result<Option<OwnedHandle>> {
         let snapshot = OwnedHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
         let mut entry = PROCESSENTRY32W {
             dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).map_err(io::Error::other)?,
@@ -69,25 +176,24 @@ mod win32 {
         let mut next = unsafe { Process32FirstW(snapshot.0, &raw mut entry) };
         while next.is_ok() {
             if super::is_process(&exe_name(&entry), name) {
-                let process = OwnedHandle(unsafe {
+                let process = unsafe {
                     OpenProcess(
                         PROCESS_QUERY_LIMITED_INFORMATION,
                         false,
                         entry.th32ProcessID,
                     )
-                }?);
-                let mut counters = PROCESS_MEMORY_COUNTERS::default();
-                let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>())
-                    .map_err(io::Error::other)?;
-                if !unsafe { K32GetProcessMemoryInfo(process.0, &raw mut counters, size) }.as_bool()
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                return Ok(Some(counters.WorkingSetSize as u64));
+                }?;
+                return Ok(Some(OwnedHandle(process)));
             }
             next = unsafe { Process32NextW(snapshot.0, &raw mut entry) };
         }
         Ok(None)
+    }
+
+    pub fn working_set_of(name: &str) -> io::Result<Option<u64>> {
+        open_process(name)?
+            .map(|process| working_set(process.0))
+            .transpose()
     }
 }
 
@@ -106,5 +212,18 @@ mod tests {
     #[test]
     fn reading_the_working_set_does_not_fail() {
         vm_working_set().unwrap();
+        VmProcess::default().usage().unwrap();
+    }
+
+    #[test]
+    fn the_own_process_uses_memory_and_cpu() {
+        let before = own_usage().unwrap().unwrap();
+        let mut x = 0u64;
+        for i in 0..20_000_000u64 {
+            x = std::hint::black_box(x.wrapping_add(i));
+        }
+        let after = own_usage().unwrap().unwrap();
+        assert!(before.working_set > 0);
+        assert!(after.cpu_time >= before.cpu_time);
     }
 }

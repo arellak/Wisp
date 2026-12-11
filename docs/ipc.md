@@ -49,7 +49,7 @@ The client's first message is `hello`. The server answers `hello_ack`, or an `er
 {"type":"hello_ack","protocol_version":{"major":1,"minor":1},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.2. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.3. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -109,6 +109,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `disk_usage` | | `{"disk": DiskReport}`: the VHDX's file size and allocated size, sparse mode, the drive's free space, ext4 usage and `docker system df` (the last two only while the engine runs), and `warnings` (since 1.2) |
 | `disk_trim` | | `{"disk_trim": {"discarded_bytes", "elapsed_ms", "allocated_before", "allocated_after"}}`; `engine_not_running` while stopped (since 1.2) |
 | `disk_compact` | | `{"disk_compact": {"method": "trim" \| "wsl_compact", "allocated_before", "allocated_after", "sparse"}}`; may start and stop the engine ([disk.md](research/disk.md)); `engine_busy` while the engine starts or stops or another compaction runs (since 1.2) |
+| `get_metrics` | | `{"metrics": [MetricsSample, ...]}`: the last samples of the `metrics` topic, oldest first, at most 150 (5 min); empty before anyone subscribed (since 1.3) |
 
 `EngineStats` describes the engine's cgroup `/wisp` ([ADR-012](adr/012-resource-limits-and-reclaim.md)), read from the agent at the time of the request:
 
@@ -165,6 +166,7 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 | `log` | `{"level": "error"\|"warn"\|"info"\|"debug"\|"trace", "target": "...", "message": "..."}` |
 | `oom` | `{"kills": 1, "total": 3, "memory_max": 536870912}`: the kernel killed `kills` processes in the engine for going over `resources.memory_max` (`total` since the engine started). wispd checks every 10 s. Since 1.1. |
 | `show_gui` | `{"page": GuiPage}`, `page` optional; only wisp-gui subscribes. Since 1.2. |
+| `metrics` | `MetricsSample`, every 2 s while at least one client subscribes; see [Resource metrics](#resource-metrics). Since 1.3. |
 
 `EngineState` is `{"status": ...}` with status `not_installed`, `stopped`, `starting`, `running`, `stopping` or `failed`; `failed` adds `code` and `message`:
 
@@ -173,6 +175,31 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 ```
 
 Events are fanned out through a bounded buffer per topic. A client that falls more than 256 events behind loses the oldest ones (logged by wispd); clients should re-read state with `get_state` if they care.
+
+### Resource metrics
+
+wispd collects metrics only while at least one connection subscribes to `metrics`; without a subscriber it makes no calls for them (the 10 s poll behind `oom`, the tray and the memory reclaim runs regardless). All subscribers share one sample per 2 s tick. A sample costs one `metrics` request to wisp-agent, which reads `/wisp` and every container cgroup in one pass ([agent-protocol.md](agent-protocol.md#control-messages)), and two process queries on Windows. Per-container numbers come from the container cgroups, not from the Docker stats API: that would be one request per container through the relay, which also counts as engine use and keeps an idle engine running. Collection stops at the first tick without a subscriber; rates start over when it resumes.
+
+```json
+{"at":1765459200000,
+ "host":{"wispd":{"working_set":18874368,"cpu_percent":0.1},
+         "vmmem":{"working_set":1288490188,"cpu_percent":4.2}},
+ "vm":{"mem_total":16696451072,"mem_available":14495514624,"cpus":16,"load":[0.31,0.2,0.08]},
+ "engine":{"memory":{"used":219152384,"current":314572800,"max":4294967296,"anon":150994944,"file":104857600},
+           "cpu_percent":3.1,"block_io":{"read_bytes":52428800,"write_bytes":10485760},"pids":41},
+ "containers":[{"id":"4f1c…","name":"web","memory":{"used":8388608,"current":9437184,"anon":7340032,"file":1048576},
+                "cpu_percent":0.4,"block_io":{"read_bytes":0,"write_bytes":0},
+                "net":{"rx_bytes":1296,"tx_bytes":648},"pids":3}],
+ "disk":DiskReport}
+```
+
+- `cpu_percent` is percent of one core, like `docker stats` (two busy cores are 200). It is missing in the first sample after collection starts, and for a container or engine whose counters went back (a restart).
+- `host.wispd` is wispd itself; `host.vmmem` is `vmmemWSL`, the WSL VM, which also runs the user's other distros.
+- `vm`, `engine` and `containers` are missing while the engine is not running. `engine` is the cgroup `/wisp` (engine and containers). `memory.used` is `current` minus the inactive page cache, which `docker stats` reports as usage; `max` is missing without a limit.
+- `containers` lists every container cgroup under `/wisp/containers` with its full id and the name from dockerd. `block_io` and `net` are totals since the container started; `net` is missing for `--network host`.
+- `disk` is in every 15th sample (30 s): the `disk_usage` report without `docker system df`.
+
+`wisp stats` shows the samples like `docker stats` (`--no-stream`, `--json`); `wisp status --watch` adds the summary to the status.
 
 ### Showing the GUI
 
