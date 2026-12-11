@@ -4,6 +4,7 @@
 
 pub mod carrier;
 pub mod cgroup;
+pub mod control_auth;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod log;
@@ -22,7 +23,8 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum ControlChannel {
     /// stdin/stdout, as started by `wsl.exe` (ADR-011).
     Stdio,
-    /// The first host connection on this AF_VSOCK port (own VM, ADR-013).
+    /// The first host connection on this AF_VSOCK port that presents the control secret
+    /// (own VM, ADR-013).
     Vsock(u32),
 }
 

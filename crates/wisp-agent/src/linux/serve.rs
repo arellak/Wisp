@@ -13,15 +13,21 @@ use tokio::{
 use wisp_agent_proto::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ApplyMode, ComponentState,
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
-    PROTOCOL_VERSION, ProbeAck, Ready, Reply, Request, RequestId, Stats, Target, Versions,
+    PROTOCOL_VERSION, ProbeAck, Ready, Reply, Request, RequestId, Stats, Target, Token, Versions,
     daemon::{self, DATA_ROOT, DOCKER_SOCKET},
 };
 
-use super::{env, launcher::EngineLauncher, oom, sys, vsock};
+use super::{
+    env,
+    launcher::EngineLauncher,
+    oom::{self, OomTarget},
+    sys, vsock,
+};
 use crate::{
     ControlChannel, DEFAULT_SHUTDOWN_TIMEOUT, VERSION,
     carrier::{self, CarrierError, Outbox},
     cgroup::{CgroupError, Cgroups, own_cgroup},
+    control_auth::{SecretError, SecretSource},
     log::Logger,
     streams::{Connector, Streams},
     supervisor::{Command, RestartPolicy, Supervisor, SupervisorEvent},
@@ -34,6 +40,7 @@ const FLUSH_GRACE: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
     pub control: ControlChannel,
+    pub control_secret: Option<SecretSource>,
     pub cgroup_root: PathBuf,
 }
 
@@ -41,6 +48,10 @@ pub struct ServeOptions {
 pub enum ServeError {
     #[error("cannot open the control channel: {0}")]
     Control(#[source] io::Error),
+    #[error("--control {0} needs --control-secret")]
+    MissingControlSecret(ControlChannel),
+    #[error(transparent)]
+    ControlSecret(#[from] SecretError),
     #[error("cannot install signal handlers: {0}")]
     Signals(#[source] io::Error),
     #[error(transparent)]
@@ -63,7 +74,21 @@ type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
 
 pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let (logger, mut logs) = Logger::new(true);
-    if let Err(e) = oom::set_score_adj("self", AGENT_OOM_SCORE_ADJ) {
+    let control = match (options.control, &options.control_secret) {
+        (ControlChannel::Stdio, secret) => {
+            if let Some(source) = secret {
+                logger.warn(format!(
+                    "ignored --control-secret {source}: the stdio channel needs none",
+                ));
+            }
+            Control::Stdio
+        }
+        (ControlChannel::Vsock(port), Some(source)) => Control::Vsock(port, source.load()?),
+        (channel @ ControlChannel::Vsock(_), None) => {
+            return Err(ServeError::MissingControlSecret(channel));
+        }
+    };
+    if let Err(e) = oom::set_score_adj(OomTarget::Current, AGENT_OOM_SCORE_ADJ) {
         logger.warn(format!("cannot set the agent's oom_score_adj: {e}"));
     }
     if std::process::id() == 1 {
@@ -71,7 +96,7 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
             "running as PID 1 without reaping orphans; start it as `tini -- wisp-agent serve`",
         );
     }
-    let (reader, writer) = open_control(options.control, &logger)
+    let (reader, writer) = open_control(control, &logger)
         .await
         .map_err(ServeError::Control)?;
     let (outbox, writer_task) = carrier::spawn_writer(writer);
@@ -140,11 +165,16 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     Ok(reason)
 }
 
-async fn open_control(control: ControlChannel, logger: &Logger) -> io::Result<(BoxRead, BoxWrite)> {
+enum Control {
+    Stdio,
+    Vsock(u32, Token),
+}
+
+async fn open_control(control: Control, logger: &Logger) -> io::Result<(BoxRead, BoxWrite)> {
     match control {
-        ControlChannel::Stdio => Ok((Box::new(tokio::io::stdin()), Box::new(tokio::io::stdout()))),
-        ControlChannel::Vsock(port) => {
-            let stream = vsock::accept_control(port, logger).await?;
+        Control::Stdio => Ok((Box::new(tokio::io::stdin()), Box::new(tokio::io::stdout()))),
+        Control::Vsock(port, secret) => {
+            let stream = vsock::accept_control(port, secret, logger).await?;
             let (read, write) = tokio::io::split(stream);
             Ok((Box::new(read), Box::new(write)))
         }

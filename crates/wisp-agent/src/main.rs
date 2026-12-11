@@ -1,7 +1,7 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use wisp_agent::ControlChannel;
+use wisp_agent::{ControlChannel, control_auth::SecretSource};
 
 #[derive(Parser)]
 #[command(
@@ -25,6 +25,9 @@ struct ServeArgs {
     /// Control channel: `stdio` (WSL) or `vsock:<port>` (own VM)
     #[arg(long, default_value = "stdio")]
     control: ControlChannel,
+    /// Secret the host presents on `vsock:<port>`: `file:<path>` or `cmdline:<name>`
+    #[arg(long, value_name = "SOURCE")]
+    control_secret: Option<SecretSource>,
     /// cgroup2 mount of the agent's cgroup namespace
     #[arg(long, default_value = "/sys/fs/cgroup", hide = true)]
     cgroup_root: PathBuf,
@@ -53,6 +56,7 @@ fn serve(args: ServeArgs) -> ExitCode {
     };
     let options = ServeOptions {
         control: args.control,
+        control_secret: args.control_secret,
         cgroup_root: args.cgroup_root,
     };
     let result = runtime.block_on(run(options));
@@ -70,7 +74,7 @@ fn serve(args: ServeArgs) -> ExitCode {
 
 #[cfg(not(target_os = "linux"))]
 fn serve(args: ServeArgs) -> ExitCode {
-    let _ = (args.control, args.cgroup_root);
+    let _ = (args.control, args.control_secret, args.cgroup_root);
     eprintln!("wisp-agent: error: `serve` runs only inside the Linux VM");
     ExitCode::FAILURE
 }

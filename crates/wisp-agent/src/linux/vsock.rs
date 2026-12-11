@@ -5,13 +5,16 @@ use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional_with_sizes},
     net::UnixStream,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 use tokio_vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockAddr, VsockListener, VsockStream};
 use wisp_agent_proto::{PREAMBLE_LEN, Preamble, PreambleKind, Token, daemon::DOCKER_SOCKET};
 
-use crate::log::Logger;
+use crate::{
+    control_auth::{CONTROL_AUTH_TIMEOUT, authenticate},
+    log::Logger,
+};
 
 const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(2);
 const COPY_BUFFER: usize = 256 * 1024;
@@ -65,6 +68,7 @@ async fn serve_connection(mut stream: VsockStream, shared: Arc<(Token, Vec<u8>)>
             let _ = stream.write_all(probe_ack).await;
             let _ = AsyncWriteExt::shutdown(&mut stream).await;
         }
+        PreambleKind::Control => {}
         PreambleKind::Data => {
             let Ok(mut docker) = UnixStream::connect(DOCKER_SOCKET).await else {
                 return;
@@ -76,17 +80,35 @@ async fn serve_connection(mut stream: VsockStream, shared: Arc<(Token, Vec<u8>)>
     }
 }
 
-/// For `--control vsock:<port>`: the first connection from the host carries the control channel.
-pub async fn accept_control(port: u32, logger: &Logger) -> io::Result<VsockStream> {
+/// For `--control vsock:<port>`: the first host connection that presents the control secret
+/// carries the control channel. Handshakes run concurrently, so a silent peer cannot delay wispd.
+pub async fn accept_control(port: u32, secret: Token, logger: &Logger) -> io::Result<VsockStream> {
     let listener = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, port))?;
+    let secret = Arc::new(secret);
+    let mut handshakes = JoinSet::new();
     loop {
-        let (stream, peer) = listener.accept().await?;
-        if peer.cid() == VMADDR_CID_HOST {
-            return Ok(stream);
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (mut stream, peer) = accepted?;
+                if peer.cid() != VMADDR_CID_HOST {
+                    logger.warn(format!(
+                        "rejected a control connection from cid {}",
+                        peer.cid(),
+                    ));
+                    continue;
+                }
+                let secret = secret.clone();
+                handshakes.spawn(async move {
+                    authenticate(&mut stream, &secret, CONTROL_AUTH_TIMEOUT)
+                        .await
+                        .map(|()| stream)
+                });
+            }
+            Some(done) = handshakes.join_next() => match done {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(e)) => logger.warn(format!("rejected a control connection: {e}")),
+                Err(e) => logger.warn(format!("control handshake failed: {e}")),
+            },
         }
-        logger.warn(format!(
-            "rejected a control connection from cid {}",
-            peer.cid(),
-        ));
     }
 }

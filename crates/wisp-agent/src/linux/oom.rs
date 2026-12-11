@@ -1,6 +1,15 @@
 use std::{fs, io};
 
-/// `target` is a PID or `self`.
-pub fn set_score_adj(target: &str, score: i32) -> io::Result<()> {
-    fs::write(format!("/proc/{target}/oom_score_adj"), score.to_string())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OomTarget {
+    Current,
+    Pid(u32),
+}
+
+pub fn set_score_adj(target: OomTarget, score: i32) -> io::Result<()> {
+    let path = match target {
+        OomTarget::Current => "/proc/self/oom_score_adj".to_owned(),
+        OomTarget::Pid(pid) => format!("/proc/{pid}/oom_score_adj"),
+    };
+    fs::write(path, score.to_string())
 }

@@ -1,4 +1,4 @@
-//! The first bytes on every vsock data connection (ADR-011): `magic | kind | token`.
+//! The first bytes on every vsock connection (ADR-011): `magic | kind | token`.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,8 @@ pub enum PreambleKind {
     Data,
     /// VM discovery: the agent answers with a [`ProbeAck`] and closes.
     Probe,
+    /// `--control vsock:<port>`: the token is the control secret delivered out of band.
+    Control,
 }
 
 impl PreambleKind {
@@ -25,6 +27,7 @@ impl PreambleKind {
         match self {
             Self::Data => b'D',
             Self::Probe => b'H',
+            Self::Control => b'C',
         }
     }
 
@@ -32,6 +35,7 @@ impl PreambleKind {
         match byte {
             b'D' => Some(Self::Data),
             b'H' => Some(Self::Probe),
+            b'C' => Some(Self::Control),
             _ => None,
         }
     }
@@ -152,6 +156,16 @@ mod tests {
         );
         bytes[0] = b'G';
         assert_eq!(Preamble::decode(&bytes), Err(PreambleError::BadMagic));
+    }
+
+    #[test]
+    fn control_preamble_round_trip() {
+        let secret = Token::from_bytes([9; TOKEN_LEN]);
+        let bytes = Preamble::new(PreambleKind::Control, &secret).encode();
+        assert_eq!(&bytes[..5], b"WSPDC");
+        let decoded = Preamble::decode(&bytes).unwrap();
+        assert_eq!(decoded.kind, PreambleKind::Control);
+        assert!(secret.ct_eq(&decoded.token));
     }
 
     #[test]

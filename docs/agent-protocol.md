@@ -1,6 +1,6 @@
 # Agent protocol
 
-wispd talks to `wisp-agent` inside the engine VM over one **carrier** ([ADR-011](adr/011-transport.md)). On WSL the carrier is the stdin/stdout of `wsl.exe -d wisp -u root --exec /usr/local/bin/wisp-agent serve`. Under an own VM ([ADR-013](adr/013-vm-backend.md)) it is one `AF_VSOCK` connection (`wisp-agent serve --control vsock:<port>`). Docker API traffic normally goes over separate vsock connections; the carrier carries it only in the stdio fallback.
+wispd talks to `wisp-agent` inside the engine VM over one **carrier** ([ADR-011](adr/011-transport.md)). On WSL the carrier is the stdin/stdout of `wsl.exe -d wisp -u root --exec /usr/local/bin/wisp-agent serve`. Under an own VM ([ADR-013](adr/013-vm-backend.md)) it is one `AF_VSOCK` connection (`wisp-agent serve --control vsock:<port> --control-secret <source>`, see [vsock control channel](#vsock-control-channel)). Docker API traffic normally goes over separate vsock connections; the carrier carries it only in the stdio fallback.
 
 The types live in the `wisp-agent-proto` crate. It is sans-I/O (serde and serde_json only) and builds for Windows and Linux musl. This document describes the wire format.
 
@@ -94,6 +94,15 @@ Every control message is a JSON object with a `type`.
 - Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`).
 - Closing the agent's stdin (EOF on the carrier) acts like `shutdown` with the default timeout of 30 s. So do SIGTERM and SIGINT.
 
+## vsock control channel
+
+With `--control vsock:<port>` the agent needs `--control-secret`, a 32-byte secret as 64 hex digits that wispd generates per VM start and hands to the VM out of band:
+
+- `file:<path>`: a file, for example in the initrd (preferred; nothing else in the VM can read it once the root filesystem is switched).
+- `cmdline:<name>`: the kernel command-line parameter `<name>=<secret>`; the last occurrence wins. `/proc/cmdline` is readable inside containers, which is acceptable only because the agent accepts a single control connection per boot.
+
+The agent listens on `VMADDR_CID_ANY:<port>` and accepts only CID 2. Each connection must send the 37-byte preamble with kind `C` and the secret as token (`"WSPD" | 'C' | secret`) within 2 s; the agent compares it in constant time and closes any connection with a wrong magic, kind or secret, or that stays silent, without an answer. Handshakes run concurrently. The first connection that passes becomes the carrier and the listener closes; from there the [carrier](#carrier) handshake follows. Without this, any host process that the VM's security descriptor admits could race wispd to the port and choose the data token (TC-23-2).
+
 ## vsock data connections
 
 The agent listens on `AF_VSOCK` `VMADDR_CID_ANY:<vsock_port>` and accepts only peers with CID 2 (the host). Every connection starts with a 37-byte preamble that the agent reads within 2 s:
@@ -104,7 +113,7 @@ The agent listens on `AF_VSOCK` `VMADDR_CID_ANY:<vsock_port>` and accepts only p
 
 - kind `D`: the agent compares the token in constant time, connects `/var/run/docker.sock` and splices both directions with 256 KiB buffers, forwarding half-close.
 - kind `H` (VM discovery): the agent answers `"WSPA" | len: u16 | JSON {protocol_version, agent_version, boot_id}` and closes.
-- A wrong magic, kind or token closes the connection without an answer.
+- A wrong magic, kind (including `C`) or token closes the connection without an answer.
 
 ## What `wisp-agent serve` does in the guest
 

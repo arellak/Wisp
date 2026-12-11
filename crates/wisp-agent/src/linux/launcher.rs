@@ -1,17 +1,20 @@
 use std::{io, os::unix::process::ExitStatusExt, path::PathBuf, process::Stdio, time::Duration};
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    io::AsyncRead,
     net::UnixStream,
     process::{Child, Command},
     time::sleep,
 };
 use wisp_agent_proto::{LogSource, Versions, daemon::CONTAINERD_SOCKET};
 
-use super::{docker, oom, sys};
+use super::{
+    docker,
+    oom::{self, OomTarget},
+    sys,
+};
 use crate::{
     log::Logger,
-    logfmt,
     supervisor::{BoxFuture, ChildProcess, Component, ExitInfo, Launcher},
 };
 
@@ -65,12 +68,7 @@ impl EngineLauncher {
             return;
         };
         let logger = self.logger.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(output).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                logger.forward(logfmt::parse(source, &line));
-            }
-        });
+        tokio::spawn(async move { logger.forward_output(source, output).await });
     }
 }
 
@@ -84,7 +82,7 @@ impl Launcher for EngineLauncher {
             Component::Dockerd => (LogSource::Dockerd, DOCKERD_OOM_SCORE_ADJ),
         };
         if let Some(pid) = child.id()
-            && let Err(e) = oom::set_score_adj(&pid.to_string(), score)
+            && let Err(e) = oom::set_score_adj(OomTarget::Pid(pid), score)
         {
             self.logger.warn(format!(
                 "cannot set oom_score_adj of {} ({pid}): {e}",
