@@ -4,7 +4,7 @@ use wisp_doctor::{Check, CheckId, Facts, Report, Status, bundle::Bundle, context
 
 use crate::{
     services::TroubleshootUpdate,
-    state::dashboard,
+    state::{about, dashboard},
     ui::{AppWindow, BundleState, CheckFix, CheckRow, DoctorState, StatusTone, TroubleshootData},
 };
 
@@ -137,6 +137,7 @@ pub fn apply(app: &AppWindow, update: TroubleshootUpdate) {
         }),
         TroubleshootUpdate::Bundled(bundle) => data.set_bundle(bundle_state(&bundle)),
         TroubleshootUpdate::DockerDesktop(running) => dashboard::set_coexistence(app, &running),
+        TroubleshootUpdate::DistroRelease(release) => about::apply_release(app, release.as_deref()),
     }
 }
 

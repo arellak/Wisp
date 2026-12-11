@@ -1,0 +1,28 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button } from "button.slint";
+import { CodeBlock } from "code-block.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+
+export component TextViewerDialog inherits Dialog {
+    in property <string> text;
+    in property <length> text-height: 420px;
+
+    card-width: 760px;
+
+    ScrollView {
+        height: min(root.text-height, root.height - 220px);
+        CodeBlock {
+            label: root.title;
+            text: root.text;
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Close";
+            clicked => {
+                root.cancelled();
+            }
+        }
+    }
+}

@@ -1,0 +1,65 @@
+import { Theme } from "../theme.slint";
+import { LockedEntry } from "../types.slint";
+import { Icon, Icons } from "icon.slint";
+
+component LockedEntryRow inherits HorizontalLayout {
+    in property <LockedEntry> entry;
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.entry.key + " = " + root.entry.value + ", locked";
+    accessible-description: root.entry.reason;
+
+    VerticalLayout {
+        alignment: start;
+        padding-top: 2px;
+        Icon {
+            data: Icons.lock;
+            color: Theme.fg-muted;
+            size: 14px;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            alignment: start;
+            Text {
+                text: root.entry.key;
+                color: Theme.fg;
+                font-family: Theme.mono-family;
+                font-size: Theme.mono-size;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: root.entry.value;
+                color: Theme.fg-muted;
+                font-family: Theme.mono-family;
+                font-size: Theme.mono-size;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        Text {
+            text: root.entry.reason;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component LockedEntryList inherits VerticalLayout {
+    in property <[LockedEntry]> entries;
+    in property <string> label;
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.label;
+
+    for entry in root.entries: LockedEntryRow {
+        entry: entry;
+    }
+}

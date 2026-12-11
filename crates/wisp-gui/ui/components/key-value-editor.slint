@@ -1,0 +1,89 @@
+import { Theme } from "../theme.slint";
+import { EditableEntry } from "../types.slint";
+import { Button } from "button.slint";
+import { Icons } from "icon.slint";
+import { IconButton } from "icon-button.slint";
+import { ValueInput } from "value-input.slint";
+
+component EditableEntryRow inherits HorizontalLayout {
+    in property <EditableEntry> entry;
+    in property <string> key-placeholder;
+    in property <string> value-placeholder;
+    callback key-edited(text: string);
+    callback value-edited(text: string);
+    callback removed();
+
+    spacing: Theme.space-s;
+    alignment: stretch;
+
+    ValueInput {
+        input-width: 200px;
+        mono: true;
+        label: "Key";
+        value: root.entry.key;
+        placeholder: root.key-placeholder;
+        edited(text) => {
+            root.key-edited(text);
+        }
+    }
+    ValueInput {
+        horizontal-stretch: 1;
+        mono: true;
+        label: root.entry.key != "" ? "Value of " + root.entry.key : "Value";
+        value: root.entry.value;
+        placeholder: root.value-placeholder;
+        error: root.entry.error;
+        edited(text) => {
+            root.value-edited(text);
+        }
+    }
+    VerticalLayout {
+        alignment: start;
+        IconButton {
+            icon: Icons.trash;
+            label: root.entry.key != "" ? "Remove " + root.entry.key : "Remove row";
+            clicked => {
+                root.removed();
+            }
+        }
+    }
+}
+
+export component KeyValueEditor inherits VerticalLayout {
+    in property <[EditableEntry]> entries;
+    in property <string> key-placeholder: "key";
+    in property <string> value-placeholder: "value";
+    in property <string> add-text: "Add";
+    callback key-edited(index: int, text: string);
+    callback value-edited(index: int, text: string);
+    callback removed(index: int);
+    callback added();
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list;
+
+    for entry[i] in root.entries: EditableEntryRow {
+        entry: entry;
+        key-placeholder: root.key-placeholder;
+        value-placeholder: root.value-placeholder;
+        key-edited(text) => {
+            root.key-edited(i, text);
+        }
+        value-edited(text) => {
+            root.value-edited(i, text);
+        }
+        removed => {
+            root.removed(i);
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: root.add-text;
+            icon: Icons.plus;
+            clicked => {
+                root.added();
+            }
+        }
+    }
+}

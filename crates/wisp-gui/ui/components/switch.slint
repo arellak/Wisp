@@ -1,0 +1,62 @@
+import { Theme } from "../theme.slint";
+
+export component Switch inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(checked: bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent : Theme.track;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent-hover;
+    opacity: root.enabled ? 1 : 0.55;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.toggle();
+    }
+
+    function toggle() {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+
+    forward-focus: focus;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            root.toggle();
+        }
+    }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: parent.height - 6px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.fg-on-accent;
+        animate x { duration: 120ms; }
+    }
+}

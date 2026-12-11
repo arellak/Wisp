@@ -3,6 +3,7 @@ import { Theme } from "../theme.slint";
 export component TextField inherits VerticalLayout {
     in property <string> label;
     in property <string> placeholder;
+    in property <string> accessible-name;
     in property <string> hint;
     in property <string> error;
     in property <bool> multiline;
@@ -30,7 +31,7 @@ export component TextField inherits VerticalLayout {
         background: Theme.bg;
         clip: true;
         accessible-role: AccessibleRole.text-input;
-        accessible-label: root.label != "" ? root.label : root.placeholder;
+        accessible-label: root.accessible-name != "" ? root.accessible-name : root.label != "" ? root.label : root.placeholder;
         accessible-value: root.text;
         accessible-placeholder-text: root.placeholder;
         accessible-action-set-value(value) => {

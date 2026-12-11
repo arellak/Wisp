@@ -1,0 +1,83 @@
+import { Theme } from "../theme.slint";
+import { SettingKey, SettingsData } from "../globals/settings.slint";
+import { Card } from "card.slint";
+import { ChoiceSetting } from "choice-setting.slint";
+import { ToggleSetting } from "toggle-setting.slint";
+import { ValueSetting } from "value-setting.slint";
+
+export component EngineSettings inherits VerticalLayout {
+    spacing: Theme.space-l;
+    alignment: start;
+
+    Card {
+        title: "Starting";
+        ToggleSetting {
+            title: "Start on demand";
+            description: "The first docker command starts a stopped engine.";
+            checked: SettingsData.form.lazy-start.on;
+            note: SettingsData.form.lazy-start.note;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.lazy-start, on);
+            }
+        }
+        ToggleSetting {
+            title: "Start the engine at login";
+            description: "Start the engine together with wispd instead of waiting for the first docker command.";
+            checked: SettingsData.form.engine-at-login.on;
+            note: SettingsData.form.engine-at-login.note;
+            restart: SettingsData.form.engine-at-login.restart;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.engine-at-login, on);
+            }
+        }
+        ToggleSetting {
+            title: "Bring back restart-policy containers";
+            description: "Start the engine with wispd when containers with a restart policy were running.";
+            checked: SettingsData.form.keep-running.on;
+            note: SettingsData.form.keep-running.note;
+            restart: SettingsData.form.keep-running.restart;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.keep-running, on);
+            }
+        }
+        ValueSetting {
+            title: "Start timeout";
+            description: "Give up starting the engine after this long, at least 5s.";
+            value: SettingsData.form.start-timeout.text;
+            placeholder: "1m";
+            error: SettingsData.form.start-timeout.error;
+            note: SettingsData.form.start-timeout.note;
+            edited(text) => {
+                SettingsData.edited(SettingKey.start-timeout, text);
+            }
+        }
+    }
+    Card {
+        title: "Stopping";
+        ValueSetting {
+            title: "Idle shutdown";
+            description: "Stop the engine after this long without containers or clients. 0 keeps it running.";
+            value: SettingsData.form.idle-timeout.text;
+            placeholder: "5m";
+            error: SettingsData.form.idle-timeout.error;
+            note: SettingsData.form.idle-timeout.note;
+            edited(text) => {
+                SettingsData.edited(SettingKey.idle-timeout, text);
+            }
+        }
+    }
+    Card {
+        title: "Connection";
+        ChoiceSetting {
+            title: "Transport";
+            description: "How wispd reaches dockerd: Hyper-V sockets when available, or the wsl.exe pipe.";
+            options: ["Auto", "Hyper-V socket", "stdio"];
+            current: SettingsData.form.transport.choice;
+            note: SettingsData.form.transport.note;
+            restart: SettingsData.form.transport.restart;
+            selected(index) => {
+                SettingsData.chosen(SettingKey.transport, index);
+            }
+        }
+    }
+}

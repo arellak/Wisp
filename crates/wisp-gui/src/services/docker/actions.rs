@@ -16,7 +16,7 @@ use super::{
     objects::{DockerObjects, NetworkDetail, VolumeDetail},
 };
 use crate::{
-    services::{Sink, Update, compose::ComposeCommand},
+    services::{SettingsRequest, Sink, Update, compose::ComposeCommand},
     state::{
         pull::{PullProgress, PullView},
         resources::format::{short_id, size},
@@ -29,7 +29,7 @@ pub struct Target {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Containers {
         op: ContainerOp,
@@ -57,6 +57,8 @@ pub enum Request {
     Compose(ComposeCommand),
     /// Opens a terminal with `docker exec` in the container; handled on the UI side.
     OpenTerminal(Target),
+    /// For the wispd client; routed to it before the action service.
+    Settings(SettingsRequest),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -294,7 +296,8 @@ async fn execute(
         | Request::CancelPull
         | Request::Detail(_)
         | Request::Compose(_)
-        | Request::OpenTerminal(_) => None,
+        | Request::OpenTerminal(_)
+        | Request::Settings(_) => None,
     };
     if let Some(update) = update {
         if let ActionUpdate::Failed { title, message } = &update {

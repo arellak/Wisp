@@ -14,6 +14,16 @@ pub fn open(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Opens one of Wisp's own files with its default program.
+pub fn open_file(file: &Path) -> std::io::Result<()> {
+    launcher(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
 #[cfg(windows)]
 fn launcher(dir: &Path) -> Command {
     let mut command = Command::new("explorer.exe");

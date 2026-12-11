@@ -1,0 +1,76 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { LegalNotices } from "../globals/about.slint";
+import { Button } from "button.slint";
+import { Card } from "card.slint";
+import { Icons } from "icon.slint";
+import { LinkText } from "link-text.slint";
+
+export component LegalNotice inherits Card {
+    in property <LegalNotices> notices;
+    callback open-project();
+    callback show-license();
+    callback show-notice();
+
+    title: "License";
+
+    Text {
+        text: root.notices.license;
+        color: Theme.fg;
+        font-size: Theme.font-size-m;
+        font-weight: Theme.weight-semibold;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: Theme.space-xs;
+        alignment: start;
+        Text {
+            text: root.notices.attribution;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        LinkText {
+            text: "(" + root.notices.attribution-url + ")";
+            clicked => {
+                root.open-project();
+            }
+        }
+    }
+    Text {
+        text: root.notices.copyright;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+    }
+    Text {
+        text: root.notices.warranty;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        alignment: start;
+        Button {
+            text: "View LICENSE";
+            clicked => {
+                root.show-license();
+            }
+        }
+        Button {
+            text: "View NOTICE";
+            clicked => {
+                root.show-notice();
+            }
+        }
+        Button {
+            text: "Project page";
+            icon: Icons.external;
+            kind: ButtonKind.ghost;
+            clicked => {
+                root.open-project();
+            }
+        }
+    }
+}

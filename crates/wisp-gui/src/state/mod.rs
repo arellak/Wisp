@@ -1,3 +1,4 @@
+pub mod about;
 pub mod actions;
 pub mod bindings;
 pub(crate) mod builds;
@@ -16,6 +17,7 @@ pub mod pull;
 pub mod reference;
 pub mod resources;
 pub mod run_form;
+pub mod settings;
 pub mod store;
 pub(crate) mod terminal;
 pub mod timestamp;

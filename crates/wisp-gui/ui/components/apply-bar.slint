@@ -1,0 +1,83 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+
+export component ApplyBar inherits Rectangle {
+    in property <string> summary;
+    in property <string> detail;
+    in property <string> error;
+    in property <bool> can-apply;
+    in property <bool> busy;
+    callback apply();
+    callback discard();
+
+    height: layout.preferred-height;
+    background: Theme.surface-raised;
+    accessible-role: AccessibleRole.region;
+    accessible-label: root.summary;
+    accessible-description: root.error != "" ? root.error : root.detail;
+    accessible-live-region: AccessibleLiveness.polite;
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    layout := HorizontalLayout {
+        padding-left: Theme.space-xl;
+        padding-right: Theme.space-xl;
+        padding-top: Theme.space-m;
+        padding-bottom: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.busy ? "Applying…" : root.summary;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                accessible-role: AccessibleRole.none;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.warning;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Discard";
+                kind: ButtonKind.ghost;
+                enabled: !root.busy;
+                clicked => {
+                    root.discard();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Apply";
+                kind: root.can-apply ? ButtonKind.primary : ButtonKind.secondary;
+                enabled: root.can-apply;
+                clicked => {
+                    root.apply();
+                }
+            }
+        }
+    }
+}

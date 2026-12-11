@@ -1,16 +1,12 @@
 use std::{path::PathBuf, rc::Rc};
 
 use slint::{Model, ModelRc, VecModel};
-use wisp_core::{
-    ByteSize, Config,
-    config::Theme,
-    resources::{EngineStats, OomEvent},
-};
+use wisp_core::{ByteSize, Config, EngineState, config::Theme, resources::OomEvent};
 
 use crate::{
-    services::{Update, docker::ActionUpdate, docker::control::ImageDetail},
+    services::{SettingsUpdate, Update, docker::ActionUpdate, docker::control::ImageDetail},
     state::{
-        Connection,
+        Connection, about,
         bindings::{self, Requests},
         compose,
         connection::engine_status,
@@ -20,6 +16,7 @@ use crate::{
         navigation, networks,
         pull::{PullPhase, PullView},
         resources::{Change, FeedStatus, Resources, format},
+        settings::{self, startup::StartupProbe},
         troubleshoot, volumes,
     },
     ui::{
@@ -37,6 +34,8 @@ pub struct StoreContext {
     pub downloads_dir: PathBuf,
     /// Where diagnostics bundles go.
     pub diag_dir: PathBuf,
+    /// The folder of wisp-gui.exe, with wispd.exe and the third-party notices; `None` in tests.
+    pub install_dir: Option<PathBuf>,
 }
 
 impl StoreContext {
@@ -57,6 +56,11 @@ pub fn theme_preference(theme: Theme) -> ThemePreference {
     }
 }
 
+#[cfg(windows)]
+const WISPD_EXE: &str = "wispd.exe";
+#[cfg(not(windows))]
+const WISPD_EXE: &str = "wispd";
+
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
@@ -64,8 +68,12 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
 pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: &Requests) {
     app.set_app_version(wisp_core::VERSION.into());
     app.invoke_apply_theme(theme_preference(config.ui.theme));
-    app.set_about(model(details::about()));
-    app.set_settings(model(details::settings(config)));
+    let startup = context
+        .install_dir
+        .as_ref()
+        .and_then(|dir| StartupProbe::for_user(dir.join(WISPD_EXE)));
+    settings::bind(app, config, requests, startup);
+    about::bind(app, context.install_dir.clone());
     app.set_log_lines(ModelRc::from(Rc::new(LogModel::new(
         logs::DEFAULT_CAPACITY,
     ))));
@@ -256,7 +264,7 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Action(update) => apply_action(app, update),
         Update::Detail(update) => detail::apply(app, update),
         Update::Compose(update) => compose::apply(app, update),
-        Update::Stats(stats) => apply_stats(app, &stats),
+        Update::Stats(stats) => settings::effective_memory(app, stats.memory_max),
         Update::Oom(oom) => {
             dashboard::note_oom(app, &oom);
             app.invoke_show_toast(toast(
@@ -267,26 +275,15 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
             ));
         }
         Update::Metrics(update) => dashboard::apply_metrics(app, update),
-        Update::EngineVersions(versions) => dashboard::apply_versions(app, versions.as_ref()),
+        Update::EngineVersions(versions) => {
+            dashboard::apply_versions(app, versions.as_ref());
+            about::apply_versions(app, versions.as_ref());
+        }
         Update::DiskBusy(busy) => dashboard::set_disk_busy(app, busy),
-        Update::Config(config) => {
-            app.set_settings(model(details::settings(&config)));
-            dashboard::apply_config(app, &config);
-        }
+        Update::Config(config) => settings::apply_config(app, &config),
+        Update::Settings(SettingsUpdate::Applied(config)) => settings::applied(app, &config),
+        Update::Settings(SettingsUpdate::Rejected(message)) => settings::rejected(app, message),
         Update::Troubleshoot(update) => troubleshoot::apply(app, update),
-    }
-}
-
-fn apply_stats(app: &AppWindow, stats: &EngineStats) {
-    let settings = app.get_settings();
-    for row in 0..settings.row_count() {
-        let Some(mut item) = settings.row_data(row) else {
-            continue;
-        };
-        if item.key == details::MEMORY_LIMIT && details::is_default_memory_limit(&item.value) {
-            item.value = details::default_memory_limit(stats.memory_max).into();
-            settings.set_row_data(row, item);
-        }
     }
 }
 
@@ -311,6 +308,14 @@ fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
     let after = engine_status(connection);
     dashboard::note_engine(app, &before, &after);
     app.set_engine(after);
+    about::apply_connection(app, connection);
+    settings::engine_active(
+        app,
+        matches!(
+            connection.engine(),
+            Some(EngineState::Running | EngineState::Starting),
+        ),
+    );
     app.set_engine_details(model(details::engine_details(connection)));
     app.set_diagnostics(model(details::diagnostics(
         connection,

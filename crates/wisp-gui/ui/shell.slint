@@ -36,8 +36,6 @@ export component AppWindow inherits Window {
     };
     in property <[KeyValue]> engine-details;
     in property <[KeyValue]> diagnostics;
-    in property <[KeyValue]> settings;
-    in property <[KeyValue]> about;
     in property <[LogLine]> log-lines;
     in property <[LogLine]> sample-log-lines;
     in property <ResourceFeed> resource-feed: { phase: FeedPhase.idle, message: "" };
@@ -418,8 +416,6 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.page == Page.settings: SettingsPage {
-                    settings: root.settings;
-                    about: root.about;
                     tab <=> root.settings-tab;
                 }
                 if root.page == Page.troubleshoot: TroubleshootPage {

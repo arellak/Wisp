@@ -1,0 +1,21 @@
+import { KeyValue } from "../types.slint";
+
+export enum LegalDoc { license, notice }
+
+export struct LegalNotices {
+    license: string,
+    attribution: string,
+    attribution-url: string,
+    copyright: string,
+    warranty: string,
+}
+
+export global AboutData {
+    in property <LegalNotices> legal;
+    in property <[KeyValue]> versions;
+    in property <[KeyValue]> components;
+    in property <bool> notices-file;
+    pure callback document(doc: LegalDoc) -> string;
+    callback open-project();
+    callback open-notices-file();
+}

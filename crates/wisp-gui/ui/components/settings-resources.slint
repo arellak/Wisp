@@ -1,0 +1,71 @@
+import { Theme } from "../theme.slint";
+import { SettingKey, SettingsData } from "../globals/settings.slint";
+import { Card } from "card.slint";
+import { ChoiceSetting } from "choice-setting.slint";
+import { ValueSetting } from "value-setting.slint";
+
+export component ResourceSettings inherits VerticalLayout {
+    spacing: Theme.space-l;
+    alignment: start;
+
+    Card {
+        title: "Limits";
+        ValueSetting {
+            title: "Memory limit";
+            description: "Hard cap for the engine and all containers, at least 512MiB, or unlimited. Empty: " + SettingsData.memory-default + ".";
+            value: SettingsData.form.memory-max.text;
+            placeholder: "default";
+            error: SettingsData.form.memory-max.error;
+            note: SettingsData.form.memory-max.note;
+            edited(text) => {
+                SettingsData.edited(SettingKey.memory-max, text);
+            }
+        }
+        ValueSetting {
+            title: "Soft memory limit";
+            description: "Containers are reclaimed above this, the engine is not. Needs swap.";
+            value: SettingsData.form.memory-high.text;
+            placeholder: "none";
+            error: SettingsData.form.memory-high.error;
+            note: SettingsData.form.memory-high.note;
+            edited(text) => {
+                SettingsData.edited(SettingKey.memory-high, text);
+            }
+        }
+        ValueSetting {
+            title: "Swap";
+            description: "Swap the engine may use, or unlimited. Empty: no swap.";
+            value: SettingsData.form.swap-max.text;
+            placeholder: "no swap";
+            error: SettingsData.form.swap-max.error;
+            note: SettingsData.form.swap-max.note;
+            edited(text) => {
+                SettingsData.edited(SettingKey.swap-max, text);
+            }
+        }
+        ValueSetting {
+            title: "CPU limit";
+            description: "CPU cores for the engine and all containers, at least 0.5. Empty: no limit.";
+            value: SettingsData.form.cpus.text;
+            placeholder: "no limit";
+            error: SettingsData.form.cpus.error;
+            note: SettingsData.form.cpus.note;
+            edited(text) => {
+                SettingsData.edited(SettingKey.cpus, text);
+            }
+        }
+    }
+    Card {
+        title: "Memory reclaim";
+        ChoiceSetting {
+            title: "Give memory back to Windows";
+            description: "Gentle frees the page cache after pulls and builds; aggressive also every 5 minutes.";
+            options: ["Off", "Gentle", "Aggressive"];
+            current: SettingsData.form.reclaim.choice;
+            note: SettingsData.form.reclaim.note;
+            selected(index) => {
+                SettingsData.chosen(SettingKey.reclaim, index);
+            }
+        }
+    }
+}

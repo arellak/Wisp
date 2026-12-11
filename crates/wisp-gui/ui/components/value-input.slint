@@ -1,0 +1,32 @@
+import { TextField } from "text-field.slint";
+
+export component ValueInput inherits VerticalLayout {
+    in property <string> value;
+    in property <string> label;
+    in property <string> placeholder;
+    in property <string> error;
+    in property <bool> mono;
+    in property <length> input-width: 200px;
+    callback edited(text: string);
+
+    min-width: root.input-width;
+    preferred-width: root.input-width;
+    horizontal-stretch: 0;
+
+    changed value => {
+        field.text = root.value;
+    }
+
+    forward-focus: field;
+
+    field := TextField {
+        text: root.value;
+        accessible-name: root.label;
+        placeholder: root.placeholder;
+        error: root.error;
+        mono: root.mono;
+        edited(text) => {
+            root.edited(text);
+        }
+    }
+}

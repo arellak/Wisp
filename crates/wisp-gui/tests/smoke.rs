@@ -124,7 +124,7 @@ fn renders_every_page_in_light_and_dark() {
         }
 
         app.set_page(Page::Settings);
-        app.set_settings_tab(1);
+        app.set_settings_tab(4);
         check(
             &render(&window),
             &format!("about-{name}"),

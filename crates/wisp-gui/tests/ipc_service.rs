@@ -21,7 +21,9 @@ use wisp_core::{
     Config, EngineState, ErrorCode, HasErrorCode, config::WindowGeometry, metrics::MetricsSample,
 };
 use wisp_gui::{
-    services::{Command, EngineAction, IpcOptions, MetricsUpdate, Sink, Update, ipc},
+    services::{
+        Command, EngineAction, IpcOptions, MetricsUpdate, SettingsUpdate, Sink, Update, ipc,
+    },
     state::{Connection, OfflineReason},
 };
 use wisp_ipc::{
@@ -380,4 +382,50 @@ async fn reports_a_missing_daemon_and_recovers_on_retry() {
     timeout(WAIT, client).await.unwrap().unwrap();
     let _ = server.stop.send(());
     timeout(WAIT, server.task).await.unwrap().unwrap();
+}
+
+/// GH-53: the Settings page reads wispd's config on connect and saves through `set_config`.
+#[tokio::test]
+async fn settings_are_read_on_connect_and_saved_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint();
+    let server = serve(&endpoint).await;
+    server.daemon.config.lock().unwrap().resources.cpus = Some(3.0);
+    let (sink, mut updates) = channel_sink();
+    let (commands, receiver) = unbounded_channel();
+    let client = tokio::spawn(ipc::run(options(endpoint, &dir), receiver, sink));
+    assert_eq!(next_connection(&mut updates).await, Connection::Connecting);
+    match next(&mut updates).await {
+        Update::Config(config) => assert_eq!(config.resources.cpus, Some(3.0)),
+        other => panic!("expected the config before going online, got {other:?}"),
+    }
+    next_connection(&mut updates).await;
+
+    let mut config = Config::default();
+    config.engine.lazy_start = false;
+    commands
+        .send(Command::ApplyConfig(Box::new(config.clone())))
+        .unwrap();
+    loop {
+        if let Update::Settings(update) = next(&mut updates).await {
+            assert_eq!(update, SettingsUpdate::Applied(Box::new(config.clone())));
+            break;
+        }
+    }
+    assert_eq!(*server.daemon.config.lock().unwrap(), config);
+
+    let _ = server.stop.send(());
+    timeout(WAIT, server.task).await.unwrap().unwrap();
+    next_connection(&mut updates).await;
+    commands.send(Command::ApplyConfig(Box::default())).unwrap();
+    loop {
+        if let Update::Settings(update) = next(&mut updates).await {
+            assert!(
+                matches!(update, SettingsUpdate::Rejected(message) if message.contains("not running")),
+            );
+            break;
+        }
+    }
+    drop(commands);
+    timeout(WAIT, client).await.unwrap().unwrap();
 }

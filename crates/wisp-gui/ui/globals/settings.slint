@@ -1,0 +1,104 @@
+import { StatusTone } from "../theme.slint";
+import { EditableEntry, LockedEntry } from "../types.slint";
+
+export enum SettingKey {
+    start-at-login,
+    theme,
+    notifications,
+    tray,
+    notify-idle-stop,
+    update-check,
+    update-channel,
+    lazy-start,
+    engine-at-login,
+    keep-running,
+    idle-timeout,
+    start-timeout,
+    transport,
+    memory-max,
+    memory-high,
+    swap-max,
+    cpus,
+    reclaim,
+    manage-context,
+    default-pipe,
+    host-internal,
+}
+
+export struct SettingValue {
+    on: bool,
+    text: string,
+    choice: int,
+    error: string,
+    note: string,
+    restart: bool,
+}
+
+export struct SettingsForm {
+    start-at-login: SettingValue,
+    theme: SettingValue,
+    notifications: SettingValue,
+    tray: SettingValue,
+    notify-idle-stop: SettingValue,
+    update-check: SettingValue,
+    update-channel: SettingValue,
+    lazy-start: SettingValue,
+    engine-at-login: SettingValue,
+    keep-running: SettingValue,
+    idle-timeout: SettingValue,
+    start-timeout: SettingValue,
+    transport: SettingValue,
+    memory-max: SettingValue,
+    memory-high: SettingValue,
+    swap-max: SettingValue,
+    cpus: SettingValue,
+    reclaim: SettingValue,
+    manage-context: SettingValue,
+    default-pipe: SettingValue,
+    host-internal: SettingValue,
+}
+
+export struct ApplyState {
+    dirty: bool,
+    summary: string,
+    detail: string,
+    error: string,
+    can-apply: bool,
+    busy: bool,
+}
+
+export struct RestartNotice {
+    engine: bool,
+    engine-text: string,
+    daemon-text: string,
+}
+
+export struct StartupState {
+    label: string,
+    hint: string,
+    tone: StatusTone,
+}
+
+export global SettingsData {
+    in property <SettingsForm> form;
+    in property <[LockedEntry]> daemon-owned;
+    in property <[EditableEntry]> daemon-entries;
+    in property <string> daemon-error;
+    in property <string> daemon-note;
+    in property <string> daemon-preview;
+    in property <ApplyState> apply-state;
+    in property <RestartNotice> restart;
+    in property <StartupState> startup;
+    in property <string> memory-default;
+    callback toggled(key: SettingKey, on: bool);
+    callback edited(key: SettingKey, text: string);
+    callback chosen(key: SettingKey, index: int);
+    callback daemon-key-edited(index: int, text: string);
+    callback daemon-value-edited(index: int, text: string);
+    callback daemon-removed(index: int);
+    callback daemon-added();
+    callback apply();
+    callback discard();
+    callback reset-defaults();
+    callback restart-engine();
+}

@@ -1,0 +1,15 @@
+import { SettingRow } from "setting-row.slint";
+import { Switch } from "switch.slint";
+
+export component ToggleSetting inherits SettingRow {
+    in property <bool> checked;
+    callback toggled(checked: bool);
+
+    Switch {
+        label: root.title;
+        checked: root.checked;
+        toggled(checked) => {
+            root.toggled(checked);
+        }
+    }
+}

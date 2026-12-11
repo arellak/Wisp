@@ -1,0 +1,44 @@
+import { Theme } from "../theme.slint";
+import { SettingKey, SettingsData } from "../globals/settings.slint";
+import { Card } from "card.slint";
+import { DaemonOverrides } from "daemon-overrides.slint";
+import { ToggleSetting } from "toggle-setting.slint";
+
+export component DockerSettings inherits VerticalLayout {
+    spacing: Theme.space-l;
+    alignment: start;
+
+    Card {
+        title: "Docker clients";
+        ToggleSetting {
+            title: "Manage the wisp context";
+            description: "Create the wisp docker context and keep it up to date.";
+            checked: SettingsData.form.manage-context.on;
+            note: SettingsData.form.manage-context.note;
+            restart: SettingsData.form.manage-context.restart;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.manage-context, on);
+            }
+        }
+        ToggleSetting {
+            title: "Serve the default Docker pipe";
+            description: "Also answer on \\\\.\\pipe\\docker_engine when no other program owns it.";
+            checked: SettingsData.form.default-pipe.on;
+            note: SettingsData.form.default-pipe.note;
+            restart: SettingsData.form.default-pipe.restart;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.default-pipe, on);
+            }
+        }
+        ToggleSetting {
+            title: "host.docker.internal";
+            description: "Add host.docker.internal and gateway.docker.internal to every new container.";
+            checked: SettingsData.form.host-internal.on;
+            note: SettingsData.form.host-internal.note;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.host-internal, on);
+            }
+        }
+    }
+    DaemonOverrides { }
+}

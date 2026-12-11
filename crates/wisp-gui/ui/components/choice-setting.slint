@@ -1,0 +1,17 @@
+import { SettingRow } from "setting-row.slint";
+import { SegmentedControl } from "segmented-control.slint";
+
+export component ChoiceSetting inherits SettingRow {
+    in property <[string]> options;
+    in property <int> current;
+    callback selected(index: int);
+
+    SegmentedControl {
+        label: root.title;
+        options: root.options;
+        current: root.current;
+        selected(index) => {
+            root.selected(index);
+        }
+    }
+}

@@ -117,6 +117,7 @@ pub fn context() -> StoreContext {
         logs_dir: "logs".into(),
         downloads_dir: std::env::temp_dir().join("wisp-gui-test-downloads"),
         diag_dir: std::env::temp_dir().join("wisp-gui-test-diag"),
+        install_dir: None,
     }
 }
 

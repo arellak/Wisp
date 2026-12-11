@@ -1,0 +1,127 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { SettingKey, SettingsData } from "../globals/settings.slint";
+import { ActionRow } from "action-row.slint";
+import { Card } from "card.slint";
+import { ChoiceSetting } from "choice-setting.slint";
+import { Notice } from "notice.slint";
+import { StatusBadge } from "status-badge.slint";
+import { ToggleSetting } from "toggle-setting.slint";
+
+export component GeneralSettings inherits VerticalLayout {
+    callback reset-requested();
+
+    spacing: Theme.space-l;
+    alignment: start;
+
+    Card {
+        title: "Startup";
+        ToggleSetting {
+            title: "Start at login";
+            description: "Start wispd in the background when you sign in to Windows. The engine itself still starts on demand.";
+            checked: SettingsData.form.start-at-login.on;
+            note: SettingsData.form.start-at-login.note;
+            restart: SettingsData.form.start-at-login.restart;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.start-at-login, on);
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            alignment: start;
+            Text {
+                text: "Login entry";
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                vertical-alignment: center;
+            }
+            StatusBadge {
+                text: SettingsData.startup.label;
+                tone: SettingsData.startup.tone;
+            }
+        }
+        if SettingsData.startup.hint != "": Notice {
+            text: SettingsData.startup.hint;
+            tone: SettingsData.startup.tone;
+        }
+    }
+    Card {
+        title: "Appearance";
+        ChoiceSetting {
+            title: "Theme";
+            description: "Follow Windows, or always use a light or dark theme.";
+            options: ["System", "Light", "Dark"];
+            current: SettingsData.form.theme.choice;
+            note: SettingsData.form.theme.note;
+            selected(index) => {
+                SettingsData.chosen(SettingKey.theme, index);
+            }
+        }
+    }
+    Card {
+        title: "Notifications";
+        ToggleSetting {
+            title: "Notifications";
+            description: "Notify when the engine fails, starts slowly or a container runs out of memory.";
+            checked: SettingsData.form.notifications.on;
+            note: SettingsData.form.notifications.note;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.notifications, on);
+            }
+        }
+        ToggleSetting {
+            title: "Notify on idle stop";
+            description: "Also notify each time the idle shutdown stops the engine.";
+            checked: SettingsData.form.notify-idle-stop.on;
+            note: SettingsData.form.notify-idle-stop.note;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.notify-idle-stop, on);
+            }
+        }
+        ToggleSetting {
+            title: "Tray icon";
+            description: "Show Wisp in the notification area. Notifications need it.";
+            checked: SettingsData.form.tray.on;
+            note: SettingsData.form.tray.note;
+            restart: SettingsData.form.tray.restart;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.tray, on);
+            }
+        }
+    }
+    Card {
+        title: "Updates";
+        ToggleSetting {
+            title: "Check for updates";
+            description: "Look for new Wisp releases.";
+            checked: SettingsData.form.update-check.on;
+            note: SettingsData.form.update-check.note;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.update-check, on);
+            }
+        }
+        ChoiceSetting {
+            title: "Channel";
+            description: "Beta releases come earlier and may have rough edges.";
+            options: ["Stable", "Beta"];
+            current: SettingsData.form.update-channel.choice;
+            note: SettingsData.form.update-channel.note;
+            selected(index) => {
+                SettingsData.chosen(SettingKey.update-channel, index);
+            }
+        }
+    }
+    Card {
+        title: "Reset";
+        ActionRow {
+            title: "Reset to defaults";
+            description: "Writes the default config.toml. Images, containers and volumes stay.";
+            action: "Reset settings";
+            kind: ButtonKind.danger;
+            enabled: !SettingsData.apply-state.busy;
+            clicked => {
+                root.reset-requested();
+            }
+        }
+    }
+}

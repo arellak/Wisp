@@ -1,0 +1,19 @@
+import { SettingRow } from "setting-row.slint";
+import { ValueInput } from "value-input.slint";
+
+export component ValueSetting inherits SettingRow {
+    in property <string> value;
+    in property <string> placeholder;
+    in property <string> error;
+    callback edited(text: string);
+
+    ValueInput {
+        label: root.title;
+        value: root.value;
+        placeholder: root.placeholder;
+        error: root.error;
+        edited(text) => {
+            root.edited(text);
+        }
+    }
+}

@@ -1,5 +1,5 @@
 use tokio::sync::mpsc::UnboundedReceiver;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wisp_doctor::{
     Report, Target,
     bundle::{self, Bundle},
@@ -7,12 +7,14 @@ use wisp_doctor::{
     gather,
 };
 use wisp_engine::context::{self, EnvOverrides, WISP_CONTEXT};
-use wisp_platform::probe;
+use wisp_platform::{engine::Release, probe, wsl::cli};
 
 use crate::{
     services::{Sink, Update},
     state::troubleshoot::{Fixes, fixes},
 };
+
+const RELEASE_FILE: &str = "/etc/wisp-release";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TroubleshootCommand {
@@ -22,6 +24,9 @@ pub enum TroubleshootCommand {
     UseWispContext,
     /// Look for a running Docker Desktop, for the dashboard's coexistence warning (#12).
     ProbeDockerDesktop,
+    /// Read the engine distro's release for the About tab. Only sent while the engine runs:
+    /// `wsl.exe` would start a stopped distro.
+    ReadDistroRelease,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +36,7 @@ pub enum TroubleshootUpdate {
     Bundling,
     Bundled(Result<Bundle, String>),
     DockerDesktop(Vec<String>),
+    DistroRelease(Option<String>),
 }
 
 /// Runs the doctor checks and writes diagnostics bundles. Works without wispd: that is when
@@ -56,6 +62,11 @@ pub async fn run(target: Target, mut commands: UnboundedReceiver<TroubleshootCom
                 }
                 check(&target, &sink).await;
             }
+            TroubleshootCommand::ReadDistroRelease => {
+                sink(Update::Troubleshoot(TroubleshootUpdate::DistroRelease(
+                    distro_release(&target).await,
+                )));
+            }
             TroubleshootCommand::ProbeDockerDesktop => {
                 sink(Update::Troubleshoot(TroubleshootUpdate::DockerDesktop(
                     docker_desktop_processes(),
@@ -73,6 +84,17 @@ async fn check(target: &Target, sink: &Sink) {
         fixes: fixes(&facts),
         report: Box::new(report),
     }));
+}
+
+/// wispd does not report the distro's release over IPC; the agent's versions lack it.
+async fn distro_release(target: &Target) -> Option<String> {
+    match cli::exec(&target.distro, "/bin/cat", &[RELEASE_FILE]).await {
+        Ok(text) => Release::parse(&text).map(|release| release.to_string()),
+        Err(error) => {
+            debug!(error = %error, "cannot read the distro release");
+            None
+        }
+    }
 }
 
 fn use_wisp_context() -> Result<(), context::ContextError> {

@@ -35,10 +35,10 @@ use crate::{
     state::{
         LogModel, StoreContext,
         bindings::Requests,
-        navigation, store,
+        navigation, settings, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
     },
-    ui::{AppWindow, CheckFix, DashboardData, Folder, Page, TroubleshootData},
+    ui::{AppWindow, CheckFix, DashboardData, EnginePhase, Folder, Page, TroubleshootData},
 };
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -77,12 +77,16 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         Some(name) => Endpoint::named(name)?,
         None => Endpoint::for_current_user()?,
     };
+    let install_dir = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(ToOwned::to_owned));
     let context = StoreContext {
         endpoint: endpoint.to_string(),
         config_file: config_file.clone(),
         logs_dir: options.paths.logs_dir(),
         downloads_dir: downloads_dir(&options.paths.logs_dir()),
         diag_dir: options.paths.diag_dir(),
+        install_dir: install_dir.clone(),
     };
     let target = Target {
         endpoint: endpoint.clone(),
@@ -96,10 +100,13 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let (request_sender, requests) = unbounded_channel();
     let (detail_sender, detail_commands) = unbounded_channel();
     let (compose_sender, compose_commands) = unbounded_channel();
+    let (commands, command_receiver) = unbounded_channel();
+    let settings_sender = commands.clone();
     let send: Requests = Rc::new(move |request| {
         let sent = match request {
             Request::Detail(command) => detail_sender.send(command).is_ok(),
             Request::Compose(command) => compose_sender.send(command).is_ok(),
+            Request::Settings(request) => settings_sender.send(Command::from(request)).is_ok(),
             request => request_sender.send(request).is_ok(),
         };
         if !sent {
@@ -118,19 +125,13 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let files = crate::state::files::bind(&app, context.downloads_dir.clone());
     let closing = watch_close(&app);
 
-    let launcher = options
-        .start_daemon
-        .then(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(ToOwned::to_owned))
-        })
-        .flatten()
+    let launcher = install_dir
+        .filter(|_| options.start_daemon)
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
     let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
     let builds = crate::state::builds::bind(&app);
     let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
-    let commands = spawn_services(
+    spawn_services(
         IpcOptions {
             endpoint,
             launcher,
@@ -139,6 +140,8 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         },
         &options.docker_pipe,
         Channels {
+            commands: commands.clone(),
+            ipc: command_receiver,
             requests,
             detail: detail_commands,
             files,
@@ -256,6 +259,8 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
 }
 
 struct Channels {
+    commands: UnboundedSender<Command>,
+    ipc: UnboundedReceiver<Command>,
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     files: UnboundedReceiver<crate::state::files::Job>,
@@ -276,8 +281,7 @@ fn spawn_services(
     compose: ComposeCli,
     target: Target,
     sink: Sink,
-) -> Result<UnboundedSender<Command>, GuiError> {
-    let (commands, receiver) = unbounded_channel();
+) -> Result<(), GuiError> {
     let (engine_running, running) = watch::channel(false);
     let ipc_sink: Sink = {
         let sink = sink.clone();
@@ -311,8 +315,9 @@ fn spawn_services(
             sink(update);
         })
     };
-    let trim = commands.clone();
     let Channels {
+        commands: trim,
+        ipc: receiver,
         requests,
         detail,
         files,
@@ -322,7 +327,7 @@ fn spawn_services(
         builds,
     } = channels;
     let buildx = crate::services::builds::Buildx::new(&target.paths, docker_pipe, TokioRunner);
-    let prune = commands.clone();
+    let prune = trim.clone();
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
@@ -378,7 +383,7 @@ fn spawn_services(
                 );
             });
         })?;
-    Ok(commands)
+    Ok(())
 }
 
 async fn actions(
@@ -453,6 +458,12 @@ fn page_shown(app: &AppWindow, senders: &Senders, page: Page) {
     let doctor = app.global::<TroubleshootData>().get_doctor();
     if page == Page::Troubleshoot && !doctor.ran && !doctor.running {
         senders.troubleshoot(TroubleshootCommand::RunChecks);
+    }
+    if page == Page::Settings {
+        settings::refresh_startup(app);
+        if app.get_engine().phase == EnginePhase::Running {
+            senders.troubleshoot(TroubleshootCommand::ReadDistroRelease);
+        }
     }
 }
 

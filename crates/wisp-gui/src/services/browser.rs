@@ -20,6 +20,15 @@ pub fn open(url: &str) -> Result<(), BrowserError> {
     if !is_local_link(url) {
         return Err(BrowserError::NotLocal(url.to_owned()));
     }
+    spawn(url)
+}
+
+/// The repository named in NOTICE's attribution, a fixed address.
+pub fn open_project() -> Result<(), BrowserError> {
+    spawn(env!("CARGO_PKG_REPOSITORY"))
+}
+
+fn spawn(url: &str) -> Result<(), BrowserError> {
     let mut command = launcher(url);
     command
         .stdin(Stdio::null())

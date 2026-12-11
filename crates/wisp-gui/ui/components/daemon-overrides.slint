@@ -1,0 +1,67 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { SettingsData } from "../globals/settings.slint";
+import { Card } from "card.slint";
+import { CodeBlock } from "code-block.slint";
+import { KeyValueEditor } from "key-value-editor.slint";
+import { LockedEntryList } from "locked-entry-list.slint";
+import { Notice } from "notice.slint";
+
+export component DaemonOverrides inherits VerticalLayout {
+    spacing: Theme.space-l;
+    alignment: start;
+
+    Card {
+        title: "daemon.json overrides";
+        Text {
+            text: "dockerd settings in daemon.json syntax. Values are JSON; plain text is a string. Registry mirrors, insecure registries, debug and a few more reload without a restart; other keys need an engine restart.";
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+        }
+        KeyValueEditor {
+            entries: SettingsData.daemon-entries;
+            key-placeholder: "registry-mirrors";
+            value-placeholder: "[\"https://mirror.gcr.io\"]";
+            add-text: "Add setting";
+            key-edited(index, text) => {
+                SettingsData.daemon-key-edited(index, text);
+            }
+            value-edited(index, text) => {
+                SettingsData.daemon-value-edited(index, text);
+            }
+            removed(index) => {
+                SettingsData.daemon-removed(index);
+            }
+            added => {
+                SettingsData.daemon-added();
+            }
+        }
+        if SettingsData.daemon-error != "": Notice {
+            text: SettingsData.daemon-error;
+            tone: StatusTone.danger;
+        }
+        if SettingsData.daemon-note != "": Notice {
+            text: SettingsData.daemon-note;
+            tone: StatusTone.warning;
+        }
+    }
+    Card {
+        title: "Set by Wisp";
+        LockedEntryList {
+            label: "Keys Wisp owns";
+            entries: SettingsData.daemon-owned;
+        }
+    }
+    Card {
+        title: "Resulting daemon.json";
+        Text {
+            text: "wispd adds host-gateway-ip at each engine start.";
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+        }
+        CodeBlock {
+            label: "Resulting daemon.json";
+            text: SettingsData.daemon-preview;
+        }
+    }
+}

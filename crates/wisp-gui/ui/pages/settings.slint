@@ -1,37 +1,129 @@
-import { Theme } from "../theme.slint";
-import { KeyValue } from "../types.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme, StatusTone } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { AboutData, LegalDoc } from "../globals/about.slint";
+import { SettingsData } from "../globals/settings.slint";
 import { AboutPanel } from "../components/about-panel.slint";
-import { Card } from "../components/card.slint";
-import { KeyValueList } from "../components/key-value-list.slint";
+import { ApplyBar } from "../components/apply-bar.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { ConnectionBanner } from "../components/connection-banner.slint";
+import { DockerSettings } from "../components/settings-docker.slint";
+import { EngineSettings } from "../components/settings-engine.slint";
+import { GeneralSettings } from "../components/settings-general.slint";
+import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
+import { ResourceSettings } from "../components/settings-resources.slint";
 import { Tabs } from "../components/tabs.slint";
+import { TextViewerDialog } from "../components/text-viewer-dialog.slint";
 
-export component SettingsPage inherits VerticalLayout {
-    in property <[KeyValue]> settings;
-    in property <[KeyValue]> about;
+export component SettingsPage inherits Rectangle {
     in-out property <int> tab;
 
-    padding: Theme.space-xl;
-    spacing: Theme.space-l;
-    alignment: start;
+    property <bool> confirm-reset;
+    property <bool> confirm-restart;
+    property <bool> viewing;
+    property <LegalDoc> document;
+
     accessible-role: AccessibleRole.main;
     accessible-label: "Settings";
 
-    PageHeader {
-        title: "Settings";
-        subtitle: "Configuration of wispd and this app";
-    }
-    Tabs {
-        tabs: ["General", "About"];
-        current <=> root.tab;
-    }
-    if root.tab == 0: Card {
-        title: "Current configuration";
-        KeyValueList {
-            items: root.settings;
+    VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Theme.space-xl;
+                spacing: Theme.space-l;
+                alignment: start;
+
+                PageHeader {
+                    title: "Settings";
+                    subtitle: "Stored in config.toml and applied through wispd";
+                }
+                Tabs {
+                    tabs: ["General", "Engine", "Resources", "Docker", "About"];
+                    current <=> root.tab;
+                }
+                if SettingsData.restart.engine && root.tab != 4: ConnectionBanner {
+                    title: "Restart the engine to finish applying";
+                    message: SettingsData.restart.engine-text;
+                    tone: StatusTone.warning;
+                    action-text: "Restart engine";
+                    action => {
+                        root.confirm-restart = true;
+                    }
+                }
+                if SettingsData.restart.daemon-text != "" && root.tab != 4: Notice {
+                    text: SettingsData.restart.daemon-text;
+                    tone: StatusTone.info;
+                }
+                if root.tab == 0: GeneralSettings {
+                    reset-requested => {
+                        root.confirm-reset = true;
+                    }
+                }
+                if root.tab == 1: EngineSettings { }
+                if root.tab == 2: ResourceSettings { }
+                if root.tab == 3: DockerSettings { }
+                if root.tab == 4: AboutPanel {
+                    show-document(doc) => {
+                        root.document = doc;
+                        root.viewing = true;
+                    }
+                }
+            }
+        }
+        if SettingsData.apply-state.dirty || SettingsData.apply-state.busy: ApplyBar {
+            summary: SettingsData.apply-state.summary;
+            detail: SettingsData.apply-state.detail;
+            error: SettingsData.apply-state.error;
+            can-apply: SettingsData.apply-state.can-apply;
+            busy: SettingsData.apply-state.busy;
+            apply => {
+                SettingsData.apply();
+            }
+            discard => {
+                SettingsData.discard();
+            }
         }
     }
-    if root.tab == 1: AboutPanel {
-        details: root.about;
+
+    if root.confirm-reset: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Reset all settings?";
+        message: "config.toml gets the defaults: limits, idle shutdown, theme, Docker and daemon.json settings. Images, containers and volumes stay.";
+        confirm-text: "Reset settings";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            root.confirm-reset = false;
+            SettingsData.reset-defaults();
+        }
+        cancelled => {
+            root.confirm-reset = false;
+        }
+    }
+    if root.confirm-restart: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Restart the engine?";
+        message: "Running containers stop; those with a restart policy start again.";
+        confirm-text: "Restart engine";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            root.confirm-restart = false;
+            SettingsData.restart-engine();
+        }
+        cancelled => {
+            root.confirm-restart = false;
+        }
+    }
+    if root.viewing: TextViewerDialog {
+        width: parent.width;
+        height: parent.height;
+        title: root.document == LegalDoc.license ? "LICENSE" : "NOTICE";
+        text: AboutData.document(root.document);
+        cancelled => {
+            root.viewing = false;
+        }
     }
 }

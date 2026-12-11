@@ -45,6 +45,7 @@ tokio = { workspace = true, features = [
 ] }
 tracing.workspace = true
 vt100 = "0.18"
+wisp-agent-proto.workspace = true
 wisp-core.workspace = true
 wisp-doctor.workspace = true
 wisp-engine.workspace = true

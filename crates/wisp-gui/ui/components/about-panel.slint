@@ -1,25 +1,57 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { KeyValue } from "../types.slint";
+import { LegalDoc, AboutData } from "../globals/about.slint";
+import { Button } from "button.slint";
 import { Card } from "card.slint";
+import { Icons } from "icon.slint";
 import { KeyValueList } from "key-value-list.slint";
+import { LegalNotice } from "legal-notice.slint";
 
 export component AboutPanel inherits VerticalLayout {
-    in property <[KeyValue]> details;
+    callback show-document(doc: LegalDoc);
 
     spacing: Theme.space-l;
     alignment: start;
 
+    LegalNotice {
+        notices: AboutData.legal;
+        open-project => {
+            AboutData.open-project();
+        }
+        show-license => {
+            root.show-document(LegalDoc.license);
+        }
+        show-notice => {
+            root.show-document(LegalDoc.notice);
+        }
+    }
     Card {
-        title: "About Wisp";
+        title: "Versions";
+        KeyValueList {
+            items: AboutData.versions;
+        }
+    }
+    Card {
+        title: "Third-party software";
         Text {
-            text: "A lightweight Docker engine for Windows.";
+            text: "Wisp bundles these components. They remain under their own licenses.";
             color: Theme.fg-muted;
-            font-size: Theme.font-size-m;
+            font-size: Theme.font-size-s;
             wrap: word-wrap;
         }
         KeyValueList {
-            items: root.details;
+            key-width: 220px;
+            items: AboutData.components;
+        }
+        if AboutData.notices-file: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Third-party notices";
+                icon: Icons.external;
+                clicked => {
+                    AboutData.open-notices-file();
+                }
+            }
         }
     }
     Card {

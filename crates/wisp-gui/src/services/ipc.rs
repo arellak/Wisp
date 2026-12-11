@@ -58,6 +58,20 @@ impl EngineAction {
     }
 }
 
+/// What the Settings page asks of wispd.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingsRequest {
+    Apply(Box<Config>),
+    RestartEngine,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingsUpdate {
+    /// wispd validated and saved this config.
+    Applied(Box<Config>),
+    Rejected(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskAction {
     Trim,
@@ -82,6 +96,8 @@ pub enum Command {
         reinstall: bool,
         confirmation: String,
     },
+    /// Save the Settings page's config with `set_config`.
+    ApplyConfig(Box<Config>),
     SaveWindow {
         geometry: WindowGeometry,
         done: SyncSender<()>,
@@ -115,7 +131,17 @@ pub enum Update {
     EngineVersions(Option<EngineVersions>),
     DiskBusy(bool),
     Config(Box<Config>),
+    Settings(SettingsUpdate),
     Troubleshoot(TroubleshootUpdate),
+}
+
+impl From<SettingsRequest> for Command {
+    fn from(request: SettingsRequest) -> Self {
+        match request {
+            SettingsRequest::Apply(config) => Self::ApplyConfig(config),
+            SettingsRequest::RestartEngine => Self::Engine(EngineAction::Restart),
+        }
+    }
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -254,6 +280,11 @@ async fn session(
         }
         sink(update(engine));
     };
+    // The config file read at start may be older than what wispd has.
+    match client.get_config().await {
+        Ok(config) => sink(Update::Config(Box::new(config))),
+        Err(error) => warn!(error = %error, "cannot read the config from wispd"),
+    }
     online(engine);
     loop {
         tokio::select! {
@@ -310,6 +341,7 @@ async fn session(
                 Some(Command::EraseEngine { reinstall, confirmation }) => {
                     spawn_erase(client.clone(), sink.clone(), reinstall, confirmation);
                 }
+                Some(Command::ApplyConfig(config)) => spawn_apply(client.clone(), *config, sink.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
                         warn!(error = %error, "cannot save the window geometry");
@@ -486,6 +518,22 @@ fn spawn_reset(client: Arc<Client>, sink: Sink) {
     });
 }
 
+fn spawn_apply(client: Arc<Client>, config: Config, sink: Sink) {
+    tokio::spawn(async move {
+        let update = match client.set_config(config.clone()).await {
+            Ok(()) => {
+                info!("saved the settings");
+                SettingsUpdate::Applied(Box::new(config))
+            }
+            Err(error) => {
+                warn!(error = %error, "wispd rejected the settings");
+                SettingsUpdate::Rejected(error.to_string())
+            }
+        };
+        sink(Update::Settings(update));
+    });
+}
+
 /// The effective limits, for the settings that leave them at their defaults.
 fn spawn_stats(client: Arc<Client>, sink: Sink) {
     tokio::spawn(async move {
@@ -562,6 +610,9 @@ async fn wait_offline(
                 Some(Command::TrimDisk) => debug!("wispd is not running, not trimming the disk"),
                 Some(Command::WatchMetrics(wanted)) => *metrics_wanted = wanted,
                 Some(Command::RestartDaemon) => return Wake::Manual,
+                Some(Command::ApplyConfig(_)) => sink(Update::Settings(SettingsUpdate::Rejected(
+                    "wispd is not running. Reconnect to start it, then apply again.".to_owned(),
+                ))),
                 Some(Command::Disk(_) | Command::ResetSettings | Command::EraseEngine { .. }) => {
                     sink(Update::Action(ActionUpdate::Failed {
                         title: "wispd is not running".to_owned(),

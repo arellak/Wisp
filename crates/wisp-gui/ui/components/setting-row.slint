@@ -1,0 +1,46 @@
+import { Theme } from "../theme.slint";
+
+export component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    in property <string> note;
+    in property <bool> restart;
+
+    spacing: Theme.space-l;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.title;
+    accessible-description: root.note != "" ? root.description + " " + root.note : root.description;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        if root.description != "": Text {
+            text: root.description;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+        if root.note != "": Text {
+            text: root.note;
+            color: root.restart ? Theme.warning : Theme.accent;
+            font-size: Theme.font-size-s;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
+        @children
+    }
+}
