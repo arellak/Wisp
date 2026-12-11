@@ -18,7 +18,7 @@ Docker Desktop for Windows runs the Docker engine in WSL2 distros (`docker-deskt
 - Wisp never touches Docker Desktop's distros, except read-only access during migration (#57).
 
 ## Alternatives considered
-- Own Hyper-V VM through the Host Compute Service: more control over the kernel and memory, but much more work. It needs Hyper-V (Windows Pro) and duplicates what WSL already does well.
+- Own VM through the Host Compute Service: more control over the kernel, memory, disk and crash domain, but much more work. It needs only the Virtual Machine Platform feature and also runs on Windows Home, but creating a VM needs admin, so it requires a privileged broker service. [ADR-013](013-vm-backend.md) keeps WSL2 for the MVP and adds this as an opt-in backend later.
 - A Rust reimplementation of the engine on top of containerd or youki: years of work before reaching parity. Rejected for now.
 - Running the engine in a user's existing distro (e.g. Ubuntu): no isolation, and it breaks the user's distro.
 

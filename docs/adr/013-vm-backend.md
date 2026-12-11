@@ -1,6 +1,6 @@
 # ADR-013: VM backend: WSL2 distro, own HCS VM, or both
 
-- Status: **Proposed** (2026-12-11). The owner decides.
+- Status: Accepted (2026-12-11): option C, WSL2 for the MVP and an opt-in HCS backend after it. Decided by the owner.
 - Issue: [#75](https://github.com/arellak/Wisp/issues/75)
 - Research: [docs/research/hcs-backend.md](../research/hcs-backend.md). In this ADR, [M] means measured in the spike, [S] taken from a cited source, and [I] inferred.
 
