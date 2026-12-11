@@ -31,6 +31,15 @@ impl ApiRoute {
     }
 }
 
+/// `GET` or `HEAD /_ping`, the health probe clients and IDEs poll.
+pub fn is_ping(method: &str, target: &str) -> bool {
+    if method != "GET" && method != "HEAD" {
+        return false;
+    }
+    let raw = target.split_once('?').map_or(target, |(path, _)| path);
+    percent_decode(raw).is_some_and(|path| strip_api_version(&path) == "/_ping")
+}
+
 fn strip_api_version(path: &str) -> &str {
     let Some(rest) = path.strip_prefix("/v") else {
         return path;
@@ -110,6 +119,22 @@ mod tests {
                 expected,
                 "{method} {target}",
             );
+        }
+    }
+
+    #[test]
+    fn pings_are_recognized_with_and_without_a_version() {
+        for (method, target, expected) in [
+            ("GET", "/_ping", true),
+            ("HEAD", "/_ping", true),
+            ("GET", "/v1.52/_ping?x=1", true),
+            ("HEAD", "/%5Fping", true),
+            ("POST", "/_ping", false),
+            ("GET", "/_ping/x", false),
+            ("GET", "/version", false),
+            ("GET", "/vx/_ping", false),
+        ] {
+            assert_eq!(is_ping(method, target), expected, "{method} {target}");
         }
     }
 

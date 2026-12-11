@@ -171,6 +171,9 @@ pub struct Supervisor<B: Backend> {
     transport: SharedTransport,
     engine: Mutex<Option<RunningEngine>>,
     preflight_passed: AtomicBool,
+    /// The installed image matched the bundle at the last start. Only wispd installs or
+    /// upgrades it, so later starts skip the check and its `wsl.exe` round trips (#36).
+    verified: AtomicBool,
     /// The guest may still run: set before anything starts it, cleared by a successful halt.
     guest_dirty: AtomicBool,
 }
@@ -184,6 +187,7 @@ impl<B: Backend> Supervisor<B> {
             transport: Arc::new(watch::Sender::new(Connected::default())),
             engine: Mutex::new(None),
             preflight_passed: AtomicBool::new(false),
+            verified: AtomicBool::new(false),
             guest_dirty: AtomicBool::new(false),
         }
     }
@@ -250,7 +254,10 @@ impl<B: Backend> Supervisor<B> {
             self.backend.preflight().await?;
             self.preflight_passed.store(true, Ordering::Relaxed);
         }
-        self.ensure_installed().await?;
+        if !self.verified.load(Ordering::Relaxed) {
+            self.ensure_installed().await?;
+            self.verified.store(true, Ordering::Relaxed);
+        }
         if self.guest_dirty.load(Ordering::Relaxed) {
             self.halt().await?;
         }
@@ -398,6 +405,7 @@ impl<B: Backend> EngineHost for Supervisor<B> {
             }
             Err(e) => {
                 warn!(error = %e, "engine start failed");
+                self.verified.store(false, Ordering::Relaxed);
                 self.set(e.to_state());
                 Err(e)
             }
@@ -1028,6 +1036,27 @@ mod tests {
                 .filter(|call| **call == "launch")
                 .count(),
             1,
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_skips_the_install_check_until_a_start_fails() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        supervisor.stop().await.unwrap();
+        fake.script().installed = false;
+        supervisor.start().await.unwrap();
+        assert!(!fake.calls().contains(&"install"), "{:?}", fake.calls());
+        supervisor.stop().await.unwrap();
+        fake.script().ready = Step::Fail;
+        supervisor.start().await.unwrap_err();
+        fake.script().ready = Step::Ok;
+        supervisor.start().await.unwrap();
+        assert!(
+            fake.calls().contains(&"install"),
+            "a failed start checks the image again: {:?}",
+            fake.calls(),
         );
     }
 

@@ -1,17 +1,12 @@
 //! The Docker API relay (#26): one upstream connection per client connection, HTTP-aware
 //! until a connection is hijacked, then a raw byte pipe in both directions.
 
+mod activity;
 pub mod http;
+mod ping;
 mod upstream;
 
-use std::{
-    future::Future,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Instant,
-};
+use std::{future::Future, sync::Arc};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf},
@@ -20,9 +15,13 @@ use tokio::{
 use tracing::{debug, warn};
 use wisp_platform::engine::EngineStream;
 
-use crate::rewrite::{ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, rewrite_body};
+use crate::rewrite::{
+    ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, is_ping, rewrite_body,
+};
 use http::{Framing, HttpError};
 
+pub use activity::{Activity, Quiesced, RequestKind, Tracked, Usage};
+pub use ping::PingCache;
 pub use upstream::{EngineUpstream, StartPolicy, UpstreamError};
 
 /// 256 KiB, the copy size that keeps hvsocket near 1 GB/s (ADR-011).
@@ -30,65 +29,28 @@ pub const COPY_BUFFER: usize = 256 * 1024;
 /// Request bodies the rewriter inspects are buffered up to this size.
 pub const MAX_REWRITE_BODY: usize = 16 * 1024 * 1024;
 
+/// Whether dockerd can be reached now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    Running,
+    /// Stopped or starting; the next connection starts it (`engine.lazy_start`).
+    OnDemand,
+    Unavailable,
+}
+
 /// Opens a byte stream to dockerd, starting the engine first if needed.
 pub trait Upstream: Send + Sync + 'static {
     fn connect(&self) -> impl Future<Output = Result<EngineStream, UpstreamError>> + Send;
-}
 
-/// Counts what keeps the engine busy, for idle shutdown (#36, #37).
-#[derive(Debug)]
-pub struct Activity {
-    requests: AtomicUsize,
-    streams: AtomicUsize,
-    last: Mutex<Instant>,
-}
-
-impl Default for Activity {
-    fn default() -> Self {
-        Self {
-            requests: AtomicUsize::new(0),
-            streams: AtomicUsize::new(0),
-            last: Mutex::new(Instant::now()),
-        }
+    fn availability(&self) -> Availability {
+        Availability::Running
     }
 }
 
-impl Activity {
-    pub fn requests_in_flight(&self) -> usize {
-        self.requests.load(Ordering::Relaxed)
-    }
-
-    pub fn open_streams(&self) -> usize {
-        self.streams.load(Ordering::Relaxed)
-    }
-
-    pub fn last_activity(&self) -> Instant {
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn touch(&self) {
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
-    }
-
-    fn track<'a>(&'a self, counter: &'a AtomicUsize) -> Tracked<'a> {
-        counter.fetch_add(1, Ordering::Relaxed);
-        self.touch();
-        Tracked {
-            activity: self,
-            counter,
-        }
-    }
-}
-
-struct Tracked<'a> {
-    activity: &'a Activity,
-    counter: &'a AtomicUsize,
-}
-
-impl Drop for Tracked<'_> {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::Relaxed);
-        self.activity.touch();
+fn request_kind(head: &[u8]) -> RequestKind {
+    match http::parse_request(head) {
+        Ok(request) if is_ping(&request.method, &request.target) => RequestKind::Probe,
+        _ => RequestKind::Usage,
     }
 }
 
@@ -96,6 +58,7 @@ pub struct Relay<U> {
     upstream: U,
     rewriter: Arc<dyn RequestRewriter>,
     activity: Arc<Activity>,
+    pings: Arc<PingCache>,
 }
 
 /// What the response side tells the request side after each response.
@@ -109,6 +72,7 @@ enum Verdict {
 enum Exchange {
     Forwarded {
         head_request: bool,
+        ping: bool,
         verdict: oneshot::Sender<Verdict>,
     },
     Local {
@@ -135,6 +99,7 @@ impl<U: Upstream> Relay<U> {
             upstream,
             rewriter,
             activity: Arc::default(),
+            pings: Arc::default(),
         }
     }
 
@@ -149,7 +114,7 @@ impl<U: Upstream> Relay<U> {
     {
         let (client_read, mut client_write) = tokio::io::split(client);
         let mut client_read = BufReader::with_capacity(COPY_BUFFER, client_read);
-        let first = match http::read_head(&mut client_read).await {
+        let mut first = match http::read_head(&mut client_read).await {
             Ok(Some(head)) => head,
             Ok(None) => return,
             Err(e) => {
@@ -160,6 +125,17 @@ impl<U: Upstream> Relay<U> {
                 return;
             }
         };
+        while let Some(answer) = self.answer_ping(&first) {
+            if client_write.write_all(&answer).await.is_err() || client_write.flush().await.is_err()
+            {
+                return;
+            }
+            first = match http::read_head(&mut client_read).await {
+                Ok(Some(head)) => head,
+                Ok(None) | Err(_) => return,
+            };
+        }
+        let request = self.activity.enter(request_kind(&first)).await;
         let upstream = match self.upstream.connect().await {
             Ok(upstream) => upstream,
             Err(e) => {
@@ -174,15 +150,20 @@ impl<U: Upstream> Relay<U> {
         let upstream_read = BufReader::with_capacity(COPY_BUFFER, upstream_read);
         let (exchanges, pending) = mpsc::channel(1);
         let requests = forward_requests(
-            first,
+            (first, request),
             client_read,
             upstream_write,
             self.rewriter.clone(),
             exchanges,
             self.activity.clone(),
         );
-        let responses =
-            forward_responses(pending, upstream_read, client_write, self.activity.clone());
+        let responses = forward_responses(
+            pending,
+            upstream_read,
+            client_write,
+            self.activity.clone(),
+            self.pings.clone(),
+        );
         tokio::pin!(requests, responses);
         tokio::select! {
             result = &mut responses => log_end("response", result),
@@ -197,6 +178,22 @@ impl<U: Upstream> Relay<U> {
     }
 }
 
+impl<U: Upstream> Relay<U> {
+    /// While the engine is stopped, a ping gets dockerd's last answer instead of starting it,
+    /// so IDEs that poll `/_ping` neither start the engine nor keep it running (#36). The next
+    /// real request on the connection starts the engine.
+    fn answer_ping(&self, head: &[u8]) -> Option<Vec<u8>> {
+        if self.upstream.availability() != Availability::OnDemand {
+            return None;
+        }
+        let request = http::parse_request(head).ok()?;
+        if !is_ping(&request.method, &request.target) || request.framing().ok()? != Framing::Empty {
+            return None;
+        }
+        self.pings.answer(request.is_head())
+    }
+}
+
 fn log_end(side: &str, result: Result<(), HttpError>) {
     if let Err(e) = result {
         debug!(side, error = %e, "relay connection ended");
@@ -204,16 +201,20 @@ fn log_end(side: &str, result: Result<(), HttpError>) {
 }
 
 async fn forward_requests<C: AsyncRead + Send>(
-    first: Vec<u8>,
+    first: (Vec<u8>, Tracked),
     mut client: ClientReader<C>,
     mut upstream: WriteHalf<EngineStream>,
     rewriter: Arc<dyn RequestRewriter>,
     exchanges: mpsc::Sender<Exchange>,
     activity: Arc<Activity>,
 ) -> Result<(), HttpError> {
-    let mut head = first;
+    let (mut head, request) = first;
+    let mut first_request = Some(request);
     loop {
-        let request = activity.track(&activity.requests);
+        let request = match first_request.take() {
+            Some(request) => request,
+            None => activity.enter(request_kind(&head)).await,
+        };
         let (verdict, mut answer) = oneshot::channel();
         match prepare(&head, &mut client, rewriter.as_ref()).await {
             Prepared::Local { response, close } => {
@@ -273,6 +274,7 @@ async fn send_forwarded(
     exchanges
         .send(Exchange::Forwarded {
             head_request,
+            ping: request_kind(head) == RequestKind::Probe,
             verdict,
         })
         .await
@@ -357,6 +359,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
     mut upstream: UpstreamReader,
     mut client: WriteHalf<C>,
     activity: Arc<Activity>,
+    pings: Arc<PingCache>,
 ) -> Result<(), HttpError> {
     loop {
         let exchange = tokio::select! {
@@ -367,7 +370,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
             },
             closed = connection_closed(&mut upstream) => return closed,
         };
-        let (head_request, verdict) = match exchange {
+        let (head_request, ping, verdict) = match exchange {
             Exchange::Local {
                 response,
                 close,
@@ -384,8 +387,9 @@ async fn forward_responses<C: AsyncWrite + Send>(
             }
             Exchange::Forwarded {
                 head_request,
+                ping,
                 verdict,
-            } => (head_request, verdict),
+            } => (head_request, ping, verdict),
         };
         let response = loop {
             let Some(raw) = http::read_head(&mut upstream).await? else {
@@ -398,6 +402,9 @@ async fn forward_responses<C: AsyncWrite + Send>(
                 break response;
             }
         };
+        if ping {
+            pings.remember(&response);
+        }
         let framing = if response.is_switching_protocols() {
             Framing::UntilClose
         } else {
@@ -406,7 +413,7 @@ async fn forward_responses<C: AsyncWrite + Send>(
         if framing == Framing::UntilClose {
             client.flush().await?;
             let _ = verdict.send(Verdict::Raw);
-            let _stream = activity.track(&activity.streams);
+            let _stream = activity.stream();
             tokio::io::copy_buf(&mut upstream, &mut client).await?;
             client.flush().await?;
             return Ok(());

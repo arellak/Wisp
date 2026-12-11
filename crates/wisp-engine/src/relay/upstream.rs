@@ -1,18 +1,26 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
+use tokio::sync::watch;
 use tracing::info;
+use wisp_core::EngineState;
 use wisp_platform::{
     EngineHost, HostError,
     engine::{EngineStream, TransportError},
 };
 
-use super::Upstream;
+use super::{Availability, Upstream};
 
 /// Whether a client may start the engine (`engine.lazy_start`) and how long it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartPolicy {
     pub lazy_start: bool,
-    pub deadline: Duration,
+    /// `engine.start_timeout`.
+    pub start_timeout: Duration,
+    /// Added when the engine is not installed yet.
+    pub install_allowance: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -20,8 +28,13 @@ pub enum UpstreamError {
     #[error("Wisp engine is stopped. Run `wisp start`.")]
     Stopped,
     #[error("Wisp engine did not start: {0}")]
-    StartFailed(#[source] HostError),
-    #[error("Wisp engine did not start within {}s", .0.as_secs())]
+    StartFailed(#[source] Arc<HostError>),
+    #[error("the Wisp engine start was aborted; see the wispd log")]
+    StartAborted,
+    #[error(
+        "Wisp engine did not start within {}s; see the wispd log (engine.start_timeout)",
+        .0.as_secs(),
+    )]
     StartTimeout(Duration),
     #[error("cannot reach the Wisp engine: {0}")]
     Transport(#[from] TransportError),
@@ -31,17 +44,21 @@ impl UpstreamError {
     pub fn status(&self) -> u16 {
         match self {
             Self::Transport(_) => 502,
-            Self::Stopped | Self::StartFailed(_) | Self::StartTimeout(_) => 503,
+            Self::Stopped | Self::StartFailed(_) | Self::StartAborted | Self::StartTimeout(_) => {
+                503
+            }
         }
     }
 }
 
 type PolicySource = Arc<dyn Fn() -> StartPolicy + Send + Sync>;
+type StartOutcome = Option<Result<(), Arc<HostError>>>;
 
 /// Connects through the engine's current transport, starting the engine on demand.
 pub struct EngineUpstream<H> {
     engine: Arc<H>,
     policy: PolicySource,
+    start: Mutex<Option<watch::Receiver<StartOutcome>>>,
 }
 
 impl<H: EngineHost> EngineUpstream<H> {
@@ -49,19 +66,37 @@ impl<H: EngineHost> EngineUpstream<H> {
         Self {
             engine,
             policy: Arc::new(policy),
+            start: Mutex::new(None),
         }
     }
 
-    /// The start runs in its own task, so a client that gives up does not cancel it for the
-    /// others.
-    async fn start(&self, deadline: Duration) -> Result<(), UpstreamError> {
+    /// Joins the start in progress or begins one. The start runs in its own task, so a client
+    /// that gives up does not cancel it for the others.
+    fn join_start(&self) -> watch::Receiver<StartOutcome> {
+        let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = start.as_ref().filter(|done| done.borrow().is_none()) {
+            return running.clone();
+        }
         info!("a Docker API client is starting the engine");
+        let (outcome, done) = watch::channel(None);
         let engine = self.engine.clone();
-        let start = tokio::spawn(async move { engine.start().await });
-        match tokio::time::timeout(deadline, start).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(e))) => Err(UpstreamError::StartFailed(e)),
-            Ok(Err(_)) => Err(UpstreamError::Stopped),
+        tokio::spawn(async move {
+            let result = engine.start().await.map_err(Arc::new);
+            outcome.send_replace(Some(result));
+        });
+        *start = Some(done.clone());
+        done
+    }
+
+    async fn start(&self, deadline: Duration) -> Result<(), UpstreamError> {
+        let mut done = self.join_start();
+        match tokio::time::timeout(deadline, done.wait_for(Option::is_some)).await {
+            Ok(Ok(outcome)) => match outcome.as_ref() {
+                Some(Ok(())) => Ok(()),
+                Some(Err(e)) => Err(UpstreamError::StartFailed(e.clone())),
+                None => Err(UpstreamError::StartAborted),
+            },
+            Ok(Err(_)) => Err(UpstreamError::StartAborted),
             Err(_) => Err(UpstreamError::StartTimeout(deadline)),
         }
     }
@@ -76,11 +111,208 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
         if !policy.lazy_start {
             return Err(UpstreamError::Stopped);
         }
-        self.start(policy.deadline).await?;
+        let deadline = if self.engine.state() == EngineState::NotInstalled {
+            policy.start_timeout + policy.install_allowance
+        } else {
+            policy.start_timeout
+        };
+        self.start(deadline).await?;
         let transport = self
             .engine
             .transport()
             .ok_or(UpstreamError::Transport(TransportError::Closed))?;
         Ok(transport.connect().await?)
+    }
+
+    fn availability(&self) -> Availability {
+        if self.engine.transport().is_some() {
+            Availability::Running
+        } else if (self.policy)().lazy_start {
+            Availability::OnDemand
+        } else {
+            Availability::Unavailable
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+    use wisp_platform::{
+        engine::{ConnectFuture, Transport, TransportKind},
+        wsl::WslError,
+    };
+
+    use super::*;
+
+    struct DuplexTransport;
+
+    impl Transport for DuplexTransport {
+        fn kind(&self) -> TransportKind {
+            TransportKind::StdioMux
+        }
+
+        fn connect(&self) -> ConnectFuture<'_> {
+            Box::pin(async {
+                let (ours, mut theirs) = duplex(64);
+                tokio::spawn(async move {
+                    let _ = theirs.write_all(b"pong").await;
+                });
+                Ok(Box::new(ours) as EngineStream)
+            })
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Outcome {
+        Up,
+        Fail,
+        Hang,
+    }
+
+    struct SlowEngine {
+        state: watch::Sender<EngineState>,
+        transport: Mutex<Option<Arc<dyn Transport>>>,
+        starts: AtomicUsize,
+        outcome: Outcome,
+    }
+
+    impl SlowEngine {
+        fn new(outcome: Outcome) -> Arc<Self> {
+            Arc::new(Self {
+                state: watch::Sender::new(EngineState::Stopped),
+                transport: Mutex::new(None),
+                starts: AtomicUsize::new(0),
+                outcome,
+            })
+        }
+    }
+
+    impl EngineHost for SlowEngine {
+        fn state(&self) -> EngineState {
+            self.state.borrow().clone()
+        }
+
+        fn subscribe(&self) -> watch::Receiver<EngineState> {
+            self.state.subscribe()
+        }
+
+        async fn refresh(&self) -> EngineState {
+            self.state()
+        }
+
+        async fn start(&self) -> Result<(), HostError> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            self.state.send_replace(EngineState::Starting);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            match self.outcome {
+                Outcome::Up => {
+                    *self.transport.lock().unwrap() = Some(Arc::new(DuplexTransport));
+                    self.state.send_replace(EngineState::Running);
+                    Ok(())
+                }
+                Outcome::Fail => Err(WslError::NotInstalled.into()),
+                Outcome::Hang => std::future::pending().await,
+            }
+        }
+
+        async fn stop(&self) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        fn transport(&self) -> Option<Arc<dyn Transport>> {
+            self.transport.lock().unwrap().clone()
+        }
+    }
+
+    fn policy(lazy_start: bool) -> StartPolicy {
+        StartPolicy {
+            lazy_start,
+            start_timeout: Duration::from_secs(60),
+            install_allowance: Duration::from_secs(120),
+        }
+    }
+
+    async fn connect_all(
+        upstream: &Arc<EngineUpstream<SlowEngine>>,
+        count: usize,
+    ) -> Vec<Result<EngineStream, UpstreamError>> {
+        let clients: Vec<_> = (0..count)
+            .map(|_| {
+                let upstream = upstream.clone();
+                tokio::spawn(async move { upstream.connect().await })
+            })
+            .collect();
+        let mut results = Vec::new();
+        for client in clients {
+            results.push(client.await.unwrap());
+        }
+        results
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_clients_share_one_start() {
+        let engine = SlowEngine::new(Outcome::Up);
+        let upstream = Arc::new(EngineUpstream::new(engine.clone(), || policy(true)));
+        assert_eq!(upstream.availability(), Availability::OnDemand);
+        for result in connect_all(&upstream, 20).await {
+            let mut stream = result.unwrap();
+            let mut pong = [0; 4];
+            stream.read_exact(&mut pong).await.unwrap();
+            assert_eq!(&pong, b"pong");
+        }
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(upstream.availability(), Availability::Running);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_start_fails_every_waiting_client_once() {
+        let engine = SlowEngine::new(Outcome::Fail);
+        let upstream = Arc::new(EngineUpstream::new(engine.clone(), || policy(true)));
+        for result in connect_all(&upstream, 5).await {
+            let err = result.err().unwrap();
+            assert_eq!(err.status(), 503);
+            assert!(err.to_string().starts_with("Wisp engine did not start: "));
+        }
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 1);
+        assert!(upstream.connect().await.is_err());
+        assert_eq!(
+            engine.starts.load(Ordering::SeqCst),
+            2,
+            "a later client tries again",
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clients_give_up_after_the_start_timeout() {
+        let engine = SlowEngine::new(Outcome::Hang);
+        let upstream = Arc::new(EngineUpstream::new(engine.clone(), || policy(true)));
+        let started = tokio::time::Instant::now();
+        let err = upstream.connect().await.err().unwrap();
+        assert!(matches!(err, UpstreamError::StartTimeout(_)));
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+        assert_eq!(err.status(), 503);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_install_gets_more_time() {
+        let engine = SlowEngine::new(Outcome::Hang);
+        engine.state.send_replace(EngineState::NotInstalled);
+        let upstream = Arc::new(EngineUpstream::new(engine, || policy(true)));
+        let started = tokio::time::Instant::now();
+        upstream.connect().await.err().unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(180));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_lazy_start_a_stopped_engine_stays_stopped() {
+        let engine = SlowEngine::new(Outcome::Up);
+        let upstream = Arc::new(EngineUpstream::new(engine.clone(), || policy(false)));
+        assert_eq!(upstream.availability(), Availability::Unavailable);
+        let err = upstream.connect().await.err().unwrap();
+        assert!(matches!(err, UpstreamError::Stopped));
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 0);
     }
 }

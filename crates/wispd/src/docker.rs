@@ -12,7 +12,8 @@ const INSTALL_ALLOWANCE: Duration = Duration::from_secs(120);
 pub fn start_policy(config: &Config) -> StartPolicy {
     StartPolicy {
         lazy_start: config.engine.lazy_start,
-        deadline: config.engine.start_timeout + INSTALL_ALLOWANCE,
+        start_timeout: config.engine.start_timeout,
+        install_allowance: INSTALL_ALLOWANCE,
     }
 }
 
@@ -74,7 +75,8 @@ mod tests {
             start_policy(&config),
             StartPolicy {
                 lazy_start: false,
-                deadline: Duration::from_secs(150),
+                start_timeout: Duration::from_secs(30),
+                install_allowance: INSTALL_ALLOWANCE,
             },
         );
     }

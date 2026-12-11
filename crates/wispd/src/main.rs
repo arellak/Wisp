@@ -115,6 +115,13 @@ fn backend_config(paths: &Paths, args: &Args) -> anyhow::Result<WslBackendConfig
     Ok(config)
 }
 
+fn eager_start_reason(config: &Config) -> Option<&'static str> {
+    config
+        .engine
+        .start_at_login
+        .then_some("engine.start_at_login")
+}
+
 async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result<()> {
     let config_path = paths.config_file();
     let loaded = Config::load(&config_path)?;
@@ -136,11 +143,18 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let engine = Arc::new(Supervisor::new(backend, timeouts));
     let events = EventBus::new();
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
+    let eager = eager_start_reason(&config.borrow());
     tokio::spawn({
         let engine = engine.clone();
         async move {
             let state = engine.refresh().await;
             info!(state = %state, "engine state detected");
+            if let Some(reason) = eager {
+                info!(reason, "starting the engine with wispd");
+                if let Err(e) = engine.start().await {
+                    warn!(error = %e, "the engine did not start");
+                }
+            }
         }
     });
     let host_paths = SharedHostPaths::new(WslHostPaths::new(MountRoot::default(), distro.as_str()));

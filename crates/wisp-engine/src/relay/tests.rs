@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, DuplexStream, duplex},
@@ -310,19 +310,19 @@ async fn activity_counts_requests_and_streams() {
         .await
         .unwrap();
     read_message(&mut dockerd).await;
-    assert_eq!(activity.requests_in_flight(), 1);
+    assert_eq!(activity.usage().requests, 1);
     dockerd
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
         .await
         .unwrap();
     eventually("the events stream is counted", || {
-        activity.open_streams() == 1 && activity.requests_in_flight() == 0
+        activity.usage().streams == 1 && activity.usage().requests == 0
     })
     .await;
     dockerd.shutdown().await.unwrap();
     read_to_end(&mut client).await;
     eventually("the stream is no longer counted", || {
-        activity.open_streams() == 0
+        activity.usage().streams == 0
     })
     .await;
 }
@@ -346,7 +346,7 @@ async fn an_idle_keep_alive_connection_has_no_request_in_flight() {
     ping_once(&mut client, &mut dockerd).await;
     eventually(
         "the finished request is no longer counted (TC-26-1)",
-        || activity.requests_in_flight() == 0,
+        || activity.usage().requests == 0,
     )
     .await;
 }
@@ -360,6 +360,127 @@ async fn an_upstream_close_between_requests_closes_the_client() {
         read_to_end(&mut client).await.is_empty(),
         "the client connection closes without a response (TC-26-2)",
     );
+}
+
+/// Hands out queued dockerd connections and reports a switchable availability.
+#[derive(Clone, Default)]
+struct LazyUpstream {
+    streams: Arc<Mutex<Vec<EngineStream>>>,
+    running: Arc<Mutex<bool>>,
+}
+
+impl Upstream for LazyUpstream {
+    async fn connect(&self) -> Result<EngineStream, UpstreamError> {
+        *self.running.lock().unwrap() = true;
+        self.streams
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or(UpstreamError::Stopped)
+    }
+
+    fn availability(&self) -> Availability {
+        if *self.running.lock().unwrap() {
+            Availability::Running
+        } else {
+            Availability::OnDemand
+        }
+    }
+}
+
+impl LazyUpstream {
+    fn dockerd(&self) -> DuplexStream {
+        let (relay_upstream, dockerd) = duplex(1 << 16);
+        self.streams.lock().unwrap().push(Box::new(relay_upstream));
+        dockerd
+    }
+
+    fn client(&self, relay: &Arc<Relay<Self>>) -> DuplexStream {
+        let (client, relay_client) = duplex(1 << 16);
+        let relay = relay.clone();
+        tokio::spawn(async move { relay.serve(relay_client).await });
+        client
+    }
+
+    fn stop(&self) {
+        *self.running.lock().unwrap() = false;
+    }
+}
+
+const PING_ANSWER: &[u8] =
+    b"HTTP/1.1 200 OK\r\nApi-Version: 1.52\r\nOstype: linux\r\nContent-Length: 2\r\n\r\nOK";
+
+#[tokio::test]
+async fn a_stopped_engine_answers_pings_like_dockerd_did_without_starting() {
+    let upstream = LazyUpstream::default();
+    let relay = Arc::new(Relay::new(
+        upstream.clone(),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    ));
+    let activity = relay.activity();
+
+    let mut dockerd = upstream.dockerd();
+    let mut client = upstream.client(&relay);
+    client
+        .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert!(
+        head.starts_with(b"GET /_ping"),
+        "the first ping ever starts the engine: there is no answer to copy yet",
+    );
+    dockerd.write_all(PING_ANSWER).await.unwrap();
+    read_message(&mut client).await;
+    drop(dockerd);
+    read_to_end(&mut client).await;
+
+    upstream.stop();
+    let mut client = upstream.client(&relay);
+    for _ in 0..3 {
+        client
+            .write_all(b"HEAD /v1.52/_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(&mut client);
+        let head = http::read_head(&mut reader).await.unwrap().unwrap();
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(head.contains("Api-Version: 1.52\r\n"), "{head}");
+        assert!(head.contains("Content-Length: 0\r\n"), "{head}");
+    }
+    assert_eq!(
+        upstream.availability(),
+        Availability::OnDemand,
+        "pings did not start the engine",
+    );
+    assert_eq!(activity.usage().requests, 0);
+
+    let mut dockerd = upstream.dockerd();
+    client
+        .write_all(b"GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert!(
+        head.starts_with(b"GET /containers/json"),
+        "the first real request on the connection starts the engine",
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pings_through_a_running_engine_are_not_usage() {
+    let (mut client, mut dockerd, activity) = relayed_with_activity();
+    let before = activity.usage().last;
+    tokio::time::advance(Duration::from_secs(30)).await;
+    ping_once(&mut client, &mut dockerd).await;
+    assert_eq!(activity.usage().last, before);
+    client
+        .write_all(b"GET /info HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    assert!(activity.usage().last > before);
 }
 
 #[tokio::test]
@@ -381,7 +502,7 @@ async fn a_client_that_leaves_a_silent_stream_ends_it() {
     read_to_end(&mut dockerd).await;
     eventually(
         "the abandoned events request is no longer in flight",
-        || activity.requests_in_flight() == 0,
+        || activity.usage().requests == 0,
     )
     .await;
 }

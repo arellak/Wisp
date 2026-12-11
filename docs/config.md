@@ -43,7 +43,13 @@ check = true
 channel = "stable"             # stable | beta
 ```
 
-With `engine.lazy_start = true`, the first connection to `\\.\pipe\wisp_engine` starts a stopped engine and is held until it is ready (at most `start_timeout` plus two minutes for an install or upgrade). With `false`, clients get HTTP 503 with "Wisp engine is stopped. Run `wisp start`."
+### Lazy start and idle shutdown
+
+With `engine.lazy_start = true`, the first request on `\\.\pipe\wisp_engine` starts a stopped engine and is held until it is ready. Clients that connect during the start wait for the same start. Each gives up after `start_timeout` (plus two minutes when the engine is not installed yet) with HTTP 503 and a JSON body `{"message": "Wisp engine did not start within 60s; …"}`; a failed start gives every waiting client a 503 with the reason, and the next request tries again. With `false`, clients get HTTP 503 with "Wisp engine is stopped. Run `wisp start`." The engine state (`starting`, `running`, …) is published over IPC.
+
+`GET /_ping` and `HEAD /_ping` do not start a stopped engine: once wispd has seen one real ping answer, it answers pings itself with dockerd's last headers (`Api-Version`, `Ostype`, …), so the docker CLI negotiates the API version as usual and the request after the ping starts the engine. IDEs that poll `/_ping` therefore do not start the engine, and pings do not count as use for idle shutdown. Only the very first ping after wispd starts, before any answer is known, starts the engine. `/version`, `/info` and every other request start it and wait.
+
+`engine.start_at_login = true` starts the engine when wispd starts.
 
 `engine.transport` picks how wispd reaches dockerd in the engine VM. `auto` uses Hyper-V sockets when the VM can be found and falls back to the stdio mux over the `wsl.exe` anchor otherwise (logged at start). `hvsocket` fails the start instead of falling back; `stdio` never tries Hyper-V sockets. Like the `[resources]` limits and `[docker.daemon]`, it is sent to the agent at each engine start, so a change applies on the next start or restart.
 
