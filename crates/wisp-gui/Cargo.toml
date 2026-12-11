@@ -31,6 +31,8 @@ slint = { version = "~1.19", default-features = false, features = [
     "unstable-winit-030",
 ] }
 serde_json.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = [
     "fs",
@@ -57,7 +59,6 @@ bollard = { version = "=0.22.0", default-features = false, features = ["http", "
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-tempfile.workspace = true
 wisp-doctor = { workspace = true, features = ["fixtures"] }
 tokio = { workspace = true, features = ["net", "test-util"] }
 

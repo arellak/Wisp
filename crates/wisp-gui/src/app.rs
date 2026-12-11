@@ -114,6 +114,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     if let Some(page) = options.page {
         app.set_page(navigation::ui_page(page));
     }
+    let files = crate::state::files::bind(&app, context.downloads_dir.clone());
     let closing = watch_close(&app);
 
     let launcher = options
@@ -138,6 +139,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         Channels {
             requests,
             detail: detail_commands,
+            files,
             compose: compose_commands,
             troubleshoot: troubleshoot_commands,
         },
@@ -252,6 +254,7 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
 struct Channels {
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
+    files: UnboundedReceiver<crate::state::files::Job>,
     compose: UnboundedReceiver<ComposeCommand>,
     troubleshoot: UnboundedReceiver<TroubleshootCommand>,
 }
@@ -306,6 +309,7 @@ fn spawn_services(
     let Channels {
         requests,
         detail,
+        files,
         compose: compose_commands,
         troubleshoot: troubleshoot_commands,
     } = channels;
@@ -322,6 +326,7 @@ fn spawn_services(
                     }),
                 };
                 let actions = actions(api.clone(), requests, running.clone(), sink.clone(), hooks);
+                let files = crate::state::files::run(api.clone(), files);
                 let details = {
                     let (api, running, sink) = (api.clone(), running.clone(), sink.clone());
                     async move {
@@ -353,6 +358,7 @@ fn spawn_services(
                     feed,
                     actions,
                     details,
+                    files,
                     compose,
                     troubleshoot,
                 );

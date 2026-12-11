@@ -6,6 +6,7 @@ import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { ContainerDetailHeader } from "../components/container-detail-header.slint";
 import { EmptyState } from "../components/empty-state.slint";
 import { EnvList } from "../components/env-list.slint";
+import { FileBrowser } from "../components/file-browser.slint";
 import { Icons } from "../components/icon.slint";
 import { JsonTree } from "../components/json-tree.slint";
 import { LogToolbar } from "../components/log-toolbar.slint";
@@ -74,7 +75,7 @@ export component ContainerDetailPage inherits Rectangle {
             }
         }
         Tabs {
-            tabs: ["Logs", "Inspect", "Environment (" + root.detail.env.length + ")", "Mounts and ports", "Stats"];
+            tabs: ["Logs", "Inspect", "Environment (" + root.detail.env.length + ")", "Mounts and ports", "Stats", "Files"];
             current <=> root.tab;
             changed(index) => {
                 root.tab-changed(index);
@@ -208,6 +209,7 @@ export component ContainerDetailPage inherits Rectangle {
                     }
                 }
             }
+            if root.tab == 5 && root.ready: FileBrowser { }
             if root.tab == 4 && root.ready && root.usage.length == 0: EmptyState {
                 icon: Icons.dashboard;
                 title: root.detail.can-exec ? "Waiting for the first sample" : "The container is not running";
