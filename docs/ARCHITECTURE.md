@@ -49,6 +49,15 @@ wisp CLI ───────────────────────�
         WSL2 VM ─ distro "wisp": wisp-agent ─▶ containerd + dockerd ─▶ containers   (cgroup /wisp)
 ```
 
+## Host path translation
+
+Linux `dockerd` cannot read `C:\src`, so the relay rewrites host paths in request bodies before forwarding them. The mapping rules, rejected forms, error messages and test matrix are in [research/path-translation.md](research/path-translation.md) (#18); the code follows that document.
+
+- `wisp_platform::host_path` parses each host-path form a Windows client sends into a typed `HostPath` (drive, WSL share, Linux path) or a `PathError` with the research's message. Parsing is backend-neutral.
+- The `HostPaths` trait maps a parsed `HostPath` to a guest path and a guest path back to a Windows path for display. `wisp_platform::wsl::WslHostPaths` maps drives to the distro's `[automount] root` (`/mnt/<drive>`), maps `\\wsl.localhost\wisp\…` into the distro and rejects other distros (#72). Another VM backend (#75) brings its own `HostPaths`.
+- `wisp_engine::rewrite` holds the Docker API side: `ApiRoute` matches `POST /containers/create`, `/volumes/create` and `/services/{create,{id}/update}` (any `/vX.Y` prefix); `PathRewriter` implements the `RequestRewriter` trait and rewrites `HostConfig.Binds`, bind `Mounts[].Source`, `local` volume `device` options with `o=bind`, and swarm service mounts. Failures are a `RewriteError` that renders as a Docker-style `400 {"message": …}`. The relay (#26) calls `rewrite_body` for matching routes.
+- Responses are not rewritten (research §9); translation is idempotent, so inspect output fed back into create still works.
+
 ## Engine lifecycle
 
 `NotInstalled → Stopped → Starting → Running → Stopping → Stopped`, plus `Failed(reason)`.
