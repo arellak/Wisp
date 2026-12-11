@@ -1,96 +1,47 @@
-//! Tray icons drawn in code at the size the notification area asks for, so they stay sharp at
-//! every scale without shipping image files.
-
+//! The build script rasterizes the six SVGs. Only pixel data ships in wispd.
+use super::view::IconKind;
 use wisp_platform::tray::IconImage;
 
-use super::view::IconKind;
+const SIDE: u32 = 64;
+type Raster = [u8; (SIDE * SIDE * 4) as usize];
 
-type Rgb = [f32; 3];
-
-const GREEN: Rgb = [0.18, 0.63, 0.26];
-const AMBER: Rgb = [0.86, 0.60, 0.13];
-const GRAY: Rgb = [0.55, 0.58, 0.62];
-const RED: Rgb = [0.85, 0.21, 0.20];
-const WHITE: Rgb = [1.0, 1.0, 1.0];
-
-const SAMPLES: u32 = 4;
-const RADIUS: f32 = 0.44;
-const STROKE: f32 = 0.13;
-const DOT: f32 = 0.17;
-
-#[derive(Debug, Clone, Copy)]
-enum Shape {
-    Disc(f32),
-    Ring,
-    /// From the upper right to the lower left, across the ring.
-    Slash,
-    /// A vertical bar and a dot below it.
-    Exclamation,
-}
-
-impl Shape {
-    /// `x` and `y` run from -0.5 to 0.5 around the center.
-    fn covers(self, x: f32, y: f32) -> bool {
-        let distance = x.hypot(y);
-        match self {
-            Self::Disc(radius) => distance <= radius,
-            Self::Ring => (RADIUS - STROKE..=RADIUS).contains(&distance),
-            Self::Slash => {
-                let along = (x - y) / std::f32::consts::SQRT_2;
-                let across = (x + y) / std::f32::consts::SQRT_2;
-                across.abs() <= STROKE / 2.0 && along.abs() <= RADIUS
-            }
-            Self::Exclamation => {
-                let bar = x.abs() <= 0.06 && (-0.26..=0.08).contains(&y);
-                let dot = x.hypot(y - 0.2) <= 0.07;
-                bar || dot
-            }
-        }
-    }
-}
-
-fn layers(kind: IconKind) -> &'static [(Shape, Rgb)] {
+fn raster(kind: IconKind) -> &'static Raster {
     match kind {
-        IconKind::Running => &[(Shape::Disc(RADIUS), GREEN)],
-        IconKind::Starting => &[(Shape::Ring, AMBER), (Shape::Disc(DOT), AMBER)],
-        IconKind::Stopping => &[(Shape::Ring, AMBER)],
-        IconKind::Stopped => &[(Shape::Ring, GRAY)],
-        IconKind::NotInstalled => &[(Shape::Ring, GRAY), (Shape::Slash, GRAY)],
-        IconKind::Failed => &[(Shape::Disc(RADIUS), RED), (Shape::Exclamation, WHITE)],
+        IconKind::Running => include_bytes!(concat!(env!("OUT_DIR"), "/running.rgba")),
+        IconKind::Starting => include_bytes!(concat!(env!("OUT_DIR"), "/starting.rgba")),
+        IconKind::Stopping => include_bytes!(concat!(env!("OUT_DIR"), "/stopping.rgba")),
+        IconKind::Stopped => include_bytes!(concat!(env!("OUT_DIR"), "/stopped.rgba")),
+        IconKind::NotInstalled => include_bytes!(concat!(env!("OUT_DIR"), "/not-installed.rgba")),
+        IconKind::Failed => include_bytes!(concat!(env!("OUT_DIR"), "/failed.rgba")),
     }
 }
 
 pub fn render(kind: IconKind, size: u32) -> IconImage {
-    let layers = layers(kind);
+    let source = raster(kind);
     let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    let step = 1.0 / (size * SAMPLES) as f32;
-    for py in 0..size {
-        for px in 0..size {
-            let mut color = [0.0f32; 3];
-            let mut covered = 0u32;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let x = (px * SAMPLES + sx) as f32 * step + step / 2.0 - 0.5;
-                    let y = (py * SAMPLES + sy) as f32 * step + step / 2.0 - 0.5;
-                    if let Some((_, rgb)) =
-                        layers.iter().rev().find(|(shape, _)| shape.covers(x, y))
-                    {
-                        covered += 1;
-                        for (sum, channel) in color.iter_mut().zip(rgb) {
-                            *sum += channel;
-                        }
+    let range = |pixel: u32| {
+        let start = pixel * SIDE / size;
+        start..((pixel + 1) * SIDE / size).max(start + 1)
+    };
+    for y in 0..size {
+        for x in 0..size {
+            // Average premultiplied samples first, then return straight RGBA to the shell.
+            let mut sum = [0u32; 4];
+            let mut samples = 0;
+            for sy in range(y) {
+                for sx in range(x) {
+                    let offset = ((sy * SIDE + sx) * 4) as usize;
+                    for (channel, byte) in sum.iter_mut().zip(&source[offset..offset + 4]) {
+                        *channel += u32::from(*byte);
                     }
+                    samples += 1;
                 }
             }
-            if covered == 0 {
-                rgba.extend_from_slice(&[0, 0, 0, 0]);
-                continue;
+            let alpha = sum[3];
+            for channel in &sum[..3] {
+                rgba.push(((channel * 255 + alpha / 2) / alpha.max(1)) as u8);
             }
-            let to_byte = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
-            for channel in color {
-                rgba.push(to_byte(channel / covered as f32));
-            }
-            rgba.push(to_byte(covered as f32 / (SAMPLES * SAMPLES) as f32));
+            rgba.push(((alpha + samples / 2) / samples) as u8);
         }
     }
     IconImage { size, rgba }
@@ -117,7 +68,7 @@ mod tests {
     #[test]
     fn icons_have_the_requested_size_and_transparent_corners() {
         for kind in KINDS {
-            for size in [16, 20, 24, 32] {
+            for size in [16, 20, 24, 27, 32, 48, 64, 80] {
                 let image = render(kind, size);
                 assert_eq!(image.rgba.len(), (size * size * 4) as usize);
                 assert_eq!(pixel(&image, 0, 0)[3], 0, "{kind:?} at {size}px");

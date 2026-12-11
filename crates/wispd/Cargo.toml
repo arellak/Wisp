@@ -26,6 +26,9 @@ wisp-engine.workspace = true
 wisp-ipc.workspace = true
 wisp-platform.workspace = true
 
+[build-dependencies]
+resvg = { version = "0.49", default-features = false }
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "test-util", "time"] }
