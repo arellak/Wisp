@@ -6,6 +6,7 @@ use wisp_core::{
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_gui::app::{self, Options};
+use wisp_ipc::docker_pipe::DEFAULT_DOCKER_PIPE;
 
 #[derive(Parser)]
 #[command(version, about = "Wisp desktop app")]
@@ -13,6 +14,9 @@ struct Args {
     /// Connect to wispd under this control endpoint name instead of the per-user default
     #[arg(long, env = "WISP_IPC_ENDPOINT", hide = true)]
     endpoint: Option<String>,
+    /// Read Docker resources from \\.\pipe\<name> instead of wisp_engine
+    #[arg(long, env = "WISP_DOCKER_PIPE", default_value = DEFAULT_DOCKER_PIPE, hide = true)]
+    docker_pipe: String,
     /// Do not start wispd when it is not running
     #[arg(long)]
     no_start_daemon: bool,
@@ -30,6 +34,7 @@ fn main() -> anyhow::Result<()> {
     app::run(Options {
         paths,
         endpoint: args.endpoint,
+        docker_pipe: args.docker_pipe,
         start_daemon: !args.no_start_daemon,
     })?;
     Ok(())

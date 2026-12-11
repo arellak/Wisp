@@ -1,7 +1,14 @@
+import { ListView } from "std-widgets.slint";
+import { ImageRow } from "../types.slint";
+import { ImageCells } from "../components/image-cells.slint";
+import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 
 export component ImagesPage inherits ResourcePage {
+    in property <[ImageRow]> rows;
+    callback row-clicked(index: int, ctrl: bool, shift: bool);
+
     title: "Images";
     subtitle: "Images stored in the engine";
     icon: Icons.images;
@@ -10,7 +17,24 @@ export component ImagesPage inherits ResourcePage {
         { title: "Repository", width: 260px, sortable: true },
         { title: "Tag", width: 140px, sortable: true },
         { title: "Image ID", width: 140px, sortable: false },
-        { title: "Created", width: 140px, sortable: true },
+        { title: "Created", width: 160px, sortable: true },
         { title: "Size", width: 100px, sortable: true },
     ];
+    count: root.rows.length;
+
+    if root.rows.length > 0: ListView {
+        vertical-stretch: 1;
+        for row[i] in root.rows: DataTableRow {
+            index: i;
+            selected: row.selected;
+            label: row.repository + ":" + row.tag;
+            clicked(index, ctrl, shift) => {
+                root.row-clicked(index, ctrl, shift);
+            }
+            ImageCells {
+                item: row;
+                columns: root.columns;
+            }
+        }
+    }
 }

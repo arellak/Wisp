@@ -14,7 +14,11 @@ use wisp_ipc::{Client, ClientError, Endpoint, Event, LogLine, PeerInfo, Topic};
 
 use crate::{
     services::daemon::DaemonLauncher,
-    state::{Connection, Offline, OfflineReason, window},
+    state::{
+        Connection, Offline, OfflineReason,
+        resources::{Change, FeedStatus},
+        window,
+    },
 };
 
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
@@ -54,6 +58,8 @@ pub enum Update {
         message: String,
     },
     Log(LogLine),
+    Feed(FeedStatus),
+    Resources(Vec<Change>),
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;

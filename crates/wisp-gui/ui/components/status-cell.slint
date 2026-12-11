@@ -1,0 +1,21 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { StatusBadge } from "status-badge.slint";
+
+export component StatusCell inherits Rectangle {
+    in property <string> text;
+    in property <StatusTone> tone;
+
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-s;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            StatusBadge {
+                text: root.text;
+                tone: root.tone;
+            }
+        }
+    }
+}

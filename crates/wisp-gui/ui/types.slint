@@ -52,3 +52,59 @@ export struct LogLine {
     bgs: [LogSpan],
     hits: [LogSpan],
 }
+
+export enum FeedPhase { idle, loading, live, reconnecting }
+
+export enum ResourceKind { containers, images, volumes, networks, compose }
+
+export struct ResourceFeed {
+    phase: FeedPhase,
+    message: string,
+}
+
+export struct ContainerRow {
+    id: string,
+    name: string,
+    image: string,
+    state: string,
+    tone: StatusTone,
+    status: string,
+    ports: string,
+    project: string,
+    selected: bool,
+}
+
+export struct ImageRow {
+    id: string,
+    repository: string,
+    tag: string,
+    short-id: string,
+    created: string,
+    size: string,
+    selected: bool,
+}
+
+export struct VolumeRow {
+    name: string,
+    driver: string,
+    project: string,
+    selected: bool,
+}
+
+export struct NetworkRow {
+    id: string,
+    name: string,
+    driver: string,
+    scope: string,
+    project: string,
+    selected: bool,
+}
+
+export struct ComposeRow {
+    name: string,
+    status: string,
+    tone: StatusTone,
+    containers: string,
+    config-files: string,
+    selected: bool,
+}

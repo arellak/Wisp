@@ -7,13 +7,20 @@ use std::{
 };
 
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{
+    mpsc::{UnboundedSender, unbounded_channel},
+    watch,
+};
 use tracing::{debug, warn};
-use wisp_core::{Config, Paths, config::WindowGeometry};
+use wisp_core::{Config, EngineState, Paths, config::WindowGeometry};
 use wisp_ipc::{Endpoint, EndpointError};
 
 use crate::{
-    services::{Command, DaemonLauncher, EngineAction, IpcOptions, Sink, ipc},
+    services::{
+        Command, DaemonLauncher, EngineAction, IpcOptions, Sink, Update,
+        docker::{self, BollardApi, FeedOptions},
+        ipc,
+    },
     state::{
         LogModel, StoreContext, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
@@ -38,6 +45,7 @@ pub enum GuiError {
 pub struct Options {
     pub paths: Paths,
     pub endpoint: Option<String>,
+    pub docker_pipe: String,
     pub start_daemon: bool,
 }
 
@@ -72,13 +80,14 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         })
         .flatten()
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
-    let commands = spawn_ipc(
+    let commands = spawn_services(
         IpcOptions {
             endpoint,
             launcher,
             config_file,
             retry_interval: RETRY_INTERVAL,
         },
+        &options.docker_pipe,
         ui_sink(&app, context),
     )?;
     wire_callbacks(&app, &commands);
@@ -162,14 +171,47 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
     })
 }
 
-fn spawn_ipc(options: IpcOptions, sink: Sink) -> Result<UnboundedSender<Command>, GuiError> {
+/// Runs the wispd client and the Docker feed on one background thread. The feed follows the
+/// engine state that wispd reports, so it only talks to the Docker API while the engine runs.
+fn spawn_services(
+    options: IpcOptions,
+    docker_pipe: &str,
+    sink: Sink,
+) -> Result<UnboundedSender<Command>, GuiError> {
     let (commands, receiver) = unbounded_channel();
+    let (engine_running, running) = watch::channel(false);
+    let ipc_sink: Sink = {
+        let sink = sink.clone();
+        Arc::new(move |update| {
+            if let Update::Connection(connection) = &update {
+                let now = connection.engine() == Some(&EngineState::Running);
+                engine_running.send_if_modified(|was| std::mem::replace(was, now) != now);
+            }
+            sink(update);
+        })
+    };
+    let api = match BollardApi::for_pipe(docker_pipe) {
+        Ok(api) => Some(api),
+        Err(error) => {
+            warn!(error = %error, "cannot use the Docker API, the resource lists stay empty");
+            None
+        }
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
-        .spawn(move || runtime.block_on(ipc::run(options, receiver, sink)))?;
+        .spawn(move || {
+            runtime.block_on(async move {
+                let feed = async move {
+                    if let Some(api) = api {
+                        docker::feed::run(api, FeedOptions::default(), running, sink).await;
+                    }
+                };
+                tokio::join!(ipc::run(options, receiver, ipc_sink), feed);
+            });
+        })?;
     Ok(commands)
 }
 

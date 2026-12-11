@@ -3,7 +3,7 @@
 use std::{collections::HashSet, path::Path, rc::Rc};
 
 use slint::{
-    ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel,
+    ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel,
     platform::{
         Platform, WindowAdapter,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -13,14 +13,29 @@ use wisp_core::{Config, EngineState};
 use wisp_gui::{
     app::build_window,
     services::Update,
-    state::{Connection, StoreContext, store},
-    ui::{AppWindow, EnginePhase, Page, Theme, ThemePreference},
+    state::{
+        Connection, StoreContext,
+        resources::{
+            Change, ComposeLabels, Container, ContainerState, FeedStatus, Image, Network,
+            PortMapping, Protocol, Snapshot, Volume,
+        },
+        store,
+    },
+    ui::{AppWindow, EnginePhase, Page, ResourceKind, Theme, ThemePreference},
 };
 
 const WIDTH: u32 = 1180;
 const HEIGHT: u32 = 720;
 const GALLERY_HEIGHT: u32 = 2400;
 const SNAPSHOT_DIR_ENV: &str = "WISP_GUI_SNAPSHOT_DIR";
+
+const RESOURCE_PAGES: [Page; 5] = [
+    Page::Containers,
+    Page::Compose,
+    Page::Images,
+    Page::Volumes,
+    Page::Networks,
+];
 
 const PAGES: [Page; 9] = [
     Page::Dashboard,
@@ -128,6 +143,54 @@ fn context() -> StoreContext {
     }
 }
 
+fn sample_snapshot() -> Snapshot {
+    let containers = (0..40)
+        .map(|i| Container {
+            id: format!("{i:064x}"),
+            name: format!("shop-web-{i}"),
+            image: "nginx:1.27".to_owned(),
+            state: if i % 3 == 0 {
+                ContainerState::Exited
+            } else {
+                ContainerState::Running
+            },
+            status: "Up 5 minutes".to_owned(),
+            created: 0,
+            ports: vec![PortMapping {
+                public: Some(8000 + i),
+                private: 80,
+                protocol: Protocol::Tcp,
+            }],
+            compose: Some(ComposeLabels {
+                project: format!("shop{}", i % 4),
+                service: Some("web".to_owned()),
+                config_files: Some(r"C:\shop\compose.yaml".to_owned()),
+            }),
+        })
+        .collect();
+    Snapshot {
+        containers,
+        images: vec![Image {
+            id: format!("sha256:{:064x}", 7),
+            tags: vec!["nginx:1.27".to_owned(), "nginx:latest".to_owned()],
+            created: 0,
+            size: 192_000_000,
+        }],
+        volumes: vec![Volume {
+            name: "shop_data".to_owned(),
+            driver: "local".to_owned(),
+            project: Some("shop".to_owned()),
+        }],
+        networks: vec![Network {
+            id: "n1".to_owned(),
+            name: "bridge".to_owned(),
+            driver: "bridge".to_owned(),
+            scope: "local".to_owned(),
+            project: None,
+        }],
+    }
+}
+
 fn start(app: &AppWindow, context: &StoreContext, engine: EngineState) {
     store::apply(
         app,
@@ -205,7 +268,42 @@ fn renders_every_page_in_light_and_dark() {
 
     start(&app, &context, EngineState::Running);
     assert!(app.get_engine().can_stop);
+    for page in RESOURCE_PAGES {
+        app.set_page(page);
+        check(
+            &render(&window),
+            &format!("{page:?}-loading").to_lowercase(),
+            snapshots.as_deref(),
+        );
+    }
+
+    store::apply(&app, &context, Update::Feed(FeedStatus::Live));
+    store::apply(
+        &app,
+        &context,
+        Update::Resources(vec![Change::Reset(Box::new(sample_snapshot()))]),
+    );
+    assert_eq!(app.get_containers().row_count(), 40);
+    assert_eq!(app.get_images().row_count(), 2);
+    assert_eq!(app.get_compose_projects().row_count(), 4);
+    for page in RESOURCE_PAGES {
+        app.set_page(page);
+        check(
+            &render(&window),
+            &format!("{page:?}-rows").to_lowercase(),
+            snapshots.as_deref(),
+        );
+    }
+
     app.set_page(Page::Containers);
+    app.invoke_resource_clicked(ResourceKind::Containers, 1, false, false);
+    assert!(app.get_containers().row_data(1).unwrap().selected);
+    store::apply(
+        &app,
+        &context,
+        Update::Resources(vec![Change::ContainerRemoved(format!("{:064x}", 0))]),
+    );
+    assert_eq!(app.get_containers().row_count(), 39);
     render(&window);
 
     app.hide().unwrap();

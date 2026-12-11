@@ -1,0 +1,26 @@
+import { ColumnDef, NetworkRow } from "../types.slint";
+import { TextCell } from "data-table.slint";
+
+export component NetworkCells inherits HorizontalLayout {
+    in property <NetworkRow> item;
+    in property <[ColumnDef]> columns;
+
+    TextCell {
+        width: root.columns[0].width;
+        text: root.item.name;
+    }
+    TextCell {
+        width: root.columns[1].width;
+        text: root.item.driver;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[2].width;
+        text: root.item.scope;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[3].width;
+        text: root.item.project;
+    }
+}

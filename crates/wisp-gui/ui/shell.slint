@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "theme.slint";
-import { ButtonKind, EnginePhase, EngineStatus, KeyValue, LogLine, NavEntry, Page, ToastData } from "types.slint";
+import { ButtonKind, ComposeRow, ContainerRow, EnginePhase, EngineStatus, FeedPhase, ImageRow, KeyValue, LogLine, NavEntry, NetworkRow, Page, ResourceFeed, ResourceKind, ToastData, VolumeRow } from "types.slint";
 import { AppHeader } from "components/app-header.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
@@ -36,12 +36,19 @@ export component AppWindow inherits Window {
     in property <[KeyValue]> about;
     in property <[LogLine]> log-lines;
     in property <[LogLine]> sample-log-lines;
+    in property <ResourceFeed> resource-feed: { phase: FeedPhase.idle, message: "" };
+    in property <[ContainerRow]> containers;
+    in property <[ImageRow]> images;
+    in property <[VolumeRow]> volumes;
+    in property <[NetworkRow]> networks;
+    in property <[ComposeRow]> compose-projects;
     in-out property <Page> page: Page.dashboard;
     in-out property <int> settings-tab;
 
     callback retry-connection();
     callback start-engine();
     callback stop-engine();
+    callback resource-clicked(kind: ResourceKind, index: int, ctrl: bool, shift: bool);
 
     property <bool> confirm-stop;
     property <bool> toast-open;
@@ -132,30 +139,55 @@ export component AppWindow inherits Window {
                 }
                 if root.page == Page.containers: ContainersPage {
                     engine: root.engine;
+                    feed: root.resource-feed;
+                    rows: root.containers;
+                    row-clicked(index, ctrl, shift) => {
+                        root.resource-clicked(ResourceKind.containers, index, ctrl, shift);
+                    }
                     start-engine => {
                         root.start-engine();
                     }
                 }
                 if root.page == Page.compose: ComposePage {
                     engine: root.engine;
+                    feed: root.resource-feed;
+                    rows: root.compose-projects;
+                    row-clicked(index, ctrl, shift) => {
+                        root.resource-clicked(ResourceKind.compose, index, ctrl, shift);
+                    }
                     start-engine => {
                         root.start-engine();
                     }
                 }
                 if root.page == Page.images: ImagesPage {
                     engine: root.engine;
+                    feed: root.resource-feed;
+                    rows: root.images;
+                    row-clicked(index, ctrl, shift) => {
+                        root.resource-clicked(ResourceKind.images, index, ctrl, shift);
+                    }
                     start-engine => {
                         root.start-engine();
                     }
                 }
                 if root.page == Page.volumes: VolumesPage {
                     engine: root.engine;
+                    feed: root.resource-feed;
+                    rows: root.volumes;
+                    row-clicked(index, ctrl, shift) => {
+                        root.resource-clicked(ResourceKind.volumes, index, ctrl, shift);
+                    }
                     start-engine => {
                         root.start-engine();
                     }
                 }
                 if root.page == Page.networks: NetworksPage {
                     engine: root.engine;
+                    feed: root.resource-feed;
+                    rows: root.networks;
+                    row-clicked(index, ctrl, shift) => {
+                        root.resource-clicked(ResourceKind.networks, index, ctrl, shift);
+                    }
                     start-engine => {
                         root.start-engine();
                     }

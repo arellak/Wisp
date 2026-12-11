@@ -1,0 +1,49 @@
+use std::{future::Future, pin::Pin, time::SystemTime};
+
+use futures_util::Stream;
+
+use super::events::DockerEvent;
+use crate::state::resources::{Container, Image, Network, Snapshot, Volume};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error(transparent)]
+    Docker(#[from] bollard::errors::Error),
+    #[error("the Docker events stream ended")]
+    StreamEnded,
+}
+
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<DockerEvent, ApiError>>>>;
+
+/// The Docker Engine API calls the GUI makes. Implemented over bollard in [`super::BollardApi`].
+pub trait DockerApi {
+    /// Lists all containers, or only those with the given IDs.
+    fn containers(
+        &self,
+        ids: Option<&[String]>,
+    ) -> impl Future<Output = Result<Vec<Container>, ApiError>>;
+
+    fn images(&self) -> impl Future<Output = Result<Vec<Image>, ApiError>>;
+
+    fn volumes(&self) -> impl Future<Output = Result<Vec<Volume>, ApiError>>;
+
+    fn networks(&self) -> impl Future<Output = Result<Vec<Network>, ApiError>>;
+
+    /// Streams container, image, volume and network events, replaying those since `since`.
+    fn events(&self, since: SystemTime) -> EventStream;
+}
+
+pub async fn snapshot(api: &impl DockerApi) -> Result<Snapshot, ApiError> {
+    let (containers, images, volumes, networks) = tokio::try_join!(
+        api.containers(None),
+        api.images(),
+        api.volumes(),
+        api.networks(),
+    )?;
+    Ok(Snapshot {
+        containers,
+        images,
+        volumes,
+        networks,
+    })
+}

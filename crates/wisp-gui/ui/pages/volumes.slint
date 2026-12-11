@@ -1,15 +1,38 @@
+import { ListView } from "std-widgets.slint";
+import { VolumeRow } from "../types.slint";
+import { VolumeCells } from "../components/volume-cells.slint";
+import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 
 export component VolumesPage inherits ResourcePage {
+    in property <[VolumeRow]> rows;
+    callback row-clicked(index: int, ctrl: bool, shift: bool);
+
     title: "Volumes";
-    subtitle: "Named volumes and their usage";
+    subtitle: "Named volumes";
     icon: Icons.volumes;
     noun: "volumes";
     columns: [
-        { title: "Name", width: 300px, sortable: true },
+        { title: "Name", width: 320px, sortable: true },
         { title: "Driver", width: 120px, sortable: true },
-        { title: "Used by", width: 200px, sortable: false },
-        { title: "Size", width: 100px, sortable: true },
+        { title: "Compose project", width: 200px, sortable: true },
     ];
+    count: root.rows.length;
+
+    if root.rows.length > 0: ListView {
+        vertical-stretch: 1;
+        for row[i] in root.rows: DataTableRow {
+            index: i;
+            selected: row.selected;
+            label: row.name;
+            clicked(index, ctrl, shift) => {
+                root.row-clicked(index, ctrl, shift);
+            }
+            VolumeCells {
+                item: row;
+                columns: root.columns;
+            }
+        }
+    }
 }

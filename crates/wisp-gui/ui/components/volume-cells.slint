@@ -1,0 +1,22 @@
+import { ColumnDef, VolumeRow } from "../types.slint";
+import { TextCell } from "data-table.slint";
+
+export component VolumeCells inherits HorizontalLayout {
+    in property <VolumeRow> item;
+    in property <[ColumnDef]> columns;
+
+    TextCell {
+        width: root.columns[0].width;
+        text: root.item.name;
+        mono: true;
+    }
+    TextCell {
+        width: root.columns[1].width;
+        text: root.item.driver;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[2].width;
+        text: root.item.project;
+    }
+}

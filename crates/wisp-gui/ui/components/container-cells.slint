@@ -1,0 +1,33 @@
+import { ColumnDef, ContainerRow } from "../types.slint";
+import { TextCell } from "data-table.slint";
+import { StatusCell } from "status-cell.slint";
+
+export component ContainerCells inherits HorizontalLayout {
+    in property <ContainerRow> item;
+    in property <[ColumnDef]> columns;
+
+    TextCell {
+        width: root.columns[0].width;
+        text: root.item.name;
+    }
+    TextCell {
+        width: root.columns[1].width;
+        text: root.item.image;
+        mono: true;
+    }
+    StatusCell {
+        width: root.columns[2].width;
+        text: root.item.state;
+        tone: root.item.tone;
+    }
+    TextCell {
+        width: root.columns[3].width;
+        text: root.item.status;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[4].width;
+        text: root.item.ports;
+        mono: true;
+    }
+}

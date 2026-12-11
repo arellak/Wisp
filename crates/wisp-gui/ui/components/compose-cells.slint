@@ -1,0 +1,29 @@
+import { ColumnDef, ComposeRow } from "../types.slint";
+import { TextCell } from "data-table.slint";
+import { StatusCell } from "status-cell.slint";
+
+export component ComposeCells inherits HorizontalLayout {
+    in property <ComposeRow> item;
+    in property <[ColumnDef]> columns;
+
+    TextCell {
+        width: root.columns[0].width;
+        text: root.item.name;
+    }
+    StatusCell {
+        width: root.columns[1].width;
+        text: root.item.status;
+        tone: root.item.tone;
+    }
+    TextCell {
+        width: root.columns[2].width;
+        text: root.item.containers;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[3].width;
+        text: root.item.config-files;
+        mono: true;
+        muted: true;
+    }
+}

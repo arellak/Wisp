@@ -1,17 +1,40 @@
+import { ListView } from "std-widgets.slint";
+import { ContainerRow } from "../types.slint";
+import { ContainerCells } from "../components/container-cells.slint";
+import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 
 export component ContainersPage inherits ResourcePage {
+    in property <[ContainerRow]> rows;
+    callback row-clicked(index: int, ctrl: bool, shift: bool);
+
     title: "Containers";
     subtitle: "Running and stopped containers";
     icon: Icons.containers;
     noun: "containers";
     columns: [
-        { title: "Name", width: 240px, sortable: true },
+        { title: "Name", width: 220px, sortable: true },
         { title: "Image", width: 220px, sortable: true },
-        { title: "Status", width: 140px, sortable: true },
-        { title: "Ports", width: 160px, sortable: false },
-        { title: "CPU", width: 80px, sortable: true },
-        { title: "Memory", width: 100px, sortable: true },
+        { title: "State", width: 130px, sortable: true },
+        { title: "Status", width: 200px, sortable: false },
+        { title: "Ports", width: 180px, sortable: false },
     ];
+    count: root.rows.length;
+
+    if root.rows.length > 0: ListView {
+        vertical-stretch: 1;
+        for row[i] in root.rows: DataTableRow {
+            index: i;
+            selected: row.selected;
+            label: row.name + ", " + row.state;
+            clicked(index, ctrl, shift) => {
+                root.row-clicked(index, ctrl, shift);
+            }
+            ContainerCells {
+                item: row;
+                columns: root.columns;
+            }
+        }
+    }
 }

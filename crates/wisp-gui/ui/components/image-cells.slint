@@ -1,0 +1,31 @@
+import { ColumnDef, ImageRow } from "../types.slint";
+import { TextCell } from "data-table.slint";
+
+export component ImageCells inherits HorizontalLayout {
+    in property <ImageRow> item;
+    in property <[ColumnDef]> columns;
+
+    TextCell {
+        width: root.columns[0].width;
+        text: root.item.repository;
+    }
+    TextCell {
+        width: root.columns[1].width;
+        text: root.item.tag;
+    }
+    TextCell {
+        width: root.columns[2].width;
+        text: root.item.short-id;
+        mono: true;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[3].width;
+        text: root.item.created;
+        muted: true;
+    }
+    TextCell {
+        width: root.columns[4].width;
+        text: root.item.size;
+    }
+}

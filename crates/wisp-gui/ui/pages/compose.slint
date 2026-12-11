@@ -1,15 +1,39 @@
+import { ListView } from "std-widgets.slint";
+import { ComposeRow } from "../types.slint";
+import { ComposeCells } from "../components/compose-cells.slint";
+import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 
 export component ComposePage inherits ResourcePage {
+    in property <[ComposeRow]> rows;
+    callback row-clicked(index: int, ctrl: bool, shift: bool);
+
     title: "Compose";
     subtitle: "Compose projects";
     icon: Icons.compose;
     noun: "Compose projects";
     columns: [
-        { title: "Project", width: 260px, sortable: true },
+        { title: "Project", width: 240px, sortable: true },
         { title: "Status", width: 160px, sortable: true },
-        { title: "Services", width: 120px, sortable: true },
-        { title: "Config file", width: 320px, sortable: false },
+        { title: "Containers", width: 120px, sortable: true },
+        { title: "Config files", width: 360px, sortable: false },
     ];
+    count: root.rows.length;
+
+    if root.rows.length > 0: ListView {
+        vertical-stretch: 1;
+        for row[i] in root.rows: DataTableRow {
+            index: i;
+            selected: row.selected;
+            label: row.name + ", " + row.status;
+            clicked(index, ctrl, shift) => {
+                root.row-clicked(index, ctrl, shift);
+            }
+            ComposeCells {
+                item: row;
+                columns: root.columns;
+            }
+        }
+    }
 }
