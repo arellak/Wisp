@@ -166,7 +166,7 @@ pub(super) async fn loopback(docker: &Docker) {
 pub(super) async fn check(docker: &Docker, mode: &str) {
     assert!(
         matches!(mode, "nat" | "mirrored"),
-        "set WISP_TEST_PORT_MATRIX to the host's actual mode (nat or mirrored)"
+        "set WISP_TEST_PORT_MATRIX to the host's actual mode (nat or mirrored)",
     );
     tokio::task::block_in_place(|| docker.run(&["pull", "python:3-alpine"]));
     let mut failures = Vec::new();
@@ -188,11 +188,11 @@ fn only_probe_the_exact_requested_mapping_over_loopback() {
     let any = "0.0.0.0".parse().unwrap();
     assert_eq!(
         target("0.0.0.0:1234", any).unwrap(),
-        "127.0.0.1:1234".parse().unwrap()
+        "127.0.0.1:1234".parse().unwrap(),
     );
     assert_eq!(
         target("[::]:4567", "::".parse().unwrap()).unwrap(),
-        "[::1]:4567".parse().unwrap()
+        "[::1]:4567".parse().unwrap(),
     );
     for bad in [
         "127.0.0.1:1234",

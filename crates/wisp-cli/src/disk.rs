@@ -354,13 +354,13 @@ mod tests {
         let text = render_usage(&report(), Painter::plain());
         assert!(
             text.contains("3GiB allocated, file size 12GiB (sparse)"),
-            "{text}"
+            "{text}",
         );
         assert!(text.contains(r"Drive C:\"), "{text}");
         assert!(text.contains("2560MiB used, 900GiB free"), "{text}");
         assert!(
             text.contains("5 (2 active), 2GiB, 1GiB reclaimable"),
-            "{text}"
+            "{text}",
         );
         assert!(
             text.contains("warning: only 4GiB free on the drive (Wisp warns below 10GiB)"),
@@ -398,7 +398,7 @@ mod tests {
         };
         let text = render_compact(&compact, Painter::plain());
         assert!(
-            text.starts_with("Compacted. 7GiB released (compacted with wsl --manage --compact)")
+            text.starts_with("Compacted. 7GiB released (compacted with wsl --manage --compact)"),
         );
         assert!(text.contains("still not sparse"), "{text}");
     }

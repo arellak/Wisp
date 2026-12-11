@@ -62,7 +62,7 @@ async fn full_screen_exec_and_resize() {
     assert!(
         !cli::is_registered(&DistroName::new(&pipe).unwrap())
             .await
-            .unwrap()
+            .unwrap(),
     );
     let (_guard, client) = engine(&pipe, &pipe, &tarball).await;
     let docker = Docker::connect_with_named_pipe(

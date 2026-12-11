@@ -106,7 +106,7 @@ fn route(config: &mut DockerConfig, key: &str) -> Result<()> {
         auth.as_object_mut().ok_or(CONFIG)?.retain(|field, _| {
             !matches!(
                 field.to_ascii_lowercase().as_str(),
-                "auth" | "username" | "password" | "identitytoken" | "registrytoken"
+                "auth" | "username" | "password" | "identitytoken" | "registrytoken",
             )
         });
     }
@@ -287,7 +287,7 @@ mod tests {
             list.iter()
                 .map(|e| (e.name.as_str(), e.managed))
                 .collect::<Vec<_>>(),
-            [("a", false), ("b", true), ("c", true)]
+            [("a", false), ("b", true), ("c", true)],
         );
         assert!(entries(&config, b"broken").is_err());
     }
@@ -315,19 +315,19 @@ mod tests {
                 "--username",
                 "user",
                 "registry.example.com"
-            ]
+            ],
         );
         assert!(
             cmd.get_envs()
-                .any(|(key, value)| key == "DOCKER_CONFIG" && value == Some(dir.as_os_str()))
+                .any(|(key, value)| key == "DOCKER_CONFIG" && value == Some(dir.as_os_str())),
         );
         assert!(
             cmd.get_envs()
-                .any(|(key, value)| key == "PATH" && value == Some(client.bin.as_os_str()))
+                .any(|(key, value)| key == "PATH" && value == Some(client.bin.as_os_str())),
         );
         assert!(
             cmd.get_envs()
-                .any(|(key, value)| key == "DOCKER_CONTEXT" && value.is_none())
+                .any(|(key, value)| key == "DOCKER_CONTEXT" && value.is_none()),
         );
     }
 
@@ -384,7 +384,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(
             saved,
-            json!({"auths":{"other":{}},"credsStore":"desktop","credHelpers":{"old":"pass","private.example.com":"wincred"}})
+            json!({"auths":{"other":{}},"credsStore":"desktop","credHelpers":{"old":"pass","private.example.com":"wincred"}}),
         );
     }
 }

@@ -35,13 +35,13 @@ pub fn repair<K: RunKey>(autostart: &Autostart<K>, wanted: bool) {
             info!(
                 previous,
                 command = autostart.command(),
-                "updated the login entry"
+                "updated the login entry",
             );
         }
         Ok(Repair::Removed { previous }) => {
             info!(
                 previous,
-                "removed the login entry, general.start_at_login is off"
+                "removed the login entry, general.start_at_login is off",
             );
         }
         Err(e) => warn!(error = %e, "cannot check the login entry"),
@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(
             key.command_of("Wisp"),
             None,
-            "a start never creates the entry"
+            "a start never creates the entry",
         );
 
         config_tx.send_modify(|c| c.general.notifications = false);
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(
             key.command_of("Wisp"),
             None,
-            "other settings do not register it"
+            "other settings do not register it",
         );
 
         config_tx.send_modify(|c| c.general.start_at_login = false);

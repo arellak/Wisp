@@ -243,7 +243,7 @@ mod tests {
         ));
         let cli = Cli::try_parse_from(["wisp", "disk", "move", r"D:\Wisp Data"]).unwrap();
         assert!(
-            matches!(cli.command, Command::Disk(DiskCommand::Move { dir }) if dir == std::path::Path::new(r"D:\Wisp Data"))
+            matches!(cli.command, Command::Disk(DiskCommand::Move { dir }) if dir == std::path::Path::new(r"D:\Wisp Data")),
         );
         assert!(Cli::try_parse_from(["wisp", "disk", "move"]).is_err());
         for action in ["trim", "compact"] {
@@ -297,7 +297,7 @@ mod tests {
             let cli = Cli::try_parse_from(["wisp", name, "--json"]).unwrap();
             assert!(matches!(
                 cli.command,
-                Command::Diag(JsonArgs { json: true })
+                Command::Diag(JsonArgs { json: true }),
             ));
         }
     }

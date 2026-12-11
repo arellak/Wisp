@@ -127,7 +127,7 @@ fn unique_distro() -> DistroName {
         .subsec_nanos();
     DistroName::new(&format!(
         "wisp-test-accept-{}-{nanos:x}",
-        std::process::id()
+        std::process::id(),
     ))
     .unwrap()
 }
@@ -167,7 +167,7 @@ async fn install_start_docker_stop_upgrade_start() {
     eprintln!("docker version: {}", version.body);
     eprintln!(
         "[{kind}] GET /_ping keep-alive p50: {:?}",
-        ping_p50(&engine, 500).await
+        ping_p50(&engine, 500).await,
     );
 
     let created = call(
@@ -212,7 +212,7 @@ async fn install_start_docker_stop_upgrade_start() {
     assert_eq!(
         volume.status, 200,
         "the volume survives the upgrade: {}",
-        volume.body
+        volume.body,
     );
     let marker = cli::exec(
         &distro,
@@ -226,7 +226,7 @@ async fn install_start_docker_stop_upgrade_start() {
     assert_eq!(version.status, 200);
     eprintln!(
         "[stdio] GET /_ping keep-alive p50: {:?}",
-        ping_p50(&engine, 500).await
+        ping_p50(&engine, 500).await,
     );
 
     engine.stop().await.unwrap();

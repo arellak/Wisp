@@ -327,7 +327,7 @@ fn following_a_chatty_container_keeps_memory_bounded() {
 
     assert!(
         rate > 500.0,
-        "the container should be chatty: {rate:.0} lines/s"
+        "the container should be chatty: {rate:.0} lines/s",
     );
     let settled = samples[2];
     let peak = *samples.iter().max().unwrap();

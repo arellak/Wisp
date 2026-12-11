@@ -298,7 +298,7 @@ mod tests {
 
         assert!(
             mux.deliver(Frame::data(id, b"HTTP/1.1 200 OK\r\n\r\nOK".to_vec()))
-                .is_none()
+                .is_none(),
         );
         assert!(mux.deliver(Frame::fin(id)).is_none());
         let mut response = Vec::new();

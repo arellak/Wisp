@@ -86,7 +86,7 @@ impl Versions {
                 ensure!(
                     artifact.url.contains("/aarch64/") && artifact.file_name().contains(version),
                     "{} does not match ARM64 pin {version}",
-                    artifact.url
+                    artifact.url,
                 );
             }
         }
@@ -161,7 +161,7 @@ mod tests {
             entry.read_exact(&mut header)?;
             ensure!(
                 &header[..6] == b"\x7fELF\x02\x01" && header[18..] == [0xb7, 0],
-                "{name} is not a little-endian AArch64 ELF64 binary"
+                "{name} is not a little-endian AArch64 ELF64 binary",
             );
             eprintln!("AArch64: {name}");
             wanted.swap_remove(index);
@@ -169,7 +169,7 @@ mod tests {
         ensure!(
             wanted.is_empty(),
             "missing binaries in {}: {wanted:?}",
-            path.display()
+            path.display(),
         );
         Ok(())
     }

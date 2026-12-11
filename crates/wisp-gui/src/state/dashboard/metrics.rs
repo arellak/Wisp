@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(host.value, "1.2GiB");
         assert_eq!(
             host.detail,
-            "vmmemWSL, shared with other distros; wispd 18MiB"
+            "vmmemWSL, shared with other distros; wispd 18MiB",
         );
         assert_eq!(cpu.line, "M149 45.8");
         assert!(memory.line.starts_with("M148 "), "{}", memory.line);
@@ -424,7 +424,7 @@ mod tests {
         assert!(
             disk.warning.starts_with("The engine disk is not sparse"),
             "{}",
-            disk.warning
+            disk.warning,
         );
         assert!((disk.fraction - 3.0 / 1024.0).abs() < 1e-6);
     }

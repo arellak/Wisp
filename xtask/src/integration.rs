@@ -65,7 +65,7 @@ fn cleanup(name: &str, temp: &Path) -> anyhow::Result<()> {
         wsl::unregister(name)?;
         ensure!(
             !wsl::list_distros()?.iter().any(|d| d == name),
-            "{name} still registered"
+            "{name} still registered",
         );
     }
     std::fs::remove_dir_all(temp)?;
@@ -87,7 +87,7 @@ pub fn run() -> anyhow::Result<bool> {
     ensure!(
         tarball.is_file(),
         "missing {} (cargo xtask build-distro)",
-        tarball.display()
+        tarball.display(),
     );
     for file in [
         "bin/docker.exe",
@@ -96,7 +96,7 @@ pub fn run() -> anyhow::Result<bool> {
     ] {
         ensure!(
             dist.join(file).is_file(),
-            "missing {file} (cargo xtask fetch-cli)"
+            "missing {file} (cargo xtask fetch-cli)",
         );
     }
 
@@ -109,14 +109,14 @@ pub fn run() -> anyhow::Result<bool> {
     for (package, test, purpose) in SCENARIOS {
         ensure!(
             !INTERRUPTED.load(Ordering::SeqCst),
-            "integration interrupted"
+            "integration interrupted",
         );
         let name = format!("wisp-test-{purpose}-{suffix}");
         ensure!(
             !wsl::list_distros()?
                 .iter()
                 .any(|d| d.eq_ignore_ascii_case(&name)),
-            "{name} already exists"
+            "{name} already exists",
         );
         let temp = std::env::temp_dir().join(&name);
         std::fs::create_dir(&temp)?;
@@ -125,13 +125,13 @@ pub fn run() -> anyhow::Result<bool> {
         if let Err(error) = cleanup(&name, &temp) {
             eprintln!(
                 "WARNING: check for leftover distro {name} and directory {}",
-                temp.display()
+                temp.display(),
             );
             return Err(error);
         }
         ensure!(
             !INTERRUPTED.load(Ordering::SeqCst),
-            "integration interrupted"
+            "integration interrupted",
         );
         ensure!(result? && completed, "{test} failed or did not run");
     }

@@ -352,7 +352,7 @@ mod tests {
         }
         assert!(
             sent > tar.len() / 2,
-            "the parser stops at the end marker, not before"
+            "the parser stops at the end marker, not before",
         );
         drop(tx);
         assert_eq!(parser.await.unwrap().unwrap(), expected);

@@ -674,7 +674,7 @@ mod tests {
         );
         assert!(matches!(
             outcome(&plan, "cpus"),
-            SettingOutcome::Suggested { .. }
+            SettingOutcome::Suggested { .. },
         ));
         assert!(!plan.resources.apply);
         assert!(unmapped(&plan, "diskSizeMiB").starts_with("64GiB"));
@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(applied.kept, [ConfigKey::Daemon("log-driver".to_owned())]);
         assert_eq!(
             applied.config.docker.daemon.log_driver.as_deref(),
-            Some("local")
+            Some("local"),
         );
         assert_eq!(applied.config.docker.daemon.experimental, Some(true));
         assert!(daemon::render(&applied.config.docker.daemon).is_ok());

@@ -228,7 +228,7 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
                 let expected = Some(expected.load(Ordering::Relaxed));
                 eprint(&format!(
                     "\r\x1b[K{}",
-                    render::progress(name, bytes, expected)
+                    render::progress(name, bytes, expected),
                 ));
             }
             Progress::Bytes { .. } => {}
@@ -460,7 +460,7 @@ mod tests {
         assert!(
             read_object(&dir.path().join("missing.json"))
                 .unwrap()
-                .is_none()
+                .is_none(),
         );
         std::fs::write(&path, "[]").unwrap();
         assert!(read_object(&path).is_err());

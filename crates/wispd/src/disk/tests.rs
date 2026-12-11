@@ -291,7 +291,7 @@ async fn a_compaction_that_may_not_stop_the_engine_refuses_once_it_runs() {
     assert_eq!(
         calls(&world),
         ["trim"],
-        "a sparse disk never stops the engine"
+        "a sparse disk never stops the engine",
     );
 }
 

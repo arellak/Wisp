@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(ImageColumn::from_index(6), None);
         assert_eq!(
             ContainerColumn::from_index(4),
-            Some(ContainerColumn::Created)
+            Some(ContainerColumn::Created),
         );
     }
 

@@ -35,7 +35,7 @@ pub fn packages_in_tarball(
             text.lines().any(|line| line == machine),
             "{} does not contain Alpine packages for {}",
             tarball.display(),
-            arch.label()
+            arch.label(),
         );
         return Ok(parse_installed(&text));
     }

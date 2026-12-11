@@ -288,7 +288,7 @@ async fn metrics_match_docker_stats_and_cost_little() {
     );
     assert!(
         !polls.is_empty(),
-        "the engine poll runs without subscribers"
+        "the engine poll runs without subscribers",
     );
     assert_eq!(idle_after, idle_lines, "no samples without a subscriber");
     assert!(client.get_metrics().await.unwrap().is_empty());

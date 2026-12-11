@@ -169,7 +169,7 @@ mod tests {
         );
         assert_eq!(
             pull.view().lines[1].fraction,
-            Some(1_048_576.0 / 3_623_807.0)
+            Some(1_048_576.0 / 3_623_807.0),
         );
 
         for m in [

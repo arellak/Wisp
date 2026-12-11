@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(
             buffer.len(),
             1,
-            "the newest line stays even when it alone is too big"
+            "the newest line stays even when it alone is too big",
         );
         buffer.clear();
         assert_eq!(buffer.bytes(), 0);

@@ -388,7 +388,7 @@ mod tests {
         for gone in ["/init", "/lost+found", "/mnt/", "/tmp/"] {
             assert!(
                 !text.contains(&format!("{gone}\t")),
-                "{gone} kept in\n{text}"
+                "{gone} kept in\n{text}",
             );
         }
         assert!(!text.contains("/mnt/c"));

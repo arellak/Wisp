@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(up.host, "npipe:////./pipe/wisp_engine");
         assert!(
             up.display().ends_with(&format!(
-                "--project-directory \"{folder_text}\" up --detach"
+                "--project-directory \"{folder_text}\" up --detach",
             )),
             "{}",
             up.display(),

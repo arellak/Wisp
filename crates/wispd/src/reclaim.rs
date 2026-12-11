@@ -197,7 +197,7 @@ mod tests {
                 every_10s(100, 150),
                 800 * MIB
             )
-            .is_empty()
+            .is_empty(),
         );
         clock.request(150);
         let runs = run(

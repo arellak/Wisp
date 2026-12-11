@@ -127,13 +127,13 @@ fn compose_projects_actions_and_detail() {
     let gone = state.get_selection();
     assert!(
         !gone.can_up && !gone.can_pull,
-        "the files of gone are missing"
+        "the files of gone are missing",
     );
     assert!(gone.can_stop && gone.can_down && gone.can_restart);
     assert!(
         gone.note.contains(r"Z:\nowhere\compose.yaml"),
         "{}",
-        gone.note
+        gone.note,
     );
     shot("compose-missing-files");
     state.invoke_action(ui::ComposeOp::Stop, false);
@@ -288,11 +288,11 @@ fn compose_projects_actions_and_detail() {
     let sent = recorded.take();
     assert!(
         matches!(sent[0], Request::Compose(ComposeCommand::CloseLogs)),
-        "{sent:?}"
+        "{sent:?}",
     );
     assert!(
         matches!(sent[1], Request::Detail(DetailCommand::Open { .. })),
-        "{sent:?}"
+        "{sent:?}",
     );
     assert!(!state.get_detail().open);
     render(&window);

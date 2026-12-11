@@ -110,7 +110,7 @@ async fn start_installs_the_distro_runs_the_agent_and_publishes_states() {
     }
     eprintln!(
         "the distro stopped {:?} after wispd was killed",
-        killed.elapsed()
+        killed.elapsed(),
     );
 }
 

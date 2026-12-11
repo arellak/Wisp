@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(stopped_after(&h), [Duration::from_secs(3600)]);
         assert_eq!(
             h.config.borrow().engine.idle_timeout,
-            Duration::from_secs(300)
+            Duration::from_secs(300),
         );
     }
 
@@ -397,7 +397,7 @@ mod tests {
         assert_eq!(
             *h.idle_stops.borrow(),
             1,
-            "the tray learns about idle stops"
+            "the tray learns about idle stops",
         );
     }
 

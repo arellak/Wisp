@@ -180,7 +180,7 @@ fn check_bind_forms(docker: &Docker, source: &Path) {
     let source = source.to_str().unwrap();
     let readonly = format!(
         "type=bind,source={},target=/data,readonly",
-        source.replace('\\', "/")
+        source.replace('\\', "/"),
     );
     let probe = "cat /data/file.txt && ! touch /data/should-not-exist";
     let out = docker.run(&[
@@ -191,12 +191,12 @@ fn check_bind_forms(docker: &Docker, source: &Path) {
         !Path::new(source)
             .join("should-not-exist")
             .try_exists()
-            .unwrap()
+            .unwrap(),
     );
 
     let inline = format!("wisp-test-inline-{}", std::process::id());
     let mount = format!(
-        "type=volume,source={inline},target=/data,volume-nocopy,volume-driver=local,volume-opt=type=none,volume-opt=o=bind,volume-opt=device={source}"
+        "type=volume,source={inline},target=/data,volume-nocopy,volume-driver=local,volume-opt=type=none,volume-opt=o=bind,volume-opt=device={source}",
     );
     let out = docker.run(&[
         "run",
@@ -311,7 +311,7 @@ fn binds_and_streams(docker: &Docker, transport: EngineTransport, integration: b
     assert_eq!(
         listed.trim(),
         name,
-        "the relay still works after a cancelled logs -f"
+        "the relay still works after a cancelled logs -f",
     );
     docker.run(&["rm", "-f", &name]);
 }
@@ -400,7 +400,7 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         assert_eq!(
             mapped_host(&during_build, alias),
             mapped_host(&runtime, alias),
-            "{alias}"
+            "{alias}",
         );
     }
     docker.run(&["rmi", &tag]);
@@ -420,7 +420,7 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         );
         eprintln!(
             "[{transport:?}] docker save to NUL in {:?}",
-            started.elapsed()
+            started.elapsed(),
         );
     }
     let size: f64 = docker
@@ -525,7 +525,7 @@ async fn check_host_http(docker: &Docker, port: u16) {
     assert!(
         served.is_ok() && output.status.success(),
         "cannot fetch {url} through {bound}. Check the Windows inbound firewall rule and, for mirrored mode, hostAddressLoopback. {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.stderr),
     );
     assert_eq!(output.stdout, b"wisp-host");
 }
@@ -575,7 +575,7 @@ async fn check_reset(client: &Client, docker: &Docker, distro: &str) {
     assert!(
         run(&["volume", "ls", "--quiet"])
             .lines()
-            .any(|v| v == volume)
+            .any(|v| v == volume),
     );
     client.purge_engine("PURGE WISP".into()).await.unwrap();
     assert_eq!(client.get_state().await.unwrap(), EngineState::NotInstalled);
@@ -600,7 +600,7 @@ async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::Name
             Ok(client) => return client,
             Err(e) => assert!(
                 Instant::now() < deadline,
-                "the Docker pipe did not appear: {e}"
+                "the Docker pipe did not appear: {e}",
             ),
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -623,7 +623,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     if rootfs.is_some() {
         assert!(
             !integration && !login && !reset,
-            "select one relay scenario"
+            "select one relay scenario",
         );
     }
     let tarball = if login || reset || rootfs.is_some() {
@@ -660,7 +660,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert!(
         !wisp_platform::wsl::cli::is_registered(&test_distro)
             .await
-            .unwrap()
+            .unwrap(),
     );
     let child = Command::new(env!("CARGO_BIN_EXE_wispd"))
         .args(login.then_some("--background"))
@@ -691,7 +691,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             assert_eq!(state, EngineState::Stopped, "login started the engine");
             assert!(
                 Instant::now() < deadline,
-                "wispd did not finish its initial state check"
+                "wispd did not finish its initial state check",
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -699,7 +699,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         assert!(
             !wisp_platform::wsl::cli::is_registered(&distro)
                 .await
-                .unwrap()
+                .unwrap(),
         );
         let docker = Docker::new(&pipe);
         let containers = tokio::task::block_in_place(|| docker.run(&["ps", "--quiet"]));
@@ -721,11 +721,11 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert_eq!(
         status.trim(),
         "HTTP/1.1 200 OK",
-        "the first request starts the engine"
+        "the first request starts the engine",
     );
     eprintln!(
         "lazy start (install included) answered after {:?}",
-        started.elapsed()
+        started.elapsed(),
     );
     drop(probe);
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
@@ -746,7 +746,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         });
         assert_eq!(
             mapped_host(&listing, "host.docker.internal"),
-            mapped_host(&listing, "gateway.docker.internal")
+            mapped_host(&listing, "gateway.docker.internal"),
         );
         let mut requests = tokio::task::JoinSet::new();
         for _ in 0..4 {

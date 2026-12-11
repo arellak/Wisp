@@ -699,7 +699,7 @@ mod tests {
             let error = parse(value.clone()).unwrap_err();
             assert!(
                 error.contains(&format!("`{key}` is invalid")),
-                "{value}: {error}"
+                "{value}: {error}",
             );
         }
     }
@@ -1004,7 +1004,7 @@ mod tests {
     #[test]
     fn defaults_match_the_image_file() {
         let image: Value = serde_json::from_str(include_str!(
-            "../../../distro/rootfs/etc/docker/daemon.json"
+            "../../../distro/rootfs/etc/docker/daemon.json",
         ))
         .unwrap();
         let mut merged = merge(&DaemonSettings::default()).unwrap();

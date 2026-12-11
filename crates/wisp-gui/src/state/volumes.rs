@@ -342,7 +342,7 @@ mod tests {
         let unknown = prune_choices(&[volume("a", 0, true, None)]);
         assert_eq!(
             unknown[0].detail,
-            "1 volume. Measure sizes to see the space."
+            "1 volume. Measure sizes to see the space.",
         );
     }
 
@@ -389,21 +389,21 @@ mod tests {
         assert!(
             sections[0]
                 .items
-                .contains(&("Size".to_owned(), "2.00kB".to_owned()))
+                .contains(&("Size".to_owned(), "2.00kB".to_owned())),
         );
         assert!(
             sections[0]
                 .items
-                .contains(&("Option type".to_owned(), "tmpfs".to_owned()))
+                .contains(&("Option type".to_owned(), "tmpfs".to_owned())),
         );
         assert!(
             sections[0]
                 .items
-                .contains(&("Created".to_owned(), "not a time".to_owned()))
+                .contains(&("Created".to_owned(), "not a time".to_owned())),
         );
         assert_eq!(
             sections[1].items,
-            [("web".to_owned(), "Running".to_owned())]
+            [("web".to_owned(), "Running".to_owned())],
         );
         assert!(users_of(&[user], "other").is_empty());
     }

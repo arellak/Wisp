@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             config.limits(Some(3 * GIB)).unwrap().memory_max,
-            Some(2 * GIB)
+            Some(2 * GIB),
         );
         assert_eq!(config.limits(None).unwrap().memory_max, None);
     }
@@ -386,7 +386,7 @@ mod tests {
         );
         assert_eq!(
             config.limits(Some(16 * GIB)).unwrap().memory_high,
-            Some(6 * GIB)
+            Some(6 * GIB),
         );
     }
 

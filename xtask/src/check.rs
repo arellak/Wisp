@@ -54,6 +54,15 @@ pub fn run(args: CheckArgs) -> anyhow::Result<()> {
         c.args(["fmt", "--all", "--check"]);
         passed(run_status(c)?)
     })?;
+    record("commas", &|| {
+        Ok(match crate::commas::check() {
+            Ok(()) => Outcome::Passed,
+            Err(e) => {
+                eprintln!("{e:#}");
+                Outcome::Failed
+            }
+        })
+    })?;
     record("clippy", &|| {
         let mut c = cargo();
         c.args([

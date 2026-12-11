@@ -134,7 +134,7 @@ pub fn run_wsl(session: &Session, key: &str, value: &str, apply: bool) -> anyhow
     }
     let edit = settings::Preview::new(key, value)?;
     println!(
-        "This changes .wslconfig for ALL WSL 2 distros. Applying the setting requires a WSL restart. Running wsl --shutdown stops every distro. Wisp will not run it."
+        "This changes .wslconfig for ALL WSL 2 distros. Applying the setting requires a WSL restart. Running wsl --shutdown stops every distro. Wisp will not run it.",
     );
     println!("{}", edit.diff());
     if !apply {

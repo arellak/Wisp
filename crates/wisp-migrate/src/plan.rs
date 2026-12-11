@@ -797,7 +797,7 @@ mod tests {
         );
         assert_eq!(
             by_name("done").action,
-            VolumeAction::Replace { resume: false }
+            VolumeAction::Replace { resume: false },
         );
         assert!(plan.warnings.contains(&PlanWarning::VolumeInUse {
             volume: "busy".to_owned(),

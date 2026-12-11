@@ -114,7 +114,7 @@ impl DockerApi for BollardApi {
         }
         debug!(
             ids = ids.map_or(0, <[String]>::len),
-            "Docker API: list containers"
+            "Docker API: list containers",
         );
         let listed = self.docker.list_containers(Some(options.build())).await?;
         let mut containers: Vec<Container> = listed.into_iter().filter_map(container).collect();

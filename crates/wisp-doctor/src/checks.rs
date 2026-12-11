@@ -168,7 +168,7 @@ fn disk(facts: &Facts) -> Check {
     let summary = format!(
         "{allocation}, {} free of {} on the host drive",
         ByteSize(host.free_bytes),
-        ByteSize(host.total_bytes)
+        ByteSize(host.total_bytes),
     );
     if host.is_low() {
         return Check::warn(id, summary).hint(

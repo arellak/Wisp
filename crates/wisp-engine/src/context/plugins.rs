@@ -851,7 +851,7 @@ mod tests {
         };
         assert!(matches!(
             run().config,
-            SaveOutcome::Written { backup: None }
+            SaveOutcome::Written { backup: None },
         ));
         let second = run();
         assert_eq!(second.config, SaveOutcome::Unchanged);

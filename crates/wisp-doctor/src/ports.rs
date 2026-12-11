@@ -109,7 +109,7 @@ mod tests {
         assert!(
             evaluate(&facts)
                 .iter()
-                .any(|c| c.id == CheckId::PublishedPorts && c.status == Status::Skipped)
+                .any(|c| c.id == CheckId::PublishedPorts && c.status == Status::Skipped),
         );
     }
 

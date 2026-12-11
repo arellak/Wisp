@@ -21,7 +21,7 @@ pub fn fixes(facts: &Facts) -> Fixes {
         context: facts.context.as_ref().is_ok_and(|report| {
             !matches!(
                 report.source,
-                Source::DockerHostEnv | Source::DockerContextEnv
+                Source::DockerHostEnv | Source::DockerContextEnv,
             )
         }),
     }
@@ -177,7 +177,7 @@ mod tests {
         assert!(
             context.hint.contains("wisp context use"),
             "{}",
-            context.hint
+            context.hint,
         );
         assert_eq!(summary(&report), "6 warnings");
     }
@@ -194,7 +194,7 @@ mod tests {
         assert!(
             check_rows(&report, fixes)
                 .iter()
-                .all(|row| row.fix != CheckFix::UseContext)
+                .all(|row| row.fix != CheckFix::UseContext),
         );
     }
 
@@ -221,7 +221,7 @@ mod tests {
         };
         assert_eq!(
             fix_for(&failed, Fixes::default()).0,
-            CheckFix::RestartEngine
+            CheckFix::RestartEngine,
         );
         assert_eq!(summary(&Report::new(vec![failed])), "1 error");
     }

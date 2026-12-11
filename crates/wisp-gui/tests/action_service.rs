@@ -293,7 +293,7 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
             assert_eq!(h.api.calls(), ["stop id-web"]);
             assert!(
                 h.recorder.take().is_empty(),
-                "success shows through the events feed"
+                "success shows through the events feed",
             );
         })
         .await;
@@ -322,7 +322,7 @@ async fn a_bulk_action_reports_failures_in_one_toast() {
                     "remove id-c",
                     "remove id-d",
                     "remove id-e"
-                ]
+                ],
             );
             assert_eq!(
                 h.recorder.take(),
@@ -443,7 +443,7 @@ async fn pull_progress_is_throttled_and_ends_with_the_result() {
             assert_eq!(
                 first.len(),
                 1,
-                "only the initial state before the first frame"
+                "only the initial state before the first frame",
             );
 
             sleep(Duration::from_millis(150)).await;
@@ -480,7 +480,7 @@ async fn a_cancelled_pull_drops_the_request() {
             h.send(Request::CancelPull).await;
             assert!(
                 !h.api.pull_open(),
-                "the stream, and with it the HTTP request, is dropped"
+                "the stream, and with it the HTTP request, is dropped",
             );
             let updates = h.recorder.take();
             let Some(ActionUpdate::Pull(view)) = updates.last() else {
@@ -546,7 +546,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
             assert_eq!(
                 h.trims.get(),
                 1,
-                "a volume prune that freed space trims the disk"
+                "a volume prune that freed space trims the disk",
             );
             assert_eq!(
                 h.recorder.take(),

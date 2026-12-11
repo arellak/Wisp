@@ -226,7 +226,7 @@ async fn freed_space_goes_back_to_windows() {
     let (_, detached) = wsl(&["--manage", &distro, "--compact"]);
     assert!(
         detached.contains("ERROR_VIRTUAL_DISK_LIMITATION"),
-        "{detached}"
+        "{detached}",
     );
     let (unset, text) = wsl(&["--manage", &distro, "--set-sparse", "false"]);
     assert!(unset, "{text}");
@@ -244,7 +244,7 @@ async fn freed_space_goes_back_to_windows() {
     );
     assert!(
         dense >= dense_before,
-        "GH-35: a disk that is not sparse does not shrink"
+        "GH-35: a disk that is not sparse does not shrink",
     );
 
     let compact = client.disk_compact().await.unwrap();

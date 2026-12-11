@@ -323,7 +323,7 @@ mod tests {
                     ..ClientConfig::default()
                 }
             )
-            .is_empty()
+            .is_empty(),
         );
     }
 }

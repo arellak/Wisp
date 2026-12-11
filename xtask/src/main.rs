@@ -1,6 +1,7 @@
 mod agent_acceptance;
 mod arch;
 mod check;
+mod commas;
 mod distro;
 mod download;
 mod fetch_cli;
@@ -21,8 +22,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the local checks: fmt, clippy, tests, cargo-deny
+    /// Run the local checks: fmt, trailing commas, clippy, tests, cargo-deny
     Check(check::CheckArgs),
+    /// List multi-line macro calls without a trailing comma, or add the commas with --fix
+    Commas(commas::CommasArgs),
     /// Build the `wisp` WSL distro tarball from distro/versions.toml into dist/
     BuildDistro(distro::BuildDistroArgs),
     /// Rewrite the issue list in the roadmap issue (#1) from GitHub
@@ -39,6 +42,7 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Check(args) => check::run(args),
+        Command::Commas(args) => commas::run(args),
         Command::BuildDistro(args) => distro::run(args),
         Command::RoadmapSync(args) => roadmap::run(args),
         Command::FetchCli(args) => fetch_cli::run(args),

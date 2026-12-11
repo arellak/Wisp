@@ -169,7 +169,7 @@ mod tests {
         };
         assert_eq!(entries.len(), MAX_SUBMENUS + 1);
         assert!(
-            matches!(entries.last(), Some(MenuEntry::Item { id, target: None, .. }) if *id == super::super::Action::Open.id())
+            matches!(entries.last(), Some(MenuEntry::Item { id, target: None, .. }) if *id == super::super::Action::Open.id()),
         );
     }
 
@@ -191,7 +191,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(
                 &args[..3],
-                ["--host", "npipe:////./pipe/wisp-test-tray", verb]
+                ["--host", "npipe:////./pipe/wisp-test-tray", verb],
             );
             assert_eq!(args.last().copied(), Some(id.as_str()));
             if action == LOGS {

@@ -160,7 +160,7 @@ fn volumes_round_trip_through_a_tar_and_networks_list_their_containers() {
     assert_eq!(names, ["copy", "source"]);
     assert_eq!(
         app.global::<VolumeState>().get_stats().summary,
-        "2 volumes, 0 in use"
+        "2 volumes, 0 in use",
     );
     app.set_page(ui::Page::Networks);
     render(&window);

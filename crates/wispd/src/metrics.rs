@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(
             rate.update(6_000_000, 14_000_000),
             Some(200.0),
-            "two busy cores"
+            "two busy cores",
         );
         assert_eq!(rate.update(6_000_000, 14_000_000), None, "no time passed");
         assert_eq!(rate.update(6_000_000, 16_000_000), Some(0.0));
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(
             engine.requests(),
             stopped_at,
-            "stops with the last subscriber"
+            "stops with the last subscriber",
         );
         assert!(history.snapshot().len() >= 2);
         let mut again = events.subscribe(Topic::Metrics);

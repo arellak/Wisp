@@ -160,7 +160,7 @@ fn every_compose_action_works_on_a_project_started_in_a_terminal() {
     assert!(
         terminal.status.success(),
         "{}",
-        String::from_utf8_lossy(&terminal.stderr)
+        String::from_utf8_lossy(&terminal.stderr),
     );
     let (snap, found) = runtime.block_on(project(&api));
     eprintln!("project from the terminal: {found:?}");
@@ -240,7 +240,7 @@ fn every_compose_action_works_on_a_project_started_in_a_terminal() {
     assert!(
         logs.iter()
             .any(|l| l.contains("web") && l.contains("| web says hi")),
-        "{logs:?}"
+        "{logs:?}",
     );
     assert!(logs.iter().any(|l| l.contains("worker works")), "{logs:?}");
 
@@ -275,7 +275,7 @@ fn every_compose_action_works_on_a_project_started_in_a_terminal() {
     let volumes = runtime.block_on(api.volumes()).unwrap();
     assert!(
         volumes.is_empty(),
-        "down -v removed the volume: {volumes:?}"
+        "down -v removed the volume: {volumes:?}",
     );
 
     let (ws, private) = memory();

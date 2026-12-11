@@ -58,7 +58,7 @@ fn container_lifecycle_from_events() {
     let created = event(EventType::Container, "create", "a");
     assert_eq!(
         created.change, None,
-        "a create event lacks the container data"
+        "a create event lacks the container data",
     );
     view.apply_all([Change::Containers {
         scope: Scope::Ids(vec!["a".to_owned()]),
@@ -76,7 +76,7 @@ fn container_lifecycle_from_events() {
     view.apply_all(started.change);
     assert_eq!(
         resources.containers.get("a").unwrap().state,
-        ContainerState::Running
+        ContainerState::Running,
     );
 
     let died = event(EventType::Container, "die", "b");
@@ -89,7 +89,7 @@ fn container_lifecycle_from_events() {
     view.apply_all(destroyed.change);
     assert_eq!(
         names(&resources),
-        [("db".to_owned(), ContainerState::Running)]
+        [("db".to_owned(), ContainerState::Running)],
     );
 }
 
@@ -263,7 +263,7 @@ fn oom_killed_containers_say_so_until_they_run_again() {
     let row = resources.containers.row_data(0).unwrap();
     assert_eq!(
         (row.state.as_str(), row.tone),
-        ("Out of memory", StatusTone::Danger)
+        ("Out of memory", StatusTone::Danger),
     );
 
     view.apply_all([Change::Containers {

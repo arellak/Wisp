@@ -366,15 +366,15 @@ mod tests {
         let original = fs::read(dir.path().join(CONFIG_FILE)).unwrap();
         assert_eq!(
             ensure_wisp_context_for_pipe(dir.path(), "wisp-test-custom").unwrap(),
-            EnsureOutcome::Created
+            EnsureOutcome::Created,
         );
         assert!(matches!(
             ensure_wisp_context(dir.path()).unwrap(),
-            EnsureOutcome::Updated { .. }
+            EnsureOutcome::Updated { .. },
         ));
         assert_eq!(
             ensure_wisp_context_for_pipe(dir.path(), "wisp_engine").unwrap(),
-            EnsureOutcome::Unchanged
+            EnsureOutcome::Unchanged,
         );
         assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
     }

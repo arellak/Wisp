@@ -284,7 +284,7 @@ mod tests {
         assert!(coexistence(&[]).is_empty());
         assert!(
             coexistence(&["Docker Desktop.exe".to_owned()])
-                .starts_with("Docker Desktop is running (Docker Desktop.exe).")
+                .starts_with("Docker Desktop is running (Docker Desktop.exe)."),
         );
     }
 

@@ -622,7 +622,7 @@ mod tests {
         ] {
             assert_eq!(
                 daemon.handle(method).await.unwrap_err().code,
-                ErrorCode::InvalidArgument
+                ErrorCode::InvalidArgument,
             );
         }
         assert!(engine.calls().is_empty());

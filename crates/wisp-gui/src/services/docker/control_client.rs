@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(body["Env"], json!(["A=b"]));
         assert_eq!(
             body["ExposedPorts"],
-            json!({"80/tcp": {}, "443/tcp": {}, "53/udp": {}})
+            json!({"80/tcp": {}, "443/tcp": {}, "53/udp": {}}),
         );
         assert_eq!(body["Volumes"], json!({"/cache": {}}));
         let host = &body["HostConfig"];

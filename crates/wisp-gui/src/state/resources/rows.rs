@@ -33,7 +33,7 @@ pub fn state_tone(state: ContainerState) -> StatusTone {
 pub fn state_badge(container: &Container) -> (&'static str, StatusTone) {
     let stopped = matches!(
         container.state,
-        ContainerState::Exited | ContainerState::Dead
+        ContainerState::Exited | ContainerState::Dead,
     );
     if container.oom_killed && stopped {
         ("Out of memory", StatusTone::Danger)

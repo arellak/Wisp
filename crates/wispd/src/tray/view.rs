@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(enabled(&EngineState::Stopping), [Open, Troubleshoot, Quit],);
         assert_eq!(
             enabled(&failed()),
-            [Open, Start, Stop, Restart, Troubleshoot, Quit]
+            [Open, Start, Stop, Restart, Troubleshoot, Quit],
         );
     }
 
@@ -278,7 +278,7 @@ mod tests {
     fn paused_menu_offers_resume_even_when_the_engine_has_stopped() {
         let entries = menu(&EngineState::Stopped, true);
         assert!(entries.iter().any(|entry| matches!(entry,
-            MenuEntry::Item { id, enabled: true, .. } if *id == Action::Resume.id()
+            MenuEntry::Item { id, enabled: true, .. } if *id == Action::Resume.id(),
         )));
     }
 

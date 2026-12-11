@@ -182,11 +182,11 @@ mod tests {
         assert!(matches!(parse("nginx:-x"), Err(ReferenceError::Tag(_))));
         assert!(matches!(
             parse("app/-x"),
-            Err(ReferenceError::Repository(_))
+            Err(ReferenceError::Repository(_)),
         ));
         assert!(matches!(
             parse("alpine@sha256:xyz"),
-            Err(ReferenceError::Digest(_))
+            Err(ReferenceError::Digest(_)),
         ));
         assert_eq!(
             parse_tag_target(

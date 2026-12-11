@@ -215,7 +215,7 @@ async fn a_stopped_engine_starts_no_compose_and_logs_resume_when_it_runs() {
             let updates = h.recorder.take();
             assert!(matches!(
                 updates[0],
-                Update::Action(ActionUpdate::EngineRequired)
+                Update::Action(ActionUpdate::EngineRequired),
             ));
             assert!(matches!(
                 &updates[1],
@@ -237,7 +237,7 @@ async fn a_stopped_engine_starts_no_compose_and_logs_resume_when_it_runs() {
             assert_eq!(
                 h.runner.count(),
                 1,
-                "the open project's log starts with the engine"
+                "the open project's log starts with the engine",
             );
             assert!(h.runner.args(0).ends_with(&[
                 "logs".to_owned(),
@@ -254,7 +254,7 @@ async fn a_stopped_engine_starts_no_compose_and_logs_resume_when_it_runs() {
             settle().await;
             assert!(
                 !h.runner.with(0, |p| p.alive.get()),
-                "the log process is killed"
+                "the log process is killed",
             );
             assert!(matches!(
                 h.recorder.compose().as_slice(),
@@ -298,7 +298,7 @@ async fn an_action_streams_its_output_and_reports_the_exit_code() {
             );
             assert_eq!(
                 h.runner.with(0, |p| p.line.host.clone()),
-                "npipe:////./pipe/wisp-test"
+                "npipe:////./pipe/wisp-test",
             );
             for chunk in [" Container shop-web-1  Stop", "ping\n Container shop-web-1  St", "opped\n"] {
                 h.runner.with(0, |p| p.print(chunk));
@@ -369,7 +369,7 @@ async fn cancelling_kills_compose_and_a_missing_cli_is_reported() {
             h.send(ComposeCommand::Cancel(99)).await;
             assert!(
                 h.runner.with(0, |p| p.alive.get()),
-                "another run's cancel is ignored"
+                "another run's cancel is ignored",
             );
             h.send(ComposeCommand::Cancel(1)).await;
             assert!(!h.runner.with(0, |p| p.alive.get()));
@@ -434,7 +434,7 @@ async fn a_log_that_ended_starts_again_after_an_action() {
             assert_eq!(
                 h.runner.count(),
                 2,
-                "a failed action leaves the log stopped"
+                "a failed action leaves the log stopped",
             );
             h.send(ComposeCommand::Run {
                 run: 2,

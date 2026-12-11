@@ -184,11 +184,11 @@ fn containers_and_images_pages_with_data() {
     assert_eq!(
         app.get_containers().row_count(),
         CONTAINERS,
-        "stopped containers show by default"
+        "stopped containers show by default",
     );
     assert_eq!(
         app.get_container_stats().summary,
-        "200 containers, 80 running"
+        "200 containers, 80 running",
     );
     let plain = shot("containers-200");
 
@@ -196,7 +196,7 @@ fn containers_and_images_pages_with_data() {
     assert_eq!(
         app.get_container_selection().count,
         1,
-        "a click on the first row selects it"
+        "a click on the first row selects it",
     );
     assert_eq!(app.get_container_selection().names, "svc-000");
     with_modifier(&app, Key::Shift, Key::DownArrow);
@@ -206,7 +206,7 @@ fn containers_and_images_pages_with_data() {
     assert!(selection.can_start && selection.can_stop && selection.can_unpause);
     assert!(
         !selection.can_pause,
-        "svc-000..002 are exited, paused and created"
+        "svc-000..002 are exited, paused and created",
     );
 
     app.invoke_container_action(ui::ContainerOp::Start);
@@ -254,7 +254,7 @@ fn containers_and_images_pages_with_data() {
     with_modifier(&app, Key::Control, "a");
     assert_eq!(
         app.get_container_selection().count,
-        i32::try_from(CONTAINERS).unwrap()
+        i32::try_from(CONTAINERS).unwrap(),
     );
     press(&app, Key::Escape);
     assert_eq!(app.get_container_selection().count, 0);
@@ -267,7 +267,7 @@ fn containers_and_images_pages_with_data() {
     assert_eq!(
         app.get_containers().row_data(0).unwrap().name,
         "svc-199",
-        "newest first"
+        "newest first",
     );
     app.invoke_resource_sort_requested(ResourceKind::Containers, 0);
 
@@ -292,7 +292,7 @@ fn containers_and_images_pages_with_data() {
     assert_eq!(
         names(&app).len(),
         CONTAINERS + 3 - 17,
-        "a header click collapses its group"
+        "a header click collapses its group",
     );
     filter(&app, ResourceKind::Containers, "", true, false);
 
@@ -307,7 +307,7 @@ fn containers_and_images_pages_with_data() {
     );
     eprintln!(
         "one event with {CONTAINERS} containers: {:?}",
-        bumped.elapsed()
+        bumped.elapsed(),
     );
 
     app.set_page(Page::Images);
@@ -317,7 +317,7 @@ fn containers_and_images_pages_with_data() {
     let first = app.get_images().row_data(0).unwrap();
     assert_eq!(
         (first.repository.as_str(), first.in_use.as_str()),
-        ("app-0", "In use (20)")
+        ("app-0", "In use (20)"),
     );
     filter(&app, ResourceKind::Images, "", true, false);
     assert_eq!(app.get_images().row_count(), IMAGES);
@@ -328,7 +328,7 @@ fn containers_and_images_pages_with_data() {
     assert_eq!(
         app.get_images().row_data(0).unwrap().size,
         "100MB",
-        "largest first"
+        "largest first",
     );
     let images = shot("images-100");
 
@@ -429,7 +429,7 @@ fn containers_and_images_pages_with_data() {
     assert_eq!(
         recorded.take(),
         [Request::CancelPull],
-        "Escape cancels a running pull"
+        "Escape cancels a running pull",
     );
 
     app.set_page(Page::Containers);
@@ -457,11 +457,11 @@ fn containers_and_images_pages_with_data() {
         slowest = slowest.max(started.elapsed());
     }
     eprintln!(
-        "{LARGE} containers: reset and first frame {loaded:?}, slowest event + frame {slowest:?}"
+        "{LARGE} containers: reset and first frame {loaded:?}, slowest event + frame {slowest:?}",
     );
     assert_eq!(
         app.get_container_stats().summary,
-        format!("{LARGE} containers, 192 running")
+        format!("{LARGE} containers, 192 running"),
     );
     app.set_page(Page::Images);
     render(&window);

@@ -277,7 +277,7 @@ mod tests {
         assert_ne!(
             seen[0].0,
             file.path(),
-            "dockerd checks a candidate, not the live file"
+            "dockerd checks a candidate, not the live file",
         );
         assert_eq!(seen[0].1["debug"], true);
         assert_eq!(read(file.path())["debug"], true);

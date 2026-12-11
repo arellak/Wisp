@@ -159,11 +159,11 @@ fn volumes_and_networks_pages() {
     let choices = volumes.get_prune_choices();
     assert_eq!(
         choices.row_data(0).unwrap().detail,
-        "1 volume. Measure sizes to see the space."
+        "1 volume. Measure sizes to see the space.",
     );
     assert_eq!(
         choices.row_data(1).unwrap().detail,
-        "2 volumes. Measure sizes to see the space."
+        "2 volumes. Measure sizes to see the space.",
     );
 
     volumes.invoke_compute_sizes();
@@ -194,7 +194,7 @@ fn volumes_and_networks_pages() {
     assert_eq!(
         app.get_volumes().row_data(0).unwrap().name,
         "shop_data",
-        "largest first"
+        "largest first",
     );
     let page = shot("volumes");
 
@@ -248,12 +248,12 @@ fn volumes_and_networks_pages() {
     assert!(
         !volumes
             .invoke_check_export("relative.tar".into())
-            .is_empty()
+            .is_empty(),
     );
     assert!(
         !volumes
             .invoke_check_import(suggested.clone(), "".into())
-            .is_empty()
+            .is_empty(),
     );
     assert!(
         !volumes
@@ -262,7 +262,7 @@ fn volumes_and_networks_pages() {
                 driver: "".into(),
                 labels: "".into(),
             })
-            .is_empty()
+            .is_empty(),
     );
     volumes.invoke_create(VolumeForm {
         name: "data".into(),
@@ -294,7 +294,7 @@ fn volumes_and_networks_pages() {
     store::apply(&app, &context, Update::Action(ActionUpdate::EngineRequired));
     assert!(
         !volumes.get_sizing(),
-        "a refused request does not spin forever"
+        "a refused request does not spin forever",
     );
     recorded.take();
 
@@ -304,7 +304,7 @@ fn volumes_and_networks_pages() {
     let row = app.get_networks().row_data(2).unwrap();
     assert_eq!(
         (row.name.as_str(), row.subnet.as_str()),
-        ("shop_default", "172.20.0.0/16")
+        ("shop_default", "172.20.0.0/16"),
     );
     assert!(app.get_networks().row_data(0).unwrap().predefined);
     shot("networks");
@@ -362,7 +362,7 @@ fn volumes_and_networks_pages() {
         .unwrap();
     assert_eq!(
         (endpoint.key.as_str(), endpoint.value.as_str()),
-        ("svc-0", "172.20.0.2/16")
+        ("svc-0", "172.20.0.2/16"),
     );
 
     let form = |subnet: &str, gateway: &str| NetworkForm {
@@ -375,12 +375,12 @@ fn volumes_and_networks_pages() {
     assert!(
         networks
             .invoke_check(form("172.30.0.0/16", "172.30.0.1"))
-            .is_empty()
+            .is_empty(),
     );
     assert!(
         !networks
             .invoke_check(form("172.30.0.0/16", "10.0.0.1"))
-            .is_empty()
+            .is_empty(),
     );
     networks.invoke_create(form("172.30.0.0/16", ""));
     networks.invoke_prune();

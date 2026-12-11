@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(install_dir(&paths, &distro).unwrap(), target);
         assert_eq!(
             install_dir(&paths, &DistroName::default()).unwrap(),
-            paths.distro_dir()
+            paths.distro_dir(),
         );
         for text in ["", "relative", "a\nb\nc"] {
             write_atomic(&path, text.as_bytes()).unwrap();

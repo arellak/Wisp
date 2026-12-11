@@ -509,7 +509,7 @@ fn a_settings_source_is_read_at_every_connect() {
     };
     assert_eq!(
         connector.connect(io()).settings.transport,
-        EngineTransport::Stdio
+        EngineTransport::Stdio,
     );
     current.lock().unwrap().transport = EngineTransport::Hvsocket;
     assert_eq!(

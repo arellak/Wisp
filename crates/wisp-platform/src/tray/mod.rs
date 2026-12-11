@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(
             &bytes[8..12],
             &4u32.to_le_bytes(),
-            "height counts color and mask"
+            "height counts color and mask",
         );
         assert_eq!(&bytes[12..14], &1u16.to_le_bytes());
         assert_eq!(&bytes[14..16], &32u16.to_le_bytes());

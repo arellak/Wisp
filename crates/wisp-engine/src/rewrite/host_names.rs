@@ -230,7 +230,7 @@ mod tests {
         ]}}));
         assert_eq!(
             body["HostConfig"]["ExtraHosts"].as_array().unwrap().len(),
-            4
+            4,
         );
     }
 
@@ -309,7 +309,7 @@ mod tests {
             let mut body = body.clone();
             assert_eq!(
                 rewriter.rewrite(route, &mut body).unwrap(),
-                Outcome::Changed
+                Outcome::Changed,
             );
             assert_eq!(
                 body["TaskTemplate"]["ContainerSpec"]["Hosts"],
@@ -353,7 +353,7 @@ mod tests {
             assert_eq!(
                 add_service_host_names(&mut after),
                 Outcome::Unchanged,
-                "{body}"
+                "{body}",
             );
             assert_eq!(after, body);
         }

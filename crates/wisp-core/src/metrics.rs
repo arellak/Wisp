@@ -156,7 +156,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_value::<MetricsSample>(json).unwrap(),
-            sample
+            sample,
         );
     }
 }

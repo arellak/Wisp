@@ -133,7 +133,7 @@ fn dashboard_shows_live_data() {
     assert!(
         details
             .iter()
-            .any(|row| row.key == "Docker" && row.value == "29.1.3, containerd v2.2.1")
+            .any(|row| row.key == "Docker" && row.value == "29.1.3, containerd v2.2.1"),
     );
 
     let containers = vec![
@@ -187,7 +187,7 @@ fn dashboard_shows_live_data() {
     );
     assert!(
         data.get_coexistence()
-            .starts_with("Docker Desktop is running")
+            .starts_with("Docker Desktop is running"),
     );
     check(
         &render(&window),

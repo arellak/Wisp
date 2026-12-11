@@ -449,7 +449,7 @@ mod tests {
         };
         assert!(matches!(
             error,
-            ConfigError::Daemon(DaemonConfigError::Owned(_))
+            ConfigError::Daemon(DaemonConfigError::Owned(_)),
         ));
         assert_eq!(error.code(), ErrorCode::ConfigInvalid);
         assert!(error.to_string().contains("`hosts`"), "{error}");
@@ -490,13 +490,13 @@ mod tests {
             ),
             Err(ConfigError::Resources(
                 ResourcesError::MemoryHighAboveMax { .. }
-            ))
+            )),
         ));
         assert!(matches!(
             Config::parse("[resources]\nmemory_max = \"100MiB\"\n", &p()),
             Err(ConfigError::Resources(
                 ResourcesError::MemoryMaxBelowFloor { .. }
-            ))
+            )),
         ));
         let unlimited = Config::parse("[resources]\nmemory_max = \"unlimited\"\n", &p()).unwrap();
         assert_eq!(
@@ -523,7 +523,7 @@ mod tests {
             assert!(
                 matches!(
                     Config::parse(value_error, &p()),
-                    Err(ConfigError::Invalid(_))
+                    Err(ConfigError::Invalid(_)),
                 ),
                 "{value_error}",
             );

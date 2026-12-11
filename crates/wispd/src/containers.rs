@@ -414,7 +414,7 @@ mod tests {
                     .drain(..)
                     .map(|id| {
                         format!(
-                            r#"{{"Type":"container","Action":"update","Actor":{{"ID":"{id}"}}}}"#
+                            r#"{{"Type":"container","Action":"update","Actor":{{"ID":"{id}"}}}}"#,
                         ) + "\n"
                     })
                     .collect();
@@ -609,7 +609,7 @@ mod tests {
         let items = running(&list);
         assert_eq!(
             items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            ["api", "db", "ffffffffffff"]
+            ["api", "db", "ffffffffffff"],
         );
         assert_eq!(items[0].id, "c".repeat(64));
     }

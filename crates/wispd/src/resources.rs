@@ -628,7 +628,7 @@ pub(crate) mod tests {
         sleep(STATS_POLL * 3).await;
         assert!(
             received.try_recv().is_err(),
-            "the same kills are reported once"
+            "the same kills are reported once",
         );
         task.abort();
     }
@@ -677,7 +677,7 @@ pub(crate) mod tests {
         sleep(WORKING_SET_DELAY).await;
         assert_eq!(
             state.last_reclaim().unwrap().vm_working_set_after,
-            Some(3 * GIB)
+            Some(3 * GIB),
         );
 
         engine.control.stats.lock().unwrap().memory.file = GIB / 2;
@@ -707,7 +707,7 @@ pub(crate) mod tests {
         };
         assert!(
             state.check(&resources).is_ok(),
-            "the VM size is not known yet"
+            "the VM size is not known yet",
         );
         state.set_vm_memory(Some(8 * GIB));
         assert!(matches!(

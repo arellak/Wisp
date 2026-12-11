@@ -149,11 +149,11 @@ fn component(name: &str) -> io::Result<()> {
         || device
         || matches!(
             stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$",
         )
     {
         return Err(io::Error::other(format!(
-            "Cannot represent '{name}' on Windows"
+            "Cannot represent '{name}' on Windows",
         )));
     }
     Ok(())
@@ -359,7 +359,7 @@ mod tests {
                     directory: home.path().into()
                 }
             )
-            .is_err()
+            .is_err(),
         );
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     }

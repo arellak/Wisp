@@ -592,11 +592,11 @@ async fn migrate_between_two_test_engines() {
         .collect();
     assert!(
         actions.contains(&(DATA_VOLUME.to_owned(), "copy".to_owned())),
-        "{actions:?}"
+        "{actions:?}",
     );
     assert!(
         actions.contains(&(BUSY_VOLUME.to_owned(), "skip".to_owned())),
-        "{actions:?}"
+        "{actions:?}",
     );
     assert_eq!(plan["plan"]["images"].as_array().unwrap().len(), 4);
     assert_eq!(plan["plan"]["compose_projects"][0]["name"], "demo");
@@ -605,7 +605,7 @@ async fn migrate_between_two_test_engines() {
     let volumes_only = wisp.json(&["--yes", "--no-images", "--no-settings"]);
     assert_eq!(
         volumes_only["report"]["volumes"]["items"], 2,
-        "{volumes_only:#}"
+        "{volumes_only:#}",
     );
     assert_eq!(volumes_only["report"]["images"]["items"], 0);
     eprintln!(
@@ -618,7 +618,7 @@ async fn migrate_between_two_test_engines() {
     assert_eq!(full["report"]["volumes"]["items"], 0, "{full:#}");
     assert_eq!(
         full["settings_changed"],
-        serde_json::json!(["docker.daemon.builder"])
+        serde_json::json!(["docker.daemon.builder"]),
     );
     eprintln!(
         "images: {} bytes, {:.1} MB/s",
@@ -634,7 +634,7 @@ async fn migrate_between_two_test_engines() {
     assert_eq!(
         root.trim(),
         "700 999:999",
-        "the volume root keeps its owner and mode"
+        "the volume root keeps its owner and mode",
     );
     let labels = dst.run(&[
         "volume",
@@ -645,11 +645,11 @@ async fn migrate_between_two_test_engines() {
     ]);
     assert!(
         labels.contains("\"a\":\"b\"") && labels.contains("demo"),
-        "{labels}"
+        "{labels}",
     );
     assert!(
         dst.run(&["run", "--rm", "hello-world"])
-            .contains("Hello from Docker!")
+            .contains("Hello from Docker!"),
     );
     let config = std::fs::read_to_string(target.home.path().join("config/config.toml")).unwrap();
     assert!(config.contains("defaultKeepStorage = \"20GB\""), "{config}");
@@ -714,7 +714,7 @@ async fn migrate_between_two_test_engines() {
     assert_eq!(resumed["report"]["volumes"]["items"], 1, "{resumed:#}");
     assert!(
         resumed["report"]["removed_leftovers"].as_u64().unwrap() >= 1,
-        "{resumed:#}"
+        "{resumed:#}",
     );
     eprintln!(
         "resumed {BIG_VOLUME}: {:.1} MB/s",

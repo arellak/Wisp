@@ -316,7 +316,7 @@ mod tests {
         );
         assert_eq!(
             split_tag("localhost:5000/app"),
-            ("localhost:5000/app", "latest")
+            ("localhost:5000/app", "latest"),
         );
     }
 

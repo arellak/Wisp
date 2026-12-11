@@ -127,7 +127,7 @@ fn resume_process(pid: u32) -> io::Result<()> {
     }
     if resumed == 0 {
         return Err(io::Error::other(format!(
-            "process {pid} has no thread to resume"
+            "process {pid} has no thread to resume",
         )));
     }
     Ok(())

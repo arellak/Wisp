@@ -407,7 +407,7 @@ mod tests {
         fs::remove_file(f.root.join(WISP).join("memory.current")).unwrap();
         assert!(
             f.reader.read().is_err(),
-            "the engine's cgroup must be there"
+            "the engine's cgroup must be there",
         );
     }
 
@@ -416,7 +416,7 @@ mod tests {
         let mut f = fixture();
         assert_eq!(
             f.reader.read().unwrap().containers[0].name.as_deref(),
-            Some("web")
+            Some("web"),
         );
         let config = f.docker.join(ID).join("config.v2.json");
         fs::write(&config, r#"{"Name":"/api"}"#).unwrap();
@@ -429,7 +429,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             f.reader.read().unwrap().containers[0].name.as_deref(),
-            Some("api")
+            Some("api"),
         );
         fs::remove_dir_all(f.root.join(CONTAINERS).join(ID)).unwrap();
         f.reader.read().unwrap();
@@ -474,12 +474,12 @@ mod tests {
     fn parses_loadavg_and_names() {
         assert_eq!(
             parse_loadavg("1.00 0.50 0.25 1/2 3"),
-            Some([1.0, 0.5, 0.25])
+            Some([1.0, 0.5, 0.25]),
         );
         assert_eq!(parse_loadavg("1.00"), None);
         assert_eq!(
             container_name(br#"{"Name":"/db-1"}"#).as_deref(),
-            Some("db-1")
+            Some("db-1"),
         );
         assert_eq!(container_name(br#"{"Name":""}"#), None);
         assert_eq!(container_name(b"{"), None);

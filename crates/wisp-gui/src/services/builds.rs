@@ -136,7 +136,7 @@ impl<R: ProcessRunner> Buildx<R> {
                         });
                         return Err(format!(
                             "Buildx failed: {}",
-                            message.trim().chars().take(500).collect::<String>()
+                            message.trim().chars().take(500).collect::<String>(),
                         ));
                     }
                     if truncated && !logs {
@@ -210,7 +210,7 @@ mod tests {
         assert!(records("").unwrap().is_empty());
         assert_eq!(
             cache_summary("ID  RECLAIMABLE\nx  true\nReclaimable:\t2MB\nTotal:\t 5MB\n").unwrap(),
-            "Reclaimable: 2MB   ·   Total: 5MB"
+            "Reclaimable: 2MB   ·   Total: 5MB",
         );
     }
 

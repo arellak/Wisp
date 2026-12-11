@@ -134,7 +134,7 @@ async fn maintains_context_at_start_only_when_enabled() {
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(
                 meta["Endpoints"]["docker"]["Host"],
-                format!("npipe:////./pipe/{name}-docker")
+                format!("npipe:////./pipe/{name}-docker"),
             );
         } else {
             assert!(!docker.join("contexts").exists());

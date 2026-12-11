@@ -334,7 +334,7 @@ async fn caps_apply_live_and_reclaim_follows_a_build() {
         }
         assert!(
             Instant::now() < deadline,
-            "no reclaim within 150 s of the build"
+            "no reclaim within 150 s of the build",
         );
         tokio::time::sleep(Duration::from_secs(1)).await;
     };

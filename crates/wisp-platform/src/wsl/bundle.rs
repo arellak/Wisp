@@ -219,7 +219,7 @@ mod tests {
         .join("\n");
         assert_eq!(
             image.stale(&previous),
-            ["/var/lib/dockerish", "/usr/bin/gone"]
+            ["/var/lib/dockerish", "/usr/bin/gone"],
         );
     }
 

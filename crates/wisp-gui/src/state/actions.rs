@@ -198,7 +198,7 @@ mod tests {
     fn stats_summarize_the_list() {
         assert_eq!(
             stats("image", 1, 1, 0, "in use").summary,
-            "1 image, 0 in use"
+            "1 image, 0 in use",
         );
         assert_eq!(
             stats("container", 12, 4, 5, "running").summary,

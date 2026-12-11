@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(running.menu, view::menu(&EngineState::Running, false));
         assert_ne!(
             model(&EngineState::Stopped, None, 20, false).icon,
-            running.icon
+            running.icon,
         );
     }
 
@@ -599,7 +599,7 @@ mod tests {
         h.controller.on_event(TrayEvent::Command(Action::Quit.id()));
         assert!(
             notified(&h.shutdown).await,
-            "a stopped engine quits at once"
+            "a stopped engine quits at once",
         );
 
         let h = harness(EngineState::Running, no);

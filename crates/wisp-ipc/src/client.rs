@@ -738,7 +738,7 @@ mod tests {
         );
         assert_eq!(
             default_timeout(&Method::DiskCompact(None)),
-            DISK_REQUEST_TIMEOUT
+            DISK_REQUEST_TIMEOUT,
         );
     }
 

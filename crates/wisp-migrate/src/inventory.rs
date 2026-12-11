@@ -330,14 +330,14 @@ pub(crate) mod tests {
         ]});
         assert_eq!(
             volume_sizes(&legacy),
-            BTreeMap::from([("a".to_owned(), 10)])
+            BTreeMap::from([("a".to_owned(), 10)]),
         );
         let current = json!({"VolumeUsage": {"TotalSize": 5, "Items": [
             {"Name": "c", "UsageData": {"Size": 5, "RefCount": 1}},
         ]}});
         assert_eq!(
             volume_sizes(&current),
-            BTreeMap::from([("c".to_owned(), 5)])
+            BTreeMap::from([("c".to_owned(), 5)]),
         );
     }
 }

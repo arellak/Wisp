@@ -121,7 +121,7 @@ pub fn plan(
             let _ = writeln!(
                 out,
                 "Copies up to {needed}; the drive has {} free.",
-                size(free)
+                size(free),
             );
         }
         None => {
@@ -391,7 +391,7 @@ mod tests {
         );
         assert_eq!(
             progress("pgdata", 1024, Some(2048)),
-            "  pgdata: 1.0KiB of about 2.0KiB"
+            "  pgdata: 1.0KiB of about 2.0KiB",
         );
         let skipped = Outcome::Skipped {
             reason: wisp_migrate::run::SkipReason::Volume(

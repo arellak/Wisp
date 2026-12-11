@@ -143,7 +143,7 @@ async fn check_move(boot_first: bool) {
         .unwrap();
         assert!(matches!(
             wsl::move_disk(&paths, &distro, &target).await,
-            Err(wsl::MoveError::Running)
+            Err(wsl::MoveError::Running),
         ));
         cli::terminate(&distro).await.unwrap();
     }
@@ -274,7 +274,7 @@ async fn install_upgrade_anchor_and_terminate() {
     assert!(
         files
             .lines()
-            .any(|line| line == "/usr/local/bin/wisp-agent")
+            .any(|line| line == "/usr/local/bin/wisp-agent"),
     );
     let prepare = format!(
         "set -eu; mkdir -p {dir}; echo keep > {MARKER}; \

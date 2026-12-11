@@ -237,7 +237,7 @@ mod tests {
         shared.set_root(MountRoot::new("/host").unwrap());
         assert_eq!(
             shared.translate_host_path(r"C:\src").unwrap(),
-            "/host/c/src"
+            "/host/c/src",
         );
     }
 

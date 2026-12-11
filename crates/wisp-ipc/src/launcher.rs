@@ -289,7 +289,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "cmd.exe wrote nothing"
+                "cmd.exe wrote nothing",
             );
             std::thread::sleep(Duration::from_millis(50));
         };

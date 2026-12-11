@@ -45,7 +45,7 @@ Fixes #26
 ## Code rules
 
 - **No unnecessary comments.** Names and types explain the code; comment only a non-obvious *why*.
-- **Trailing commas** wherever the language allows (rustfmt does this for multi-line Rust; write them in Slint, TOML arrays and JSON-like literals too).
+- **Trailing commas** wherever the language allows (rustfmt does this for multi-line Rust; write them in Slint, TOML arrays and JSON-like literals too). rustfmt leaves macro calls alone: a multi-line `assert_eq!(…)`, `format!(…)` or `warn!(…)` whose closing `)` sits on its own line needs the comma by hand. `cargo xtask check` fails without it; `cargo xtask commas --fix` adds the missing ones.
 - **Errors:** `thiserror` in libraries, `anyhow` only in binaries and xtask. No `unwrap()`/`expect()` outside tests, except for invariants that cannot fail, with the reason in the `expect` message.
 - **Unsafe:** denied workspace-wide. FFI modules that need it say `#![allow(unsafe_code)]` at the module top and keep the unsafe surface small.
 - **Thin binaries:** `main.rs` wires things together; logic lives in library code that can be tested without a running engine or WSL.
@@ -57,7 +57,7 @@ Fixes #26
 
 There is no hosted CI. Run the checks locally before committing:
 
-- `cargo xtask check`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the same clippy for `wisp-agent` on `x86_64-unknown-linux-musl` (its Linux-only code), `cargo test --workspace`, `cargo deny check`.
+- `cargo xtask check`: `cargo fmt --check`, the trailing-comma check (`cargo xtask commas`, below), `cargo clippy --workspace --all-targets -- -D warnings`, the same clippy for `wisp-agent` on `x86_64-unknown-linux-musl` (its Linux-only code), `cargo test --workspace`, `cargo deny check`.
 - `cargo xtask agent-acceptance`: runs `wisp-agent serve` from `dist/wisp-distro-<version>.tar.gz` in a throwaway `wisp-test-agent-*` distro and checks the engine, `daemon.json` validation, restarts and shutdown (#23, #31). Run it when touching the agent; build the distro first. WSL distros share one network namespace, so dockerd's firewall rules and `ip_forward` reach the user's other distros; `--isolated-network` runs the agent in a namespace of its own (and skips the image pulls).
 - `cargo xtask check --integration`: also runs the WSL integration suite (#32). Run it when touching the engine, the relay, the platform backend or the distro.
 - Dependencies changed: `cargo deny check` must pass. `cargo xtask check` skips it with a hint when cargo-deny is not installed; install it before committing dependency changes.

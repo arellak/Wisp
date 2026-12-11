@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(fs::read_to_string(backup).unwrap(), text);
         assert_eq!(
             fs::read_to_string(path).unwrap(),
-            text.replace("2GB", "4GB")
+            text.replace("2GB", "4GB"),
         );
     }
 
@@ -324,7 +324,7 @@ mod tests {
         apply(edit("processors", "2").unwrap().confirm("APPLY").unwrap()).unwrap();
         assert_eq!(
             fs::read_to_string(path).unwrap(),
-            "[wsl2]\nprocessors=2\nswap=0\n[experimental]\nautoMemoryReclaim=gradual\n"
+            "[wsl2]\nprocessors=2\nswap=0\n[experimental]\nautoMemoryReclaim=gradual\n",
         );
     }
 
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(
             describe("[wsl2]\nprocessors=4\nswapFile=private\nmemory=secret\n[other]\nswap=1GB")
                 .summary,
-            "processors=4, memory=<unrecognized>"
+            "processors=4, memory=<unrecognized>",
         );
     }
 }

@@ -129,7 +129,7 @@ mod tests {
                 fs::write(&path, "# another change")?;
                 Ok(fs::write(file, valid)?)
             })
-            .is_err()
+            .is_err(),
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "# another change");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);

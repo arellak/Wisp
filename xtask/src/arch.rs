@@ -59,7 +59,7 @@ impl Arch {
             &pe[..4] == b"PE\0\0" && u16::from_le_bytes([pe[4], pe[5]]) == machine,
             "{} is not a {} executable",
             path.display(),
-            self.label()
+            self.label(),
         );
         Ok(())
     }
@@ -67,7 +67,7 @@ impl Arch {
     pub fn native(self) -> bool {
         matches!(
             (self, std::env::consts::ARCH),
-            (Self::X64, "x86_64") | (Self::Arm64, "aarch64")
+            (Self::X64, "x86_64") | (Self::Arm64, "aarch64"),
         )
     }
 
@@ -75,7 +75,7 @@ impl Arch {
         anyhow::ensure!(
             self.native(),
             "use a native {} host and Rust toolchain for WSL builds and MSI validation",
-            self.label()
+            self.label(),
         );
         Ok(())
     }

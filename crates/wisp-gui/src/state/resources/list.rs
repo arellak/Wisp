@@ -670,7 +670,7 @@ mod tests {
         );
         assert_eq!(
             list.row_data(2),
-            Some(Row::Group("shop".to_owned(), 2, true))
+            Some(Row::Group("shop".to_owned(), 2, true)),
         );
 
         list.click(2, false, false);
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(keys(&list), ["[Blog]", "blog-web", "[shop]", "loose"]);
         assert_eq!(
             list.row_data(2),
-            Some(Row::Group("shop".to_owned(), 2, false))
+            Some(Row::Group("shop".to_owned(), 2, false)),
         );
 
         list.select_all();

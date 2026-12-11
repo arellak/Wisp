@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(
             activity.usage().requests,
             0,
-            "settling does not start a request"
+            "settling does not start a request",
         );
         assert!(activity.try_enter(RequestKind::Usage).is_some());
     }

@@ -120,11 +120,11 @@ async fn a_chunked_create_body_is_rewritten_with_a_new_length() {
     let head = String::from_utf8(head).unwrap();
     assert!(
         !head.to_ascii_lowercase().contains("transfer-encoding"),
-        "{head}"
+        "{head}",
     );
     assert!(
         head.contains(&format!("Content-Length: {}\r\n", body.len())),
-        "{head}"
+        "{head}",
     );
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(value["HostConfig"]["Binds"][0], "/mnt/c/src:/app");
@@ -157,7 +157,7 @@ async fn a_rewrite_error_is_a_docker_error_and_the_connection_stays_usable() {
     let (head, _) = read_message(&mut dockerd).await;
     assert!(
         head.starts_with(b"GET /_ping "),
-        "the refused request never reached dockerd"
+        "the refused request never reached dockerd",
     );
 }
 
@@ -205,7 +205,7 @@ async fn an_upgraded_attach_is_a_raw_stream_with_half_close() {
     assert_eq!(
         read_to_end(&mut dockerd).await,
         b"hi\n",
-        "stdin EOF reaches dockerd"
+        "stdin EOF reaches dockerd",
     );
     dockerd.write_all(b"hi\n").await.unwrap();
     dockerd.shutdown().await.unwrap();
