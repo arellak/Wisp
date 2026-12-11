@@ -34,6 +34,28 @@ pub fn poll_interval(idle_timeout: Duration) -> Duration {
     (idle_timeout / 5).clamp(MIN_POLL, MAX_POLL)
 }
 
+/// Shared with the tray. A pause is local to this daemon and never changes config.toml.
+#[derive(Clone, Default)]
+pub struct IdlePause(Arc<std::sync::Mutex<Option<Instant>>>);
+
+impl IdlePause {
+    pub fn deadline(&self) -> Option<Instant> {
+        let until = *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        until.filter(|end| *end > Instant::now())
+    }
+
+    pub fn set(&self, paused: bool) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            paused.then(|| Instant::now() + Duration::from_secs(3600));
+    }
+}
+
 pub struct IdleMonitor<H, C> {
     engine: Arc<H>,
     activity: Arc<Activity>,
@@ -42,6 +64,7 @@ pub struct IdleMonitor<H, C> {
     memo: Option<RestartMemo>,
     disk: Option<Arc<dyn DiskApi>>,
     stops: watch::Sender<u64>,
+    pause: IdlePause,
 }
 
 impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
@@ -60,6 +83,7 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             memo,
             disk: None,
             stops: watch::Sender::new(0),
+            pause: IdlePause::default(),
         }
     }
 
@@ -67,6 +91,10 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
     pub fn trim_before_stop(mut self, disk: Arc<dyn DiskApi>) -> Self {
         self.disk = Some(disk);
         self
+    }
+
+    pub fn pause(&self) -> IdlePause {
+        self.pause.clone()
     }
 
     /// Counts the idle stops, for the tray's notification.
@@ -135,7 +163,7 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
                 }
             }
             let timeout = self.idle_timeout();
-            if timeout.is_zero() || busy.elapsed() < timeout {
+            if timeout.is_zero() || busy.elapsed() < timeout || self.pause.deadline().is_some() {
                 continue;
             }
             let usage = self.activity.usage();
@@ -155,6 +183,9 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
                     busy = Instant::now();
                     continue;
                 }
+            }
+            if self.pause.deadline().is_some() {
+                continue;
             }
             info!(
                 idle_timeout = ?timeout,
@@ -278,6 +309,7 @@ mod tests {
         containers: FakeContainers,
         config: watch::Sender<Config>,
         idle_stops: watch::Receiver<u64>,
+        pause: IdlePause,
         started: Instant,
     }
 
@@ -295,6 +327,7 @@ mod tests {
             config.subscribe(),
             None,
         );
+        let pause = idle.pause();
         let idle_stops = idle.stops();
         tokio::spawn(idle.run());
         Harness {
@@ -303,6 +336,7 @@ mod tests {
             containers,
             config,
             idle_stops,
+            pause,
             started: Instant::now(),
         }
     }
@@ -313,6 +347,31 @@ mod tests {
             .iter()
             .map(|at| at.duration_since(h.started))
             .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pause_expires_after_one_hour_without_overwriting_the_timeout() {
+        let h = monitor(Duration::from_secs(300));
+        h.pause.set(true);
+        sleep(Duration::from_secs(3599)).await;
+        assert!(h.engine.stops().is_empty());
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(stopped_after(&h), [Duration::from_secs(3600)]);
+        assert_eq!(
+            h.config.borrow().engine.idle_timeout,
+            Duration::from_secs(300)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ending_a_pause_resumes_the_normal_idle_check() {
+        let h = monitor(IDLE);
+        h.pause.set(true);
+        sleep(IDLE + Duration::from_secs(1)).await;
+        assert!(h.engine.stops().is_empty());
+        h.pause.set(false);
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(h.engine.state(), EngineState::Stopped);
     }
 
     #[test]

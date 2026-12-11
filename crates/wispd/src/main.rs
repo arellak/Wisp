@@ -284,6 +284,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         Some(memo),
     )
     .trim_before_stop(disk.clone() as Arc<dyn DiskApi>);
+    let pause = idle.pause();
     let idle_stops = idle.stops();
     let idle = tokio::spawn(idle.run());
     let activity = relay.activity();
@@ -323,6 +324,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         shutdown.clone(),
         config.subscribe(),
         TraySources {
+            pause,
             idle_stops,
             memory: resource_state.engine_memory(),
             oom: events.subscribe(Topic::Oom),
