@@ -328,6 +328,7 @@ fn json_output_is_stable() {
             "docker_desktop",
             "bind_mounts",
             "published_ports",
+            "wsl_settings",
         ],
     );
 }

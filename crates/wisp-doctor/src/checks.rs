@@ -29,6 +29,7 @@ pub enum CheckId {
     WslDefaultVersion,
     Virtualization,
     WslDefaultDistro,
+    WslSettings,
     Distro,
     Config,
     Daemon,
@@ -50,6 +51,7 @@ impl CheckId {
             Self::Wsl => "WSL",
             Self::WslDefaultVersion => "WSL default version",
             Self::Virtualization => "Virtualization",
+            Self::WslSettings => "Shared WSL settings",
             Self::WslDefaultDistro => "WSL default distro",
             Self::Distro => "Wisp distro",
             Self::Config => "Wisp config",
@@ -133,6 +135,13 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
     checks.push(docker_desktop(&facts.docker_desktop));
     checks.push(bind_mounts(facts));
     checks.push(published_ports(facts));
+    checks.push(match &facts.wsl_settings {
+        Ok(values) => Check::ok(CheckId::WslSettings, values),
+        Err(error) => Check::skipped(
+            CheckId::WslSettings,
+            format!("Cannot read .wslconfig: {error}"),
+        ),
+    });
     checks
 }
 

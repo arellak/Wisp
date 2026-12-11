@@ -6,6 +6,14 @@ Unknown keys produce a warning in the log and are otherwise ignored. Invalid val
 
 wispd reads the file at start. Changes saved through wispd (GUI or CLI) take effect at once where possible; the others wait for the next engine start. wispd does not watch the file yet, so an edit by hand applies when wispd restarts.
 
+## Shared WSL settings
+
+Use `[resources]` for Wisp-only limits. The values in `%USERPROFILE%\.wslconfig` affect **every WSL 2 distro**. The Shared WSL settings row of `wisp doctor` reports configured values, which may differ from a running VM.
+
+`wisp config wsl memory 8GB` previews a change without writing anything. Supported keys are `memory`, `swap` (MB or GB), `processors`, `vmIdleTimeout`, `networkingMode`, `autoMemoryReclaim` and `hostAddressLoopback`. The last two go in `[experimental]`. Use `--apply` to see the diff again and type `APPLY` in an interactive terminal. A changed file requires a fresh preview. An existing file is backed up as `.wslconfig.wisp-backup-<timestamp>`. Wisp preserves unrelated UTF-8 content and refuses duplicate target keys or sections.
+
+Restart WSL only after saving work in all distros. `wsl --shutdown` stops them all. Wisp never runs this command.
+
 ## Windows bind mounts
 
 Windows editors can save a file on `C:\` without delivering a Linux file-change event to a container. Traversing many small files across the WSL drive mount also slows down installs and builds.

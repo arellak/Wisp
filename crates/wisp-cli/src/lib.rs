@@ -49,6 +49,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Config(ConfigCommand::Set { key, value }) => {
             config::run_set(&session, &key, &value).await?;
         }
+        Command::Config(ConfigCommand::Wsl { key, value, apply }) => {
+            config::run_wsl(&session, &key, &value, apply)?;
+        }
         Command::Config(ConfigCommand::Path) => config::run_path(&session),
         Command::Autostart(AutostartCommand::On(args)) => {
             autostart::on(&session, args.json).await?

@@ -122,6 +122,42 @@ pub async fn load(session: &Session) -> anyhow::Result<Config> {
     Ok(Config::load(&session.paths.config_file())?.config)
 }
 
+pub fn run_wsl(session: &Session, key: &str, value: &str, apply: bool) -> anyhow::Result<()> {
+    use std::io::{IsTerminal, Write};
+    use wisp_platform::wsl::settings;
+
+    if session.distro.is_test()
+        || session.endpoint_name.is_some()
+        || std::env::var_os("WISP_HOME").is_some()
+    {
+        anyhow::bail!("shared WSL edits are unavailable for custom instances");
+    }
+    let edit = settings::Preview::new(key, value)?;
+    println!(
+        "This changes .wslconfig for ALL WSL 2 distros. Applying the setting requires a WSL restart. Running wsl --shutdown stops every distro. Wisp will not run it."
+    );
+    println!("{}", edit.diff());
+    if !apply {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        anyhow::bail!("review and confirm the change in an interactive terminal");
+    }
+    print!("Type APPLY to save this change for all distros, or press Enter to cancel. ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    let Some(confirmed) = edit.confirm(&answer) else {
+        println!("No changes made.");
+        return Ok(());
+    };
+    if let Some(backup) = settings::apply(confirmed)? {
+        println!("Original saved at {}", backup.display());
+    }
+    println!("Saved .wslconfig. Restart WSL when all distros can safely stop.");
+    Ok(())
+}
+
 pub async fn run_get(session: &Session, key: Option<&str>, json: bool) -> anyhow::Result<()> {
     let value = get(&load(session).await?, key)?;
     if json {
