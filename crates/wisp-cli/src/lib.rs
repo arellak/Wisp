@@ -5,6 +5,7 @@ pub mod context;
 pub mod diag;
 pub mod disk;
 pub mod doctor;
+mod edit;
 pub mod engine;
 pub mod logs;
 pub mod migrate;
@@ -52,6 +53,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Config(ConfigCommand::Wsl { key, value, apply }) => {
             config::run_wsl(&session, &key, &value, apply)?;
         }
+        Command::Config(ConfigCommand::Edit) => edit::run(&session).await?,
         Command::Config(ConfigCommand::Path) => config::run_path(&session),
         Command::Autostart(AutostartCommand::On(args)) => {
             autostart::on(&session, args.json).await?

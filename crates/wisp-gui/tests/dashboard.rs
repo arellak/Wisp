@@ -123,6 +123,7 @@ fn dashboard_shows_live_data() {
         &app,
         &context,
         Update::EngineVersions(Some(EngineVersions {
+            transport: None,
             agent: "0.1.0".to_owned(),
             dockerd: Some("29.1.3".to_owned()),
             containerd: Some("v2.2.1".to_owned()),

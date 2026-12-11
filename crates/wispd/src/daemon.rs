@@ -138,7 +138,10 @@ impl<H: EngineHost> Daemon<H> {
             return Ok(None);
         };
         match control.request(Request::Health).await {
-            Ok(AgentReply::Health(health)) => Ok(Some(engine_versions(health.versions))),
+            Ok(AgentReply::Health(health)) => {
+                let transport = self.engine.transport().map(|t| t.kind().to_string());
+                Ok(Some(engine_versions(health.versions, transport)))
+            }
             Ok(other) => Err(ErrorPayload::new(
                 ErrorCode::AgentProtocol,
                 format!("unexpected reply to health: {other:?}"),
@@ -148,8 +151,9 @@ impl<H: EngineHost> Daemon<H> {
     }
 }
 
-fn engine_versions(versions: Versions) -> EngineVersions {
+fn engine_versions(versions: Versions, transport: Option<String>) -> EngineVersions {
     EngineVersions {
+        transport,
         agent: versions.agent,
         dockerd: versions.dockerd,
         containerd: versions.containerd,

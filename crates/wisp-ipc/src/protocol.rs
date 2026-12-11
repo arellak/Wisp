@@ -11,7 +11,7 @@ use wisp_core::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 4 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 5 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -238,6 +238,8 @@ pub enum Reply {
 /// What the running engine reports about itself, without a Docker API request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineVersions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dockerd: Option<String>,
@@ -623,6 +625,7 @@ mod tests {
             ServerMessage::Response(Response {
                 id: 4,
                 outcome: Outcome::Result(Reply::EngineVersions(Some(EngineVersions {
+                    transport: Some("stdio".to_owned()),
                     agent: "0.1.0".to_owned(),
                     dockerd: Some("29.1.3".to_owned()),
                     containerd: None,
