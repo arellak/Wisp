@@ -3,14 +3,18 @@ pub mod bindings;
 pub mod connection;
 pub mod detail;
 pub mod details;
+pub mod forms;
 pub mod logs;
 pub mod navigation;
+pub mod networks;
+pub mod object_detail;
 pub mod pull;
 pub mod reference;
 pub mod resources;
 pub mod run_form;
 pub mod store;
 pub mod timestamp;
+pub mod volumes;
 pub mod window;
 
 pub use connection::{Connection, Offline, OfflineReason, engine_status};

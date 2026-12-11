@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -18,9 +19,11 @@ use wisp_gui::{
     services::{
         Sink, Update,
         docker::{
-            ActionOptions, ActionUpdate, ApiError, ContainerOp, DockerControl, PruneScope,
-            PullMessage, PullStream, Request, RunSpec, Target, actions,
+            ActionOptions, ActionUpdate, ApiError, ContainerOp, DockerControl, DockerObjects,
+            NetworkRequest, NetworkSpec, PruneScope, PullMessage, PullStream, Request, RunSpec,
+            Target, VolumePrune, VolumeRequest, VolumeSpec, actions,
             control::{ImageDetail, PruneReport},
+            objects::{NetworkDetail, VolumeDetail},
         },
     },
     state::pull::PullPhase,
@@ -119,6 +122,72 @@ impl DockerControl for FakeControl {
         Ok(ImageDetail {
             id: reference.to_owned(),
             ..ImageDetail::default()
+        })
+    }
+}
+
+impl DockerObjects for FakeControl {
+    async fn create_volume(&self, spec: &VolumeSpec) -> Result<(), ApiError> {
+        self.call(format!("volume create {} {}", spec.name, spec.driver))
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<(), ApiError> {
+        self.call(format!("volume rm {name}"))
+    }
+
+    async fn prune_volumes(&self, scope: VolumePrune) -> Result<PruneReport, ApiError> {
+        self.call(format!("volume prune {scope:?}"))?;
+        Ok(PruneReport {
+            deleted: 1,
+            reclaimed: 2_000_000,
+        })
+    }
+
+    async fn volume_sizes(&self) -> Result<Vec<(String, i64)>, ApiError> {
+        self.call("system df".to_owned())?;
+        Ok(vec![("data".to_owned(), 4096)])
+    }
+
+    async fn inspect_volume(&self, name: &str) -> Result<VolumeDetail, ApiError> {
+        self.call(format!("volume inspect {name}"))?;
+        Ok(VolumeDetail {
+            name: name.to_owned(),
+            ..VolumeDetail::default()
+        })
+    }
+
+    async fn export_volume(&self, name: &str, path: &Path) -> Result<u64, ApiError> {
+        self.call(format!("volume export {name} {}", path.display()))?;
+        Ok(10_240)
+    }
+
+    async fn import_volume(&self, name: &str, path: &Path) -> Result<u64, ApiError> {
+        self.call(format!("volume import {name} {}", path.display()))?;
+        Ok(10_240)
+    }
+
+    async fn create_network(&self, spec: &NetworkSpec) -> Result<(), ApiError> {
+        self.call(format!(
+            "network create {} {}",
+            spec.name,
+            spec.subnet.as_deref().unwrap_or("-"),
+        ))
+    }
+
+    async fn remove_network(&self, id: &str) -> Result<(), ApiError> {
+        self.call(format!("network rm {id}"))
+    }
+
+    async fn prune_networks(&self) -> Result<usize, ApiError> {
+        self.call("network prune".to_owned())?;
+        Ok(2)
+    }
+
+    async fn inspect_network(&self, id: &str) -> Result<NetworkDetail, ApiError> {
+        self.call(format!("network inspect {id}"))?;
+        Ok(NetworkDetail {
+            id: id.to_owned(),
+            ..NetworkDetail::default()
         })
     }
 }
@@ -422,6 +491,162 @@ async fn a_cancelled_pull_drops_the_request() {
             h.running.send_replace(false);
             h.send(Request::CancelPull).await;
             assert!(h.recorder.take().is_empty(), "cancelling needs no engine");
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn volume_requests_reach_the_engine_and_report_back() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, false);
+            h.send(Request::Volume(VolumeRequest::Sizes)).await;
+            h.send(Request::Volume(VolumeRequest::Remove(vec![
+                "data".to_owned(),
+            ])))
+            .await;
+            assert!(h.api.calls().is_empty(), "nothing reaches a stopped engine");
+            assert_eq!(h.recorder.take(), vec![ActionUpdate::EngineRequired; 2]);
+
+            h.running.send_replace(true);
+            let archive = PathBuf::from(r"C:\Users\me\Downloads\data.tar");
+            h.send(Request::Volume(VolumeRequest::Create(VolumeSpec {
+                name: "data".to_owned(),
+                driver: "local".to_owned(),
+                labels: Vec::new(),
+            })))
+            .await;
+            h.send(Request::Volume(VolumeRequest::Sizes)).await;
+            h.send(Request::Volume(VolumeRequest::Inspect("data".to_owned())))
+                .await;
+            h.send(Request::Volume(VolumeRequest::Export {
+                name: "data".to_owned(),
+                path: archive.clone(),
+            }))
+            .await;
+            h.send(Request::Volume(VolumeRequest::Import {
+                name: "copy".to_owned(),
+                path: archive,
+            }))
+            .await;
+            h.send(Request::Volume(VolumeRequest::Prune(VolumePrune::All)))
+                .await;
+            assert_eq!(
+                h.api.calls(),
+                [
+                    "volume create data local",
+                    "system df",
+                    "volume inspect data",
+                    r"volume export data C:\Users\me\Downloads\data.tar",
+                    r"volume import copy C:\Users\me\Downloads\data.tar",
+                    "volume prune All",
+                ],
+            );
+            assert_eq!(
+                h.trims.get(),
+                1,
+                "a volume prune that freed space trims the disk"
+            );
+            assert_eq!(
+                h.recorder.take(),
+                [
+                    ActionUpdate::VolumeSizes(Ok(vec![("data".to_owned(), 4096)])),
+                    ActionUpdate::VolumeDetail(
+                        "data".to_owned(),
+                        Ok(VolumeDetail {
+                            name: "data".to_owned(),
+                            ..VolumeDetail::default()
+                        }),
+                    ),
+                    ActionUpdate::Succeeded {
+                        title: "Exported data".to_owned(),
+                        message: r"10.2kB to C:\Users\me\Downloads\data.tar".to_owned(),
+                    },
+                    ActionUpdate::Succeeded {
+                        title: "Imported into copy".to_owned(),
+                        message: r"10.2kB from C:\Users\me\Downloads\data.tar".to_owned(),
+                    },
+                    ActionUpdate::Succeeded {
+                        title: "Reclaimed 2.00MB".to_owned(),
+                        message: "Removed 1 volume.".to_owned(),
+                    },
+                ],
+            );
+
+            h.api.fail("volume rm b");
+            h.api.fail("system df");
+            h.send(Request::Volume(VolumeRequest::Remove(
+                ["a", "b"].map(str::to_owned).to_vec(),
+            )))
+            .await;
+            h.send(Request::Volume(VolumeRequest::Sizes)).await;
+            assert_eq!(
+                h.recorder.take(),
+                [
+                    ActionUpdate::Failed {
+                        title: "Could not remove b".to_owned(),
+                        message: "conflict: volume rm b".to_owned(),
+                    },
+                    ActionUpdate::VolumeSizes(Err("conflict: system df".to_owned())),
+                ],
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn network_requests_reach_the_engine_and_report_back() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            h.send(Request::Network(NetworkRequest::Create(NetworkSpec {
+                name: "backend".to_owned(),
+                subnet: Some("172.30.0.0/16".to_owned()),
+                ..NetworkSpec::default()
+            })))
+            .await;
+            h.api.fail("network rm id-front");
+            h.send(Request::Network(NetworkRequest::Remove(vec![
+                target("back"),
+                target("front"),
+            ])))
+            .await;
+            h.send(Request::Network(NetworkRequest::Prune)).await;
+            h.send(Request::Network(NetworkRequest::Inspect("n1".to_owned())))
+                .await;
+            assert_eq!(
+                h.api.calls(),
+                [
+                    "network create backend 172.30.0.0/16",
+                    "network rm id-back",
+                    "network rm id-front",
+                    "network prune",
+                    "network inspect n1",
+                ],
+            );
+            assert_eq!(
+                h.recorder.take(),
+                [
+                    ActionUpdate::Failed {
+                        title: "Could not remove front".to_owned(),
+                        message: "conflict: network rm id-front".to_owned(),
+                    },
+                    ActionUpdate::Succeeded {
+                        title: "Pruned networks".to_owned(),
+                        message: "Removed 2 unused networks.".to_owned(),
+                    },
+                    ActionUpdate::NetworkDetail(
+                        "n1".to_owned(),
+                        Ok(NetworkDetail {
+                            id: "n1".to_owned(),
+                            ..NetworkDetail::default()
+                        }),
+                    ),
+                ],
+            );
+            assert_eq!(h.trims.get(), 0, "networks hold no disk space");
         })
         .await;
 }

@@ -67,7 +67,9 @@ fn snapshot(count: usize) -> Snapshot {
                 project: format!("shop{}", i % 3),
                 service: Some("web".to_owned()),
                 config_files: Some(r"C:\shop\compose.yaml".to_owned()),
+                working_dir: Some(r"C:\shop".to_owned()),
             }),
+            volumes: Vec::new(),
         })
         .collect();
     let images = (0..IMAGES)

@@ -1,0 +1,42 @@
+import { ButtonKind, Choice } from "../types.slint";
+import { Button } from "button.slint";
+import { ChoiceList } from "choice-list.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+
+export component PruneChoiceDialog inherits Dialog {
+    in property <[Choice]> choices;
+    callback prune(choice: int);
+    callback closed();
+
+    property <int> current: 0;
+
+    card-width: 480px;
+    cancelled => {
+        root.closed();
+    }
+
+    ChoiceList {
+        label: root.title;
+        choices: root.choices;
+        current: root.current;
+        selected(index) => {
+            root.current = index;
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Prune";
+            kind: ButtonKind.danger;
+            enabled: root.current < root.choices.length && root.choices[root.current].available;
+            clicked => {
+                root.prune(root.current);
+            }
+        }
+    }
+}

@@ -1,13 +1,22 @@
 import { ListView } from "std-widgets.slint";
-import { ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, VolumeRow } from "../types.slint";
-import { VolumeCells } from "../components/volume-cells.slint";
+import { ButtonKind, ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, VolumeRow } from "../types.slint";
+import { VolumeState } from "../globals/volume-state.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { CreateVolumeDialog } from "../components/create-volume-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
+import { ObjectDetailDialog } from "../components/object-detail-dialog.slint";
+import { PruneChoiceDialog } from "../components/prune-choice-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
+import { VolumeCells } from "../components/volume-cells.slint";
+import { VolumeToolbar } from "../components/volume-toolbar.slint";
+import { ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
 
-export component VolumesPage inherits ResourcePage {
+export enum VolumeDialog { none, create, remove, prune, details, export, import }
+
+export component VolumesPage inherits Rectangle {
     in property <EngineStatus> engine;
     in property <ResourceFeed> feed;
     in property <[VolumeRow]> rows;
@@ -17,59 +26,205 @@ export component VolumesPage inherits ResourcePage {
     callback start-engine();
 
     property <[ColumnDef]> columns: [
-        { title: "Name", width: 320px, sortable: false },
-        { title: "Driver", width: 120px, sortable: false },
-        { title: "Compose project", width: 200px, sortable: false },
+        { title: "Name", width: 300px, sortable: true },
+        { title: "Driver", width: 100px, sortable: true },
+        { title: "In use", width: 130px, sortable: true },
+        { title: "Size", width: 100px, sortable: true },
+        { title: "Compose project", width: 180px, sortable: true },
     ];
     property <string> search-text;
     property <int> cursor: -1;
+    property <VolumeDialog> dialog;
 
-    title: "Volumes";
-    subtitle: "Named volumes";
-    noun: "volumes";
-    search-edited(text) => {
-        root.search-text = text;
-        root.filter-changed({ search: text, show-all: true, grouped: false });
+    function details() {
+        VolumeState.inspect();
+        root.dialog = VolumeDialog.details;
     }
 
-    ResourceTable {
-        icon: Icons.volumes;
+    ResourcePage {
+        title: "Volumes";
+        subtitle: VolumeState.stats.summary + (VolumeState.selection.count > 0 ? "  ·  " + VolumeState.selection.count + " selected" : "");
         noun: "volumes";
-        engine: root.engine;
-        feed: root.feed;
-        count: root.rows.length;
-        filtered: root.search-text != "";
-        columns: root.columns;
-        start-engine => {
-            root.start-engine();
+        search: root.search-text;
+        search-edited(text) => {
+            root.search-text = text;
+            root.filter-changed({ search: text, show-all: true, grouped: false });
         }
 
-        if root.rows.length > 0: keys := TableKeys {
-            vertical-stretch: 1;
-            key(key, shift) => {
-                root.cursor = root.key-pressed(key, shift);
-                if root.cursor >= 0 {
-                    list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
-                }
+        VolumeToolbar {
+            selection: VolumeState.selection;
+            engine: root.engine;
+            sizing: VolumeState.sizing;
+            create => {
+                root.dialog = VolumeDialog.create;
+            }
+            details => {
+                root.details();
+            }
+            export => {
+                root.dialog = VolumeDialog.export;
+            }
+            import => {
+                root.dialog = VolumeDialog.import;
+            }
+            remove => {
+                root.dialog = VolumeDialog.remove;
+            }
+            compute-sizes => {
+                VolumeState.compute-sizes();
+            }
+            prune => {
+                root.dialog = VolumeDialog.prune;
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        ResourceTable {
+            icon: Icons.volumes;
+            noun: "volumes";
+            engine: root.engine;
+            feed: root.feed;
+            count: root.rows.length;
+            filtered: root.search-text != "";
+            columns: root.columns;
+            sort-column: VolumeState.sort.column;
+            sort-ascending: VolumeState.sort.ascending;
+            sort-requested(column) => {
+                VolumeState.sort-requested(column);
+            }
+            start-engine => {
+                root.start-engine();
             }
 
-            list := ListView {
-                for row[i] in root.rows: DataTableRow {
-                    index: i;
-                    selected: row.selected;
-                    focused: i == root.cursor && keys.has-focus;
-                    label: row.name;
-                    clicked(index, ctrl, shift) => {
-                        keys.focus();
-                        root.cursor = index;
-                        root.row-clicked(index, ctrl, shift);
+            if root.rows.length > 0: keys := TableKeys {
+                vertical-stretch: 1;
+                key(key, shift) => {
+                    if key == ListKey.delete {
+                        if VolumeState.selection.count > 0 {
+                            root.dialog = VolumeDialog.remove;
+                        }
+                    } else {
+                        root.cursor = root.key-pressed(key, shift);
+                        if root.cursor >= 0 {
+                            list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                            if key == ListKey.activate {
+                                root.details();
+                            }
+                        }
                     }
-                    VolumeCells {
-                        item: row;
-                        columns: root.columns;
+                }
+
+                list := ListView {
+                    for row[i] in root.rows: DataTableRow {
+                        index: i;
+                        selected: row.selected;
+                        focused: i == root.cursor && keys.has-focus;
+                        label: row.name + ", " + row.in-use;
+                        clicked(index, ctrl, shift) => {
+                            keys.focus();
+                            root.cursor = index;
+                            root.row-clicked(index, ctrl, shift);
+                        }
+                        double-clicked => {
+                            root.details();
+                        }
+                        VolumeCells {
+                            item: row;
+                            columns: root.columns;
+                        }
                     }
                 }
             }
+        }
+    }
+
+    if root.dialog == VolumeDialog.create: CreateVolumeDialog {
+        width: parent.width;
+        height: parent.height;
+        check(form) => {
+            return VolumeState.check(form);
+        }
+        create(form) => {
+            root.dialog = VolumeDialog.none;
+            VolumeState.create(form);
+        }
+        closed => {
+            root.dialog = VolumeDialog.none;
+        }
+    }
+    if root.dialog == VolumeDialog.remove: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: VolumeState.selection.count == 1 ? "Delete " + VolumeState.selection.names + "?" : "Delete " + VolumeState.selection.count + " volumes?";
+        message: (VolumeState.selection.count == 1 ? "" : VolumeState.selection.names + ". ")
+            + (VolumeState.selection.in-use > 0 ? "Containers use " + (VolumeState.selection.in-use == 1 ? "one of them" : VolumeState.selection.in-use + " of them") + "; Docker keeps those until the containers are removed. " : "")
+            + "The data is deleted for good.";
+        confirm-text: "Delete";
+        confirm-kind: ButtonKind.danger;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.dialog = VolumeDialog.none;
+            VolumeState.remove();
+        }
+        cancelled => {
+            root.dialog = VolumeDialog.none;
+        }
+    }
+    if root.dialog == VolumeDialog.prune: PruneChoiceDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Prune volumes";
+        description: "Delete volumes no container uses, stopped containers included. The data is deleted for good.";
+        choices: VolumeState.prune-choices;
+        prune(choice) => {
+            root.dialog = VolumeDialog.none;
+            VolumeState.prune(choice);
+        }
+        closed => {
+            root.dialog = VolumeDialog.none;
+        }
+    }
+    if root.dialog == VolumeDialog.details: ObjectDetailDialog {
+        width: parent.width;
+        height: parent.height;
+        detail: VolumeState.detail;
+        icon: Icons.volumes;
+        closed => {
+            root.dialog = VolumeDialog.none;
+        }
+    }
+    if root.dialog == VolumeDialog.export: ExportVolumeDialog {
+        width: parent.width;
+        height: parent.height;
+        volume: VolumeState.selection.name;
+        suggested-path: VolumeState.suggest-export(VolumeState.selection.name);
+        check(path) => {
+            return VolumeState.check-export(path);
+        }
+        export(path) => {
+            root.dialog = VolumeDialog.none;
+            VolumeState.export(path);
+        }
+        closed => {
+            root.dialog = VolumeDialog.none;
+        }
+    }
+    if root.dialog == VolumeDialog.import: ImportVolumeDialog {
+        width: parent.width;
+        height: parent.height;
+        suggested-volume: VolumeState.selection.name;
+        check(path, volume) => {
+            return VolumeState.check-import(path, volume);
+        }
+        import(path, volume) => {
+            root.dialog = VolumeDialog.none;
+            VolumeState.import(path, volume);
+        }
+        closed => {
+            root.dialog = VolumeDialog.none;
         }
     }
 }

@@ -79,6 +79,62 @@ impl Column for ImageColumn {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VolumeColumn {
+    #[default]
+    Name,
+    Driver,
+    InUse,
+    Size,
+    Project,
+}
+
+impl Column for VolumeColumn {
+    fn from_index(index: usize) -> Option<Self> {
+        [
+            Self::Name,
+            Self::Driver,
+            Self::InUse,
+            Self::Size,
+            Self::Project,
+        ]
+        .get(index)
+        .copied()
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkColumn {
+    #[default]
+    Name,
+    Driver,
+    Scope,
+    Subnet,
+    Project,
+}
+
+impl Column for NetworkColumn {
+    fn from_index(index: usize) -> Option<Self> {
+        [
+            Self::Name,
+            Self::Driver,
+            Self::Scope,
+            Self::Subnet,
+            Self::Project,
+        ]
+        .get(index)
+        .copied()
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort<C> {
     pub column: C,

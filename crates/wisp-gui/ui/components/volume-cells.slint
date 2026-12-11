@@ -1,5 +1,6 @@
 import { ColumnDef, VolumeRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
+import { StatusCell } from "status-cell.slint";
 
 export component VolumeCells inherits HorizontalLayout {
     in property <VolumeRow> item;
@@ -15,8 +16,17 @@ export component VolumeCells inherits HorizontalLayout {
         text: root.item.driver;
         muted: true;
     }
-    TextCell {
+    StatusCell {
         width: root.columns[2].width;
+        text: root.item.in-use;
+        tone: root.item.in-use-tone;
+    }
+    TextCell {
+        width: root.columns[3].width;
+        text: root.item.size;
+    }
+    TextCell {
+        width: root.columns[4].width;
         text: root.item.project;
     }
 }

@@ -19,6 +19,7 @@ fn container(id: &str, name: &str, state: ContainerState) -> Container {
         created: 0,
         ports: Vec::new(),
         compose: None,
+        volumes: Vec::new(),
     }
 }
 
@@ -27,6 +28,7 @@ fn in_project(mut container: Container, project: &str) -> Container {
         project: project.to_owned(),
         service: Some(container.name.clone()),
         config_files: Some(format!("C:\\{project}\\compose.yaml")),
+        working_dir: Some(format!("C:\\{project}")),
     });
     container
 }
@@ -205,14 +207,14 @@ fn volume_and_network_removals_apply_at_once() {
         Change::Volumes(vec![Volume {
             name: "data".to_owned(),
             driver: "local".to_owned(),
-            project: None,
+            ..Volume::default()
         }]),
         Change::Networks(vec![Network {
             id: "n1".to_owned(),
             name: "bridge".to_owned(),
             driver: "bridge".to_owned(),
             scope: "local".to_owned(),
-            project: None,
+            ..Network::default()
         }]),
     ]);
     view.apply_all(event(EventType::Volume, "destroy", "data").change);

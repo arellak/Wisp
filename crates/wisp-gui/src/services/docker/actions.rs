@@ -12,6 +12,8 @@ use super::{
     control::{ContainerOp, DockerControl, ImageDetail, PruneScope, RunSpec},
     detail_service::DetailCommand,
     feed::deadline,
+    object_actions::{self, NetworkRequest, VolumeRequest},
+    objects::{DockerObjects, NetworkDetail, VolumeDetail},
 };
 use crate::{
     services::{Sink, Update},
@@ -47,6 +49,8 @@ pub enum Request {
     CancelPull,
     Run(Box<RunSpec>),
     InspectImage(String),
+    Volume(VolumeRequest),
+    Network(NetworkRequest),
     /// For the container detail service; routed to it before the action service.
     Detail(DetailCommand),
     /// Opens a terminal with `docker exec` in the container; handled on the UI side.
@@ -67,6 +71,9 @@ pub enum ActionUpdate {
     },
     Pull(PullView),
     ImageDetail(String, Result<ImageDetail, String>),
+    VolumeSizes(Result<Vec<(String, i64)>, String>),
+    VolumeDetail(String, Result<VolumeDetail, String>),
+    NetworkDetail(String, Result<NetworkDetail, String>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -114,7 +121,7 @@ impl Hooks {
 /// the GUI answers with [`ActionUpdate::EngineRequired`] and offers to start it instead.
 /// Results show up through the events feed; failures go to a toast with Docker's message.
 pub async fn run(
-    api: impl DockerControl,
+    api: impl DockerControl + DockerObjects,
     options: ActionOptions,
     mut requests: UnboundedReceiver<Request>,
     running: watch::Receiver<bool>,
@@ -184,7 +191,7 @@ fn subject(names: &[&str], noun: &str) -> String {
 }
 
 /// One toast for a bulk action: the first Docker message, and how many more failed.
-fn failure(verb: &str, noun: &str, failed: &[(&str, ApiError)]) -> Option<ActionUpdate> {
+pub(super) fn failure(verb: &str, noun: &str, failed: &[(&str, ApiError)]) -> Option<ActionUpdate> {
     let ((_, first), rest) = failed.split_first()?;
     let names: Vec<&str> = failed.iter().map(|(name, _)| *name).collect();
     let mut message = error_message(first);
@@ -198,7 +205,7 @@ fn failure(verb: &str, noun: &str, failed: &[(&str, ApiError)]) -> Option<Action
 }
 
 async fn execute(
-    api: &impl DockerControl,
+    api: &(impl DockerControl + DockerObjects),
     options: ActionOptions,
     request: Request,
     sink: &Sink,
@@ -279,6 +286,8 @@ async fn execute(
                 .map_err(|error| error_message(&error));
             Some(ActionUpdate::ImageDetail(reference, detail))
         }
+        Request::Volume(request) => object_actions::volume(api, request, after_prune).await,
+        Request::Network(request) => object_actions::network(api, request).await,
         Request::Pull(_) | Request::CancelPull | Request::Detail(_) | Request::OpenTerminal(_) => {
             None
         }

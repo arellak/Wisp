@@ -8,9 +8,12 @@ pub mod store;
 pub mod types;
 
 pub use list::{Nav, Resource, ResourceList};
-pub use query::{ContainerColumn, Filter, ImageColumn, NameColumn, Sort};
+pub use query::{
+    ContainerColumn, Filter, ImageColumn, NameColumn, NetworkColumn, Sort, VolumeColumn,
+};
 pub use store::{ResourceView, Resources, compose_projects};
 pub use types::{
-    COMPOSE_PROJECT_LABEL, Change, ComposeLabels, ComposeProject, Container, ContainerState,
-    FeedStatus, Image, ImageEntry, Network, PortMapping, Protocol, Scope, Snapshot, Volume,
+    ANONYMOUS_VOLUME_LABEL, COMPOSE_PROJECT_LABEL, Change, ComposeLabels, ComposeProject,
+    Container, ContainerState, FeedStatus, Image, ImageEntry, Network, PortMapping, Protocol,
+    Scope, Snapshot, Volume,
 };

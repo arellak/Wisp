@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod api;
+pub mod archive;
 pub mod client;
 pub mod control;
 mod control_client;
@@ -8,6 +9,9 @@ mod detail_client;
 pub mod detail_service;
 pub mod events;
 pub mod feed;
+pub mod object_actions;
+pub mod objects;
+mod objects_client;
 pub mod oom_checks;
 
 pub use actions::{ActionOptions, ActionUpdate, AfterPrune, Hooks, OpenTerminal, Request, Target};
@@ -19,3 +23,6 @@ pub use detail::{DockerDetail, LogQuery};
 pub use detail_service::{ContainerSignal, DetailCommand, DetailOptions, DetailUpdate, LogSince};
 pub use events::{ContainerAction, DockerEvent, EventType, ObjectAction};
 pub use feed::FeedOptions;
+pub use object_actions::{NetworkRequest, VolumeRequest};
+pub use objects::{DockerObjects, NetworkSpec, VolumePrune, VolumeSpec};
+pub use objects_client::df_volume_sizes;

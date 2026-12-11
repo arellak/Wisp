@@ -1,13 +1,20 @@
 import { ListView } from "std-widgets.slint";
-import { ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, NetworkRow } from "../types.slint";
-import { NetworkCells } from "../components/network-cells.slint";
+import { ButtonKind, ColumnDef, EngineStatus, ListFilter, ListKey, NetworkRow, ResourceFeed } from "../types.slint";
+import { NetworkState } from "../globals/network-state.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { CreateNetworkDialog } from "../components/create-network-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
+import { NetworkCells } from "../components/network-cells.slint";
+import { NetworkToolbar } from "../components/network-toolbar.slint";
+import { ObjectDetailDialog } from "../components/object-detail-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
 
-export component NetworksPage inherits ResourcePage {
+export enum NetworkDialog { none, create, remove, prune, details }
+
+export component NetworksPage inherits Rectangle {
     in property <EngineStatus> engine;
     in property <ResourceFeed> feed;
     in property <[NetworkRow]> rows;
@@ -17,60 +24,169 @@ export component NetworksPage inherits ResourcePage {
     callback start-engine();
 
     property <[ColumnDef]> columns: [
-        { title: "Name", width: 260px, sortable: false },
-        { title: "Driver", width: 120px, sortable: false },
-        { title: "Scope", width: 100px, sortable: false },
-        { title: "Compose project", width: 200px, sortable: false },
+        { title: "Name", width: 240px, sortable: true },
+        { title: "Driver", width: 100px, sortable: true },
+        { title: "Scope", width: 90px, sortable: true },
+        { title: "Subnet", width: 220px, sortable: true },
+        { title: "Compose project", width: 180px, sortable: true },
     ];
     property <string> search-text;
     property <int> cursor: -1;
+    property <NetworkDialog> dialog;
 
-    title: "Networks";
-    subtitle: "Docker networks";
-    noun: "networks";
-    search-edited(text) => {
-        root.search-text = text;
-        root.filter-changed({ search: text, show-all: true, grouped: false });
+    function details() {
+        NetworkState.inspect();
+        root.dialog = NetworkDialog.details;
     }
 
-    ResourceTable {
-        icon: Icons.networks;
+    ResourcePage {
+        title: "Networks";
+        subtitle: NetworkState.stats.summary + (NetworkState.selection.count > 0 ? "  ·  " + NetworkState.selection.count + " selected" : "");
         noun: "networks";
-        engine: root.engine;
-        feed: root.feed;
-        count: root.rows.length;
-        filtered: root.search-text != "";
-        columns: root.columns;
-        start-engine => {
-            root.start-engine();
+        search: root.search-text;
+        search-edited(text) => {
+            root.search-text = text;
+            root.filter-changed({ search: text, show-all: true, grouped: false });
         }
 
-        if root.rows.length > 0: keys := TableKeys {
-            vertical-stretch: 1;
-            key(key, shift) => {
-                root.cursor = root.key-pressed(key, shift);
-                if root.cursor >= 0 {
-                    list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
-                }
+        NetworkToolbar {
+            selection: NetworkState.selection;
+            engine: root.engine;
+            create => {
+                root.dialog = NetworkDialog.create;
+            }
+            details => {
+                root.details();
+            }
+            remove => {
+                root.dialog = NetworkDialog.remove;
+            }
+            prune => {
+                root.dialog = NetworkDialog.prune;
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        ResourceTable {
+            icon: Icons.networks;
+            noun: "networks";
+            engine: root.engine;
+            feed: root.feed;
+            count: root.rows.length;
+            filtered: root.search-text != "";
+            columns: root.columns;
+            sort-column: NetworkState.sort.column;
+            sort-ascending: NetworkState.sort.ascending;
+            sort-requested(column) => {
+                NetworkState.sort-requested(column);
+            }
+            start-engine => {
+                root.start-engine();
             }
 
-            list := ListView {
-                for row[i] in root.rows: DataTableRow {
-                    index: i;
-                    selected: row.selected;
-                    focused: i == root.cursor && keys.has-focus;
-                    label: row.name;
-                    clicked(index, ctrl, shift) => {
-                        keys.focus();
-                        root.cursor = index;
-                        root.row-clicked(index, ctrl, shift);
+            if root.rows.length > 0: keys := TableKeys {
+                vertical-stretch: 1;
+                key(key, shift) => {
+                    if key == ListKey.delete {
+                        if NetworkState.selection.removable > 0 {
+                            root.dialog = NetworkDialog.remove;
+                        }
+                    } else {
+                        root.cursor = root.key-pressed(key, shift);
+                        if root.cursor >= 0 {
+                            list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                            if key == ListKey.activate {
+                                root.details();
+                            }
+                        }
                     }
-                    NetworkCells {
-                        item: row;
-                        columns: root.columns;
+                }
+
+                list := ListView {
+                    for row[i] in root.rows: DataTableRow {
+                        index: i;
+                        selected: row.selected;
+                        focused: i == root.cursor && keys.has-focus;
+                        label: row.name + ", " + row.driver;
+                        clicked(index, ctrl, shift) => {
+                            keys.focus();
+                            root.cursor = index;
+                            root.row-clicked(index, ctrl, shift);
+                        }
+                        double-clicked => {
+                            root.details();
+                        }
+                        NetworkCells {
+                            item: row;
+                            columns: root.columns;
+                        }
                     }
                 }
             }
+        }
+    }
+
+    if root.dialog == NetworkDialog.create: CreateNetworkDialog {
+        width: parent.width;
+        height: parent.height;
+        check(form) => {
+            return NetworkState.check(form);
+        }
+        create(form) => {
+            root.dialog = NetworkDialog.none;
+            NetworkState.create(form);
+        }
+        closed => {
+            root.dialog = NetworkDialog.none;
+        }
+    }
+    if root.dialog == NetworkDialog.remove: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: NetworkState.selection.count == 1 ? "Delete " + NetworkState.selection.names + "?" : "Delete " + NetworkState.selection.count + " networks?";
+        message: (NetworkState.selection.count == 1 ? "" : NetworkState.selection.names + ". ")
+            + (NetworkState.selection.removable < NetworkState.selection.count ? "bridge, host and none stay; every engine needs them. " : "")
+            + "Docker refuses while containers are connected.";
+        confirm-text: "Delete";
+        confirm-kind: ButtonKind.danger;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.dialog = NetworkDialog.none;
+            NetworkState.remove();
+        }
+        cancelled => {
+            root.dialog = NetworkDialog.none;
+        }
+    }
+    if root.dialog == NetworkDialog.prune: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Prune networks?";
+        message: "Deletes every custom network that no container is connected to, as docker network prune does.";
+        confirm-text: "Prune";
+        confirm-kind: ButtonKind.danger;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.dialog = NetworkDialog.none;
+            NetworkState.prune();
+        }
+        cancelled => {
+            root.dialog = NetworkDialog.none;
+        }
+    }
+    if root.dialog == NetworkDialog.details: ObjectDetailDialog {
+        width: parent.width;
+        height: parent.height;
+        detail: NetworkState.detail;
+        icon: Icons.networks;
+        key-width: 220px;
+        closed => {
+            root.dialog = NetworkDialog.none;
         }
     }
 }

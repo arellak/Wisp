@@ -6174,6 +6174,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "bollard",
+ "bytes",
  "clap",
  "futures-util",
  "serde_json",

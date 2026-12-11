@@ -1,0 +1,274 @@
+//! Volume export and import through a helper container that is created but never started,
+//! like the volume copy of `wisp migrate` (#57): `GET /containers/{id}/archive` reads the
+//! volume as a tar stream, `PUT .../archive` writes one into it. No process runs in the engine,
+//! and without `copyUIDGID` the daemon keeps the numeric owners and modes from the tar.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use bollard::{
+    Docker, body_full, body_try_stream,
+    models::{ContainerCreateBody, HostConfig, Mount, MountType, MountVolumeOptions},
+    query_parameters::{
+        CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
+        ListImagesOptions, RemoveContainerOptionsBuilder, RemoveImageOptions,
+        UploadToContainerOptions,
+    },
+};
+use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt, stream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::{debug, info, warn};
+
+use super::api::ApiError;
+
+/// Marks helper containers and images, so a leftover is recognisable.
+pub const HELPER_LABEL: &str = "dev.wisp.volume-helper";
+const MOUNT_DIR: &str = "/wisp-vol";
+const HELPER_REPO: &str = "wisp-volume-helper";
+const HELPER_TAG: &str = "empty";
+const HELPER_IMAGE: &str = "wisp-volume-helper:empty";
+/// A tar archive with no entries: `docker import` turns it into an empty image.
+const EMPTY_TAR: [u8; 1024] = [0; 1024];
+const CHUNK: usize = 256 * 1024;
+
+fn file_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> ApiError {
+    let path = path.to_owned();
+    move |source| ApiError::File {
+        action,
+        path,
+        source,
+    }
+}
+
+/// The file an export writes to until it is complete.
+pub fn partial_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    path.with_file_name(name)
+}
+
+struct Helper {
+    container: String,
+    imported_image: bool,
+}
+
+pub struct VolumeArchive {
+    docker: Docker,
+}
+
+impl VolumeArchive {
+    pub fn new(docker: Docker) -> Self {
+        Self { docker }
+    }
+
+    pub async fn export(&self, volume: &str, path: &Path) -> Result<u64, ApiError> {
+        self.docker.inspect_volume(volume).await?;
+        let helper = self.helper(volume, true).await?;
+        let result = self.download(&helper.container, path).await;
+        self.release(helper).await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(partial_path(path)).await;
+        }
+        let bytes = result?;
+        info!(volume, bytes, path = %path.display(), "exported a volume");
+        Ok(bytes)
+    }
+
+    pub async fn import(&self, volume: &str, path: &Path) -> Result<u64, ApiError> {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(file_error("open", path))?;
+        match self.docker.inspect_volume(volume).await {
+            Ok(_) => {}
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {
+                self.docker
+                    .create_volume(bollard::models::VolumeCreateRequest {
+                        name: Some(volume.to_owned()),
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let helper = self.helper(volume, false).await?;
+        let result = self.upload(&helper.container, file).await;
+        self.release(helper).await;
+        let bytes = result?;
+        info!(volume, bytes, path = %path.display(), "imported a volume");
+        Ok(bytes)
+    }
+
+    async fn download(&self, container: &str, path: &Path) -> Result<u64, ApiError> {
+        let partial = partial_path(path);
+        let mut file = tokio::fs::File::create(&partial)
+            .await
+            .map_err(file_error("create", &partial))?;
+        let mut archive = self.docker.download_from_container(
+            container,
+            Some(DownloadFromContainerOptions {
+                path: format!("{MOUNT_DIR}/."),
+            }),
+        );
+        let mut bytes = 0u64;
+        while let Some(chunk) = archive.next().await {
+            let chunk = chunk?;
+            bytes += chunk.len() as u64;
+            file.write_all(&chunk)
+                .await
+                .map_err(file_error("write", &partial))?;
+        }
+        file.flush().await.map_err(file_error("write", &partial))?;
+        file.sync_all()
+            .await
+            .map_err(file_error("write", &partial))?;
+        drop(file);
+        tokio::fs::rename(&partial, path)
+            .await
+            .map_err(file_error("write", path))?;
+        Ok(bytes)
+    }
+
+    async fn upload(&self, container: &str, file: tokio::fs::File) -> Result<u64, ApiError> {
+        let read = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&read);
+        let chunks = stream::try_unfold(file, |mut file| async move {
+            let mut buffer = vec![0u8; CHUNK];
+            let n = file.read(&mut buffer).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            buffer.truncate(n);
+            Ok(Some((Bytes::from(buffer), file)))
+        })
+        .inspect_ok(move |chunk| {
+            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        });
+        let options = UploadToContainerOptions {
+            path: MOUNT_DIR.to_owned(),
+            no_overwrite_dir_non_dir: Some("true".to_owned()),
+            copy_uidgid: None,
+        };
+        self.docker
+            .upload_to_container(container, Some(options), body_try_stream(chunks))
+            .await?;
+        Ok(read.load(Ordering::Relaxed))
+    }
+
+    /// Any local image does: the container never starts. An engine without images gets an
+    /// empty imported one, removed again afterwards.
+    async fn helper_image(&self) -> Result<(String, bool), ApiError> {
+        let images = self
+            .docker
+            .list_images(Some(ListImagesOptions::default()))
+            .await?;
+        if let Some(image) = images.iter().min_by_key(|image| image.size) {
+            return Ok((image.id.clone(), false));
+        }
+        let options = CreateImageOptions {
+            from_src: Some("-".to_owned()),
+            repo: Some(HELPER_REPO.to_owned()),
+            tag: Some(HELPER_TAG.to_owned()),
+            changes: vec![format!("LABEL {HELPER_LABEL}=1")],
+            ..CreateImageOptions::default()
+        };
+        self.docker
+            .create_image(
+                Some(options),
+                Some(body_full(Bytes::from_static(&EMPTY_TAR))),
+                None,
+            )
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok((HELPER_IMAGE.to_owned(), true))
+    }
+
+    async fn helper(&self, volume: &str, read_only: bool) -> Result<Helper, ApiError> {
+        let (image, imported_image) = self.helper_image().await?;
+        let body = ContainerCreateBody {
+            image: Some(image),
+            entrypoint: Some(vec!["/wisp-none".to_owned()]),
+            labels: Some(HashMap::from([(HELPER_LABEL.to_owned(), "1".to_owned())])),
+            network_disabled: Some(true),
+            host_config: Some(HostConfig {
+                network_mode: Some("none".to_owned()),
+                mounts: Some(vec![Mount {
+                    typ: Some(MountType::VOLUME),
+                    source: Some(volume.to_owned()),
+                    target: Some(MOUNT_DIR.to_owned()),
+                    read_only: Some(read_only),
+                    volume_options: Some(MountVolumeOptions {
+                        no_copy: Some(true),
+                        ..MountVolumeOptions::default()
+                    }),
+                    ..Mount::default()
+                }]),
+                ..HostConfig::default()
+            }),
+            ..ContainerCreateBody::default()
+        };
+        let options = CreateContainerOptions {
+            name: None,
+            platform: String::new(),
+        };
+        let created = match self.docker.create_container(Some(options), body).await {
+            Ok(created) => created,
+            Err(error) => {
+                if imported_image {
+                    self.remove_image().await;
+                }
+                return Err(error.into());
+            }
+        };
+        debug!(id = %created.id, volume, read_only, "volume helper created");
+        Ok(Helper {
+            container: created.id,
+            imported_image,
+        })
+    }
+
+    async fn release(&self, helper: Helper) {
+        let options = RemoveContainerOptionsBuilder::new().force(true).build();
+        if let Err(error) = self
+            .docker
+            .remove_container(&helper.container, Some(options))
+            .await
+        {
+            warn!(%error, id = helper.container, "cannot remove a volume helper container");
+        }
+        if helper.imported_image {
+            self.remove_image().await;
+        }
+    }
+
+    async fn remove_image(&self) {
+        if let Err(error) = self
+            .docker
+            .remove_image(HELPER_IMAGE, None::<RemoveImageOptions>, None)
+            .await
+        {
+            warn!(%error, "cannot remove the volume helper image");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_write_next_to_the_target() {
+        assert_eq!(
+            partial_path(Path::new(r"C:\Users\me\Downloads\data.tar")),
+            Path::new(r"C:\Users\me\Downloads\data.tar.part"),
+        );
+    }
+}

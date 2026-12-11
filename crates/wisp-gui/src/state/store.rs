@@ -16,9 +16,10 @@ use crate::{
         detail,
         details::{self, Diagnostics},
         logs::{self, LogModel},
-        navigation,
+        navigation, networks,
         pull::{PullPhase, PullView},
         resources::{Change, FeedStatus, Resources, format},
+        volumes,
     },
     ui::{
         self, AppWindow, FeedPhase, KeyValue, ResourceFeed, StatusTone, ThemePreference,
@@ -68,6 +69,8 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     bind_resources(app, &Resources::default());
     bindings::bind_lists(app);
     bindings::bind_actions(app, requests);
+    volumes::bind(app, requests, context.downloads_dir.clone());
+    networks::bind(app, requests);
     detail::bind(app, requests, context.downloads_dir.clone());
     render(app, &Connection::Connecting, context);
 }
@@ -192,12 +195,16 @@ fn apply_image_detail(app: &AppWindow, reference: &str, detail: Result<ImageDeta
 
 fn apply_action(app: &AppWindow, update: ActionUpdate) {
     match update {
-        ActionUpdate::EngineRequired => app.invoke_show_toast(toast(
-            StatusTone::Warning,
-            "The engine is not running",
-            "Start the engine first, then try again.",
-            ToastAction::StartEngine,
-        )),
+        ActionUpdate::EngineRequired => {
+            volumes::engine_required(app);
+            networks::engine_required(app);
+            app.invoke_show_toast(toast(
+                StatusTone::Warning,
+                "The engine is not running",
+                "Start the engine first, then try again.",
+                ToastAction::StartEngine,
+            ));
+        }
         ActionUpdate::Failed { title, message } => app.invoke_show_toast(toast(
             StatusTone::Danger,
             &title,
@@ -214,6 +221,9 @@ fn apply_action(app: &AppWindow, update: ActionUpdate) {
         ActionUpdate::ImageDetail(reference, detail) => {
             apply_image_detail(app, &reference, detail);
         }
+        ActionUpdate::VolumeSizes(sizes) => volumes::apply_sizes(app, sizes),
+        ActionUpdate::VolumeDetail(name, detail) => volumes::apply_detail(app, &name, detail),
+        ActionUpdate::NetworkDetail(id, detail) => networks::apply_detail(app, &id, detail),
     }
 }
 

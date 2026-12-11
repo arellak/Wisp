@@ -42,29 +42,37 @@ pub struct ResourceView<'a> {
 struct Touched {
     containers: bool,
     images: bool,
+    volumes: bool,
 }
 
 impl Touched {
     const NONE: Self = Self {
         containers: false,
         images: false,
+        volumes: false,
     };
     const CONTAINERS: Self = Self {
         containers: true,
-        images: false,
+        ..Self::NONE
     };
     const IMAGES: Self = Self {
-        containers: false,
         images: true,
+        ..Self::NONE
     };
-    const BOTH: Self = Self {
+    const VOLUMES: Self = Self {
+        volumes: true,
+        ..Self::NONE
+    };
+    const ALL: Self = Self {
         containers: true,
         images: true,
+        volumes: true,
     };
 
     fn merge(&mut self, other: Self) {
         self.containers |= other.containers;
         self.images |= other.images;
+        self.volumes |= other.volumes;
     }
 }
 
@@ -74,16 +82,55 @@ impl ResourceView<'_> {
         for change in changes {
             touched.merge(self.apply(change));
         }
-        let containers = (touched.containers || touched.images).then(|| self.containers.items());
-        if touched.containers
-            && let Some(containers) = &containers
-        {
-            let projects = compose_projects(containers);
+        let containers = (touched.containers || touched.images || touched.volumes)
+            .then(|| self.containers.items());
+        let Some(containers) = containers else {
+            return;
+        };
+        if touched.containers {
+            let projects = compose_projects(&containers);
             self.projects.update(|c, ops| c.replace(projects, ops));
         }
-        if let Some(containers) = &containers {
-            self.count_image_users(containers);
+        if touched.containers || touched.images {
+            self.count_image_users(&containers);
         }
+        if touched.containers || touched.volumes {
+            self.count_volume_users(&containers);
+        }
+    }
+
+    fn count_volume_users(&self, containers: &[Container]) {
+        let mut users: HashMap<&str, usize> = HashMap::new();
+        for name in containers.iter().flat_map(|c| &c.volumes) {
+            *users.entry(name.as_str()).or_default() += 1;
+        }
+        let volumes: Vec<Volume> = self
+            .volumes
+            .items()
+            .into_iter()
+            .map(|mut volume| {
+                volume.users = users.get(volume.name.as_str()).copied().unwrap_or_default();
+                volume
+            })
+            .collect();
+        self.volumes.update(|c, ops| c.replace(volumes, ops));
+    }
+
+    /// A re-read list carries no sizes; the last known ones stay until `df` runs again.
+    fn set_volumes(&self, mut volumes: Vec<Volume>) {
+        let known: HashMap<String, (Option<i64>, usize)> = self
+            .volumes
+            .items()
+            .into_iter()
+            .map(|volume| (volume.name, (volume.size, volume.users)))
+            .collect();
+        for volume in &mut volumes {
+            if let Some((size, users)) = known.get(&volume.name) {
+                volume.size = volume.size.or(*size);
+                volume.users = *users;
+            }
+        }
+        self.volumes.update(|c, ops| c.replace(volumes, ops));
     }
 
     fn count_image_users(&self, containers: &[Container]) {
@@ -110,11 +157,10 @@ impl ResourceView<'_> {
                 self.containers
                     .update(|c, ops| c.replace(snapshot.containers, ops));
                 self.set_images(&snapshot.images);
-                self.volumes
-                    .update(|c, ops| c.replace(snapshot.volumes, ops));
+                self.set_volumes(snapshot.volumes);
                 self.networks
                     .update(|c, ops| c.replace(snapshot.networks, ops));
-                Touched::BOTH
+                Touched::ALL
             }
             Change::Clear => {
                 self.containers.update(|c, ops| c.clear(ops));
@@ -164,6 +210,20 @@ impl ResourceView<'_> {
                 Touched::IMAGES
             }
             Change::Volumes(volumes) => {
+                self.set_volumes(volumes);
+                Touched::VOLUMES
+            }
+            Change::VolumeSizes(sizes) => {
+                let sizes: HashMap<String, i64> = sizes.into_iter().collect();
+                let volumes: Vec<Volume> = self
+                    .volumes
+                    .items()
+                    .into_iter()
+                    .map(|mut volume| {
+                        volume.size = sizes.get(&volume.name).copied().filter(|size| *size >= 0);
+                        volume
+                    })
+                    .collect();
                 self.volumes.update(|c, ops| c.replace(volumes, ops));
                 Touched::NONE
             }
@@ -202,9 +262,7 @@ pub fn compose_projects(containers: &[Container]) -> Vec<ComposeProject> {
             .entry(&compose.project)
             .or_insert_with(|| ComposeProject {
                 name: compose.project.clone(),
-                running: 0,
-                total: 0,
-                config_files: String::new(),
+                ..ComposeProject::default()
             });
         project.total += 1;
         if container.state.is_running() {
@@ -215,8 +273,22 @@ pub fn compose_projects(containers: &[Container]) -> Vec<ComposeProject> {
         {
             project.config_files.clone_from(files);
         }
+        if project.working_dir.is_empty()
+            && let Some(dir) = &compose.working_dir
+        {
+            project.working_dir.clone_from(dir);
+        }
+        if let Some(service) = &compose.service
+            && !project.services.contains(service)
+        {
+            project.services.push(service.clone());
+        }
     }
-    projects.into_values().collect()
+    let mut projects: Vec<ComposeProject> = projects.into_values().collect();
+    for project in &mut projects {
+        project.services.sort();
+    }
+    projects
 }
 
 #[cfg(test)]

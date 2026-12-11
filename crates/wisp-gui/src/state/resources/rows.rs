@@ -6,7 +6,7 @@ use super::{
     collection::Keyed,
     format,
     list::Resource,
-    query::{ContainerColumn, ImageColumn, NameColumn, contains},
+    query::{ContainerColumn, ImageColumn, NameColumn, NetworkColumn, VolumeColumn, contains},
     types::{ComposeProject, Container, ContainerState, ImageEntry, Network, Volume},
 };
 use crate::ui::{ComposeRow, ContainerRow, ImageRow, NetworkRow, PortLink, StatusTone, VolumeRow};
@@ -136,7 +136,7 @@ impl Resource for Container {
             name: name.to_owned(),
             running: members.iter().filter(|c| c.state.is_running()).count(),
             total: members.len(),
-            config_files: String::new(),
+            ..ComposeProject::default()
         };
         let (state, tone) = project.status();
         Some(ContainerRow {
@@ -226,29 +226,57 @@ impl Keyed for Volume {
     }
 }
 
+impl Volume {
+    pub fn project_name(&self) -> &str {
+        self.project.as_deref().unwrap_or_default()
+    }
+
+    pub fn size_label(&self) -> String {
+        self.size.map(format::size).unwrap_or_default()
+    }
+}
+
+/// Rows without a value sort last in either direction they are not part of.
+fn by_known<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 impl Resource for Volume {
     type Row = VolumeRow;
-    type Column = NameColumn;
+    type Column = VolumeColumn;
 
     fn row(&self, selected: bool) -> VolumeRow {
+        let (in_use, in_use_tone) = usage(self.users);
         VolumeRow {
             name: self.name.as_str().into(),
             driver: self.driver.as_str().into(),
-            project: self.project.as_deref().unwrap_or_default().into(),
+            project: self.project_name().into(),
+            in_use: in_use.into(),
+            in_use_tone,
+            size: self.size_label().into(),
             selected,
         }
     }
 
     fn matches(&self, needle: &str) -> bool {
         contains(&self.name, needle)
-            || self
-                .project
-                .as_deref()
-                .is_some_and(|project| contains(project, needle))
+            || contains(&self.driver, needle)
+            || contains(self.project_name(), needle)
     }
 
-    fn compare_by(&self, other: &Self, _column: NameColumn) -> Ordering {
-        by_name(&self.name, &other.name)
+    fn compare_by(&self, other: &Self, column: VolumeColumn) -> Ordering {
+        match column {
+            VolumeColumn::Name => by_name(&self.name, &other.name),
+            VolumeColumn::Driver => by_name(&self.driver, &other.driver),
+            VolumeColumn::InUse => self.users.cmp(&other.users),
+            VolumeColumn::Size => by_known(self.size, other.size),
+            VolumeColumn::Project => by_name(self.project_name(), other.project_name()),
+        }
     }
 }
 
@@ -262,9 +290,19 @@ impl Keyed for Network {
     }
 }
 
+impl Network {
+    pub fn project_name(&self) -> &str {
+        self.project.as_deref().unwrap_or_default()
+    }
+
+    pub fn subnet_label(&self) -> String {
+        self.subnets.join(", ")
+    }
+}
+
 impl Resource for Network {
     type Row = NetworkRow;
-    type Column = NameColumn;
+    type Column = NetworkColumn;
 
     fn row(&self, selected: bool) -> NetworkRow {
         NetworkRow {
@@ -272,7 +310,9 @@ impl Resource for Network {
             name: self.name.as_str().into(),
             driver: self.driver.as_str().into(),
             scope: self.scope.as_str().into(),
-            project: self.project.as_deref().unwrap_or_default().into(),
+            subnet: self.subnet_label().into(),
+            project: self.project_name().into(),
+            predefined: self.is_predefined(),
             selected,
         }
     }
@@ -280,14 +320,18 @@ impl Resource for Network {
     fn matches(&self, needle: &str) -> bool {
         contains(&self.name, needle)
             || contains(&self.driver, needle)
-            || self
-                .project
-                .as_deref()
-                .is_some_and(|project| contains(project, needle))
+            || self.subnets.iter().any(|subnet| subnet.starts_with(needle))
+            || contains(self.project_name(), needle)
     }
 
-    fn compare_by(&self, other: &Self, _column: NameColumn) -> Ordering {
-        by_name(&self.name, &other.name)
+    fn compare_by(&self, other: &Self, column: NetworkColumn) -> Ordering {
+        match column {
+            NetworkColumn::Name => by_name(&self.name, &other.name),
+            NetworkColumn::Driver => by_name(&self.driver, &other.driver),
+            NetworkColumn::Scope => by_name(&self.scope, &other.scope),
+            NetworkColumn::Subnet => by_known(self.subnets.first(), other.subnets.first()),
+            NetworkColumn::Project => by_name(self.project_name(), other.project_name()),
+        }
     }
 }
 
@@ -327,13 +371,19 @@ impl Resource for ComposeProject {
             status: status.into(),
             tone,
             containers: self.count_label().into(),
+            working_dir: self.working_dir.as_str().into(),
             config_files: self.config_files.as_str().into(),
             selected,
         }
     }
 
     fn matches(&self, needle: &str) -> bool {
-        contains(&self.name, needle) || contains(&self.config_files, needle)
+        contains(&self.name, needle)
+            || contains(&self.working_dir, needle)
+            || self
+                .services
+                .iter()
+                .any(|service| contains(service, needle))
     }
 
     fn compare_by(&self, other: &Self, _column: NameColumn) -> Ordering {

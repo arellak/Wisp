@@ -1,0 +1,133 @@
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component ExportVolumeDialog inherits Dialog {
+    in property <string> volume;
+    in property <string> suggested-path;
+    pure callback check(path: string) -> string;
+    callback export(path: string);
+    callback closed();
+
+    property <string> path: root.suggested-path;
+    property <string> error;
+
+    function submit() {
+        root.error = root.check(root.path);
+        if root.error == "" {
+            root.export(root.path);
+        }
+    }
+
+    title: "Export " + root.volume;
+    description: "Writes the volume's files with their owners and modes to a .tar archive. Containers can keep running; files they change during the export may be caught halfway.";
+    card-width: 560px;
+    cancelled => {
+        root.closed();
+    }
+
+    TextField {
+        label: "Save as";
+        text: root.suggested-path;
+        mono: true;
+        error: root.error;
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.path = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Export";
+            kind: ButtonKind.primary;
+            enabled: root.path != "";
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+}
+
+export component ImportVolumeDialog inherits Dialog {
+    in property <string> suggested-volume;
+    pure callback check(path: string, volume: string) -> string;
+    callback import(path: string, volume: string);
+    callback closed();
+
+    property <string> path;
+    property <string> volume: root.suggested-volume;
+    property <string> error;
+
+    function submit() {
+        root.error = root.check(root.path, root.volume);
+        if root.error == "" {
+            root.import(root.path, root.volume);
+        }
+    }
+
+    title: "Import into a volume";
+    description: "Unpacks a .tar archive, such as one from Export, into the volume. Files with the same names are replaced; a volume that does not exist is created.";
+    card-width: 560px;
+    cancelled => {
+        root.closed();
+    }
+
+    TextField {
+        label: "Archive";
+        placeholder: "C:\\Users\\me\\Downloads\\app-data.tar";
+        mono: true;
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.path = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    TextField {
+        label: "Volume";
+        text: root.suggested-volume;
+        placeholder: "app-data";
+        mono: true;
+        error: root.error;
+        edited(text) => {
+            root.volume = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Import";
+            kind: ButtonKind.primary;
+            enabled: root.path != "" && root.volume != "";
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+}

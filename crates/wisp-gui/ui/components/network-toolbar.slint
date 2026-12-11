@@ -1,0 +1,63 @@
+import { ButtonKind, EngineStatus, NetworkSelection } from "../types.slint";
+import { Button } from "button.slint";
+import { StartEngineButton } from "engine-gate.slint";
+import { Icons } from "icon.slint";
+import { Toolbar, ToolbarSpacer } from "toolbar.slint";
+
+export component NetworkToolbar inherits Toolbar {
+    in property <NetworkSelection> selection;
+    in property <EngineStatus> engine;
+    callback create();
+    callback details();
+    callback remove();
+    callback prune();
+    callback start-engine();
+
+    property <bool> running: root.engine.can-stop;
+
+    accessible-label: "Network actions";
+
+    if !root.running: StartEngineButton {
+        engine: root.engine;
+        clicked => {
+            root.start-engine();
+        }
+    }
+    Button {
+        text: "Create";
+        icon: Icons.networks;
+        kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
+        enabled: root.running;
+        clicked => {
+            root.create();
+        }
+    }
+    Button {
+        text: "Details";
+        icon: Icons.info;
+        kind: ButtonKind.ghost;
+        enabled: root.running && root.selection.count == 1;
+        clicked => {
+            root.details();
+        }
+    }
+    Button {
+        text: "Delete";
+        icon: Icons.trash;
+        kind: ButtonKind.ghost;
+        enabled: root.running && root.selection.removable > 0;
+        clicked => {
+            root.remove();
+        }
+    }
+    ToolbarSpacer { }
+    Button {
+        text: "Prune";
+        icon: Icons.sweep;
+        kind: ButtonKind.ghost;
+        enabled: root.running;
+        clicked => {
+            root.prune();
+        }
+    }
+}

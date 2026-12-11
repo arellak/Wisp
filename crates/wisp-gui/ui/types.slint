@@ -201,7 +201,44 @@ export struct VolumeRow {
     name: string,
     driver: string,
     project: string,
+    in-use: string,
+    in-use-tone: StatusTone,
+    size: string,
     selected: bool,
+}
+
+export struct VolumeSelection {
+    count: int,
+    names: string,
+    name: string,
+    in-use: int,
+}
+
+export struct VolumeForm {
+    name: string,
+    driver: string,
+    labels: string,
+}
+
+export struct Choice {
+    label: string,
+    detail: string,
+    available: bool,
+}
+
+export struct DetailSection {
+    items: [KeyValue],
+    empty: string,
+}
+
+export struct ObjectDetail {
+    key: string,
+    title: string,
+    subtitle: string,
+    loading: bool,
+    error: string,
+    tabs: [string],
+    sections: [DetailSection],
 }
 
 export struct NetworkRow {
@@ -209,8 +246,24 @@ export struct NetworkRow {
     name: string,
     driver: string,
     scope: string,
+    subnet: string,
     project: string,
+    predefined: bool,
     selected: bool,
+}
+
+export struct NetworkSelection {
+    count: int,
+    names: string,
+    removable: int,
+}
+
+export struct NetworkForm {
+    name: string,
+    subnet: string,
+    gateway: string,
+    internal: bool,
+    labels: string,
 }
 
 export struct ComposeRow {
@@ -218,6 +271,7 @@ export struct ComposeRow {
     status: string,
     tone: StatusTone,
     containers: string,
+    working-dir: string,
     config-files: string,
     selected: bool,
 }

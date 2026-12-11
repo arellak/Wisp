@@ -1,0 +1,64 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ObjectDetail } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { EmptyState } from "empty-state.slint";
+import { Icons } from "icon.slint";
+import { KeyValueList } from "key-value-list.slint";
+import { Spinner } from "spinner.slint";
+import { Tabs } from "tabs.slint";
+
+export component ObjectDetailDialog inherits Dialog {
+    in property <ObjectDetail> detail;
+    in property <string> icon;
+    in property <length> key-width: 200px;
+    callback closed();
+
+    property <int> tab;
+    property <bool> ready: !root.detail.loading && root.detail.error == "";
+    property <bool> has-items: root.tab < root.detail.sections.length && root.detail.sections[root.tab].items.length > 0;
+
+    title: root.detail.title;
+    description: root.detail.subtitle;
+    card-width: 720px;
+    cancelled => {
+        root.closed();
+    }
+
+    Tabs {
+        tabs: root.detail.tabs;
+        current <=> root.tab;
+    }
+    Rectangle {
+        height: 300px;
+
+        if root.detail.loading: Spinner {
+            label: "Reading from the engine";
+        }
+        if !root.detail.loading && root.detail.error != "": EmptyState {
+            icon: Icons.alert;
+            title: "Cannot read the details";
+            message: root.detail.error;
+        }
+        if root.ready && !root.has-items: EmptyState {
+            icon: root.icon;
+            title: root.tab < root.detail.sections.length ? root.detail.sections[root.tab].empty : "";
+        }
+        if root.ready && root.has-items: ScrollView {
+            KeyValueList {
+                width: parent.width - Theme.space-l;
+                items: root.detail.sections[root.tab].items;
+                key-width: root.key-width;
+            }
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Close";
+            clicked => {
+                root.closed();
+            }
+        }
+    }
+}

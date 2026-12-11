@@ -1,0 +1,14 @@
+import { ListStats, NetworkForm, NetworkSelection, ObjectDetail, SortState } from "../types.slint";
+
+export global NetworkState {
+    in property <NetworkSelection> selection;
+    in property <ListStats> stats;
+    in property <SortState> sort;
+    in property <ObjectDetail> detail;
+    callback sort-requested(column: int);
+    pure callback check(form: NetworkForm) -> string;
+    callback create(form: NetworkForm);
+    callback remove();
+    callback prune();
+    callback inspect();
+}

@@ -3,6 +3,9 @@ use std::collections::HashMap;
 pub const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 pub const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
 pub const COMPOSE_CONFIG_FILES_LABEL: &str = "com.docker.compose.project.config_files";
+pub const COMPOSE_WORKING_DIR_LABEL: &str = "com.docker.compose.project.working_dir";
+/// Docker 23+ marks anonymous volumes; `docker volume prune` without `--all` removes only those.
+pub const ANONYMOUS_VOLUME_LABEL: &str = "com.docker.volume.anonymous";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerState {
@@ -82,6 +85,7 @@ pub struct ComposeLabels {
     pub project: String,
     pub service: Option<String>,
     pub config_files: Option<String>,
+    pub working_dir: Option<String>,
 }
 
 impl ComposeLabels {
@@ -91,6 +95,7 @@ impl ComposeLabels {
             project: project.clone(),
             service: labels.get(COMPOSE_SERVICE_LABEL).cloned(),
             config_files: labels.get(COMPOSE_CONFIG_FILES_LABEL).cloned(),
+            working_dir: labels.get(COMPOSE_WORKING_DIR_LABEL).cloned(),
         })
     }
 }
@@ -108,6 +113,8 @@ pub struct Container {
     pub created: i64,
     pub ports: Vec<PortMapping>,
     pub compose: Option<ComposeLabels>,
+    /// The named volumes it mounts.
+    pub volumes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,28 +192,58 @@ pub fn split_reference(reference: &str) -> Option<(&str, &str)> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Volume {
     pub name: String,
     pub driver: String,
     pub project: Option<String>,
+    pub anonymous: bool,
+    /// Containers that mount it, counted from the containers list.
+    pub users: usize,
+    /// Bytes on disk, known only after `docker system df -v` ran; `None` also for drivers
+    /// that do not report a size.
+    pub size: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The networks every engine creates; Docker refuses to remove them.
+pub const PREDEFINED_NETWORKS: [&str; 3] = ["bridge", "host", "none"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Network {
     pub id: String,
     pub name: String,
     pub driver: String,
     pub scope: String,
     pub project: Option<String>,
+    /// The IPAM subnets, IPv4 first.
+    pub subnets: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Network {
+    pub fn is_predefined(&self) -> bool {
+        PREDEFINED_NETWORKS.contains(&self.name.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ComposeProject {
     pub name: String,
     pub running: usize,
     pub total: usize,
+    /// The `config_files` label: comma-separated paths as compose recorded them.
     pub config_files: String,
+    pub working_dir: String,
+    pub services: Vec<String>,
+}
+
+impl ComposeProject {
+    pub fn config_file_list(&self) -> Vec<&str> {
+        self.config_files
+            .split(',')
+            .map(str::trim)
+            .filter(|file| !file.is_empty())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -227,12 +264,20 @@ pub enum Scope {
 pub enum Change {
     Reset(Box<Snapshot>),
     Clear,
-    ContainerState { id: String, state: ContainerState },
+    ContainerState {
+        id: String,
+        state: ContainerState,
+    },
     ContainerRemoved(String),
-    Containers { scope: Scope, items: Vec<Container> },
+    Containers {
+        scope: Scope,
+        items: Vec<Container>,
+    },
     Images(Vec<Image>),
     Volumes(Vec<Volume>),
     VolumeRemoved(String),
+    /// Sizes from `docker system df -v`, by volume name.
+    VolumeSizes(Vec<(String, i64)>),
     Networks(Vec<Network>),
     NetworkRemoved(String),
 }

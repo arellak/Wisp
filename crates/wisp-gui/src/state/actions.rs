@@ -133,6 +133,7 @@ mod tests {
             created: 0,
             ports: Vec::new(),
             compose: None,
+            volumes: Vec::new(),
         }
     }
 

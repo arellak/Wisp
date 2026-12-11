@@ -1,0 +1,90 @@
+import { Theme } from "../theme.slint";
+import { Choice } from "../types.slint";
+
+component ChoiceRow inherits Rectangle {
+    in property <Choice> choice;
+    in property <bool> active;
+    in property <int> index;
+    in property <int> count;
+    callback clicked();
+
+    min-height: layout.min-height;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.choice.label;
+    accessible-description: root.choice.detail;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    layout := HorizontalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: root.active ? 5px : 1px;
+                border-color: root.active ? Theme.accent : Theme.border;
+                background: Theme.surface-raised;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.choice.label;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: root.choice.detail;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+    }
+}
+
+export component ChoiceList inherits VerticalLayout {
+    in property <[Choice]> choices;
+    in property <int> current;
+    in property <string> label;
+    callback selected(index: int);
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.label;
+
+    for choice[i] in root.choices: ChoiceRow {
+        choice: choice;
+        index: i;
+        count: root.choices.length;
+        active: i == root.current;
+        clicked => {
+            root.selected(i);
+        }
+    }
+}

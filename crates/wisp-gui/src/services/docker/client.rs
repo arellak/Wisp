@@ -8,7 +8,7 @@ use bollard::{
     Docker,
     models::{
         ContainerSummary, ContainerSummaryStateEnum, EventMessage, EventMessageTypeEnum,
-        ImageSummary, Network as NetworkSummary, PortSummary, PortSummaryTypeEnum,
+        ImageSummary, Ipam, Network as NetworkSummary, PortSummary, PortSummaryTypeEnum,
         Volume as VolumeSummary,
     },
     query_parameters::{
@@ -21,18 +21,21 @@ use tracing::{debug, warn};
 
 use super::{
     api::{ApiError, DockerApi, EngineClock, EventStream},
+    archive::VolumeArchive,
     events::{DockerEvent, EventType},
     oom_checks::{Listing, OomCheck, OomChecks},
 };
 use crate::state::{
     resources::{
-        COMPOSE_PROJECT_LABEL, ComposeLabels, Container, ContainerState, Image, Network,
-        PortMapping, Protocol, Volume,
+        ANONYMOUS_VOLUME_LABEL, COMPOSE_PROJECT_LABEL, ComposeLabels, Container, ContainerState,
+        Image, Network, PortMapping, Protocol, Volume,
     },
     timestamp::Timestamp,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// For requests that walk or copy whole volumes.
+const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
 /// Talks to the Docker API on wispd's relay pipe (ADR-006). Requests are unversioned, so the
 /// engine answers in its own API version.
@@ -54,6 +57,14 @@ impl BollardApi {
 }
 
 impl BollardApi {
+    pub(super) fn long_requests(&self) -> Docker {
+        self.docker.clone().with_timeout(LONG_TIMEOUT)
+    }
+
+    pub(super) fn archive(&self) -> VolumeArchive {
+        VolumeArchive::new(self.long_requests())
+    }
+
     async fn oom_check(&self, id: String) -> Option<OomCheck> {
         debug!(id, "Docker API: inspect container");
         match self
@@ -216,6 +227,13 @@ fn container(summary: ContainerSummary) -> Option<Container> {
             .map(port)
             .collect(),
         compose: ComposeLabels::from_labels(&labels),
+        volumes: summary
+            .mounts
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|mount| mount.typ.as_deref() == Some("volume"))
+            .filter_map(|mount| mount.name)
+            .collect(),
     })
 }
 
@@ -258,9 +276,28 @@ fn image(summary: ImageSummary) -> Image {
 fn volume(summary: VolumeSummary) -> Volume {
     Volume {
         project: summary.labels.get(COMPOSE_PROJECT_LABEL).cloned(),
+        anonymous: summary.labels.contains_key(ANONYMOUS_VOLUME_LABEL),
         name: summary.name,
         driver: summary.driver,
+        users: 0,
+        size: summary
+            .usage_data
+            .map(|usage| usage.size)
+            .filter(|size| *size >= 0),
     }
+}
+
+/// IPv4 subnets first, as `docker network ls` users read them.
+pub(super) fn subnets(ipam: Option<&Ipam>) -> Vec<String> {
+    let mut subnets: Vec<String> = ipam
+        .and_then(|ipam| ipam.config.as_ref())
+        .into_iter()
+        .flatten()
+        .filter_map(|config| config.subnet.clone())
+        .filter(|subnet| !subnet.is_empty())
+        .collect();
+    subnets.sort_by_key(|subnet| subnet.contains(':'));
+    subnets
 }
 
 fn network(summary: NetworkSummary) -> Option<Network> {
@@ -269,6 +306,7 @@ fn network(summary: NetworkSummary) -> Option<Network> {
             .labels
             .as_ref()
             .and_then(|labels| labels.get(COMPOSE_PROJECT_LABEL).cloned()),
+        subnets: subnets(summary.ipam.as_ref()),
         id: summary.id?,
         name: summary.name.unwrap_or_default(),
         driver: summary.driver.unwrap_or_default(),

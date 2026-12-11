@@ -65,7 +65,9 @@ fn sample_snapshot() -> Snapshot {
                 project: format!("shop{}", i % 4),
                 service: Some("web".to_owned()),
                 config_files: Some(r"C:\shop\compose.yaml".to_owned()),
+                working_dir: Some(r"C:\shop".to_owned()),
             }),
+            volumes: Vec::new(),
         })
         .collect();
     Snapshot {
@@ -80,13 +82,14 @@ fn sample_snapshot() -> Snapshot {
             name: "shop_data".to_owned(),
             driver: "local".to_owned(),
             project: Some("shop".to_owned()),
+            ..Volume::default()
         }],
         networks: vec![Network {
             id: "n1".to_owned(),
             name: "bridge".to_owned(),
             driver: "bridge".to_owned(),
             scope: "local".to_owned(),
-            project: None,
+            ..Network::default()
         }],
     }
 }

@@ -1,0 +1,22 @@
+import { Choice, ListStats, ObjectDetail, SortState, VolumeForm, VolumeSelection } from "../types.slint";
+
+export global VolumeState {
+    in property <VolumeSelection> selection;
+    in property <ListStats> stats;
+    in property <SortState> sort;
+    in property <[Choice]> prune-choices;
+    in property <ObjectDetail> detail;
+    in property <bool> sizing;
+    callback sort-requested(column: int);
+    pure callback check(form: VolumeForm) -> string;
+    pure callback suggest-export(volume: string) -> string;
+    pure callback check-export(path: string) -> string;
+    pure callback check-import(path: string, volume: string) -> string;
+    callback create(form: VolumeForm);
+    callback remove();
+    callback prune(choice: int);
+    callback compute-sizes();
+    callback inspect();
+    callback export(path: string);
+    callback import(path: string, volume: string);
+}

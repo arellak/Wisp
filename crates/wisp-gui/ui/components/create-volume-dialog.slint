@@ -1,0 +1,80 @@
+import { ButtonKind, VolumeForm } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component CreateVolumeDialog inherits Dialog {
+    pure callback check(form: VolumeForm) -> string;
+    callback create(form: VolumeForm);
+    callback closed();
+
+    property <VolumeForm> form;
+    property <string> error;
+
+    function submit() {
+        root.error = root.check(root.form);
+        if root.error == "" {
+            root.create(root.form);
+        }
+    }
+
+    title: "Create a volume";
+    description: "A named volume keeps data apart from any container, as docker volume create does.";
+    card-width: 520px;
+    cancelled => {
+        root.closed();
+    }
+
+    TextField {
+        label: "Name";
+        placeholder: "app-data";
+        mono: true;
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.form.name = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    TextField {
+        label: "Driver";
+        placeholder: "local";
+        mono: true;
+        edited(text) => {
+            root.form.driver = text;
+            root.error = "";
+        }
+    }
+    TextField {
+        label: "Labels";
+        placeholder: "team=web";
+        hint: "One key=value per line; optional.";
+        error: root.error;
+        mono: true;
+        multiline: true;
+        edited(text) => {
+            root.form.labels = text;
+            root.error = "";
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Create";
+            kind: ButtonKind.primary;
+            enabled: root.form.name != "";
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+}

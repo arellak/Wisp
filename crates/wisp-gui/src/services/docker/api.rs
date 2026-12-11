@@ -13,6 +13,13 @@ pub enum ApiError {
     StreamEnded,
     #[error("cannot encode the engine's answer: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("cannot {action} {}: {source}", path.display())]
+    File {
+        action: &'static str,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// The engine's clock. The VM clock can lag behind Windows (#86), so anything sent to the engine

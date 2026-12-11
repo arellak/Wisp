@@ -8,6 +8,7 @@ export component NetworkCells inherits HorizontalLayout {
     TextCell {
         width: root.columns[0].width;
         text: root.item.name;
+        muted: root.item.predefined;
     }
     TextCell {
         width: root.columns[1].width;
@@ -21,6 +22,11 @@ export component NetworkCells inherits HorizontalLayout {
     }
     TextCell {
         width: root.columns[3].width;
+        text: root.item.subnet;
+        mono: true;
+    }
+    TextCell {
+        width: root.columns[4].width;
         text: root.item.project;
     }
 }

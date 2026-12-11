@@ -10,12 +10,13 @@ use crate::{
     },
     state::{
         actions::{self, count, stats},
-        reference,
+        networks, reference,
         resources::{
             Container, Filter, ImageEntry, Nav, Resource, ResourceList, ResourceView, Sort,
             query::Column,
         },
         run_form::{self, RunForm},
+        volumes,
     },
     ui::{self, AppWindow, ListKey, ResourceKind},
 };
@@ -42,7 +43,7 @@ pub fn view<R>(app: &AppWindow, f: impl FnOnce(ResourceView<'_>) -> R) -> Option
     Some(f(view))
 }
 
-fn sort_state<C: Column>(sort: Sort<C>) -> ui::SortState {
+pub fn sort_state<C: Column>(sort: Sort<C>) -> ui::SortState {
     ui::SortState {
         column: count(sort.column.index()),
         ascending: sort.ascending,
@@ -81,6 +82,8 @@ pub fn sync(app: &AppWindow, view: &ResourceView<'_>) {
         "in use",
     ));
     app.set_prune_estimate(actions::prune_estimate(&all_images));
+    volumes::sync(app, view);
+    networks::sync(app, view);
 }
 
 fn nav(key: ListKey) -> Option<Nav> {
@@ -171,6 +174,13 @@ fn on_list<R: Default>(
         result
     })
     .unwrap_or_default()
+}
+
+/// A click on a column header of a page whose sort lives in a page global.
+pub fn sort_list(app: &slint::Weak<AppWindow>, kind: ResourceKind, column: i32) {
+    if let Ok(column) = usize::try_from(column) {
+        on_list(app, kind, SortBy(column));
+    }
 }
 
 pub fn bind_lists(app: &AppWindow) {

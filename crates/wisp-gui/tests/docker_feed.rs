@@ -186,6 +186,7 @@ fn container(id: &str, state: ContainerState) -> Container {
         created: 0,
         ports: Vec::new(),
         compose: None,
+        volumes: Vec::new(),
     }
 }
 

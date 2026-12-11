@@ -42,6 +42,7 @@ fn container(state: ContainerState) -> Container {
         created: 1_700_000_000,
         ports: Vec::new(),
         compose: None,
+        volumes: Vec::new(),
     }
 }
 

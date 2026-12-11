@@ -1,0 +1,99 @@
+import { ButtonKind, NetworkForm } from "../types.slint";
+import { Button } from "button.slint";
+import { Checkbox } from "checkbox.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component CreateNetworkDialog inherits Dialog {
+    pure callback check(form: NetworkForm) -> string;
+    callback create(form: NetworkForm);
+    callback closed();
+
+    property <NetworkForm> form;
+    property <string> error;
+
+    function submit() {
+        root.error = root.check(root.form);
+        if root.error == "" {
+            root.create(root.form);
+        }
+    }
+
+    title: "Create a bridge network";
+    description: "Containers on the same network reach each other by name, as with docker network create.";
+    card-width: 520px;
+    cancelled => {
+        root.closed();
+    }
+
+    TextField {
+        label: "Name";
+        placeholder: "backend";
+        mono: true;
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.form.name = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    TextField {
+        label: "Subnet";
+        placeholder: "172.30.0.0/16";
+        hint: "Optional; Docker picks a free range otherwise.";
+        mono: true;
+        edited(text) => {
+            root.form.subnet = text;
+            root.error = "";
+        }
+    }
+    TextField {
+        label: "Gateway";
+        placeholder: "172.30.0.1";
+        mono: true;
+        edited(text) => {
+            root.form.gateway = text;
+            root.error = "";
+        }
+    }
+    TextField {
+        label: "Labels";
+        placeholder: "team=web";
+        hint: "One key=value per line; optional.";
+        error: root.error;
+        mono: true;
+        multiline: true;
+        lines: 2;
+        edited(text) => {
+            root.form.labels = text;
+            root.error = "";
+        }
+    }
+    Checkbox {
+        text: "Internal: no access to outside networks";
+        checked: root.form.internal;
+        toggled(checked) => {
+            root.form.internal = checked;
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Create";
+            kind: ButtonKind.primary;
+            enabled: root.form.name != "";
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+}
