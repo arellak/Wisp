@@ -6285,6 +6285,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",
