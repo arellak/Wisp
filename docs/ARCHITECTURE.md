@@ -12,6 +12,7 @@ Wisp is the Rust host side around an unmodified Docker engine. The decisions beh
 | `wisp-agent` | binary (Linux musl) | inside the `wisp` distro as root | supervises containerd + dockerd, cgroups, reclaim, transport endpoint |
 | `wisp-core` | library | | config, paths, errors, logging |
 | `wisp-ipc` | library | | control protocol types, codec, client/server |
+| `wisp-agent-proto` | library | | wispd ↔ wisp-agent wire format: mux frames, control messages, vsock preamble ([agent-protocol.md](agent-protocol.md)) |
 | `wisp-platform` | library | | traits `EngineHost`, `Transport`, `ResourceControl`, `DiskControl`, `HostPaths`, `Endpoints`; `wsl` backend |
 | `wisp-engine` | library | | HTTP-aware Docker API relay, request rewriters (paths, extra hosts), docker contexts |
 | `wisp-migrate` | library | | Docker Desktop detection and import |
@@ -28,6 +29,7 @@ crates/
   wisp-cli/         `wisp` binary: start/stop/status/logs/doctor/disk/migrate/config
   wisp-gui/         Slint desktop app, started on demand
   wisp-agent/       Linux binary inside the distro: supervises containerd + dockerd, transport endpoint, reclaim
+  wisp-agent-proto/ sans-I/O wire format between wispd and wisp-agent
   wisp-migrate/     Docker Desktop detection and import
 xtask/              cargo xtask: check, build-distro, fetch-cli, bench, dist, roadmap-sync
 distro/             rootfs recipe: Alpine minirootfs, pinned Moby static binaries, wsl.conf, daemon.json defaults

@@ -1,6 +1,6 @@
 # Control IPC
 
-`wispd` is controlled by the GUI, the tray, the `wisp` CLI and a second `wispd` over a local, versioned JSON protocol ([ADR-005](adr/005-control-ipc.md)). Docker API traffic does not use this channel. The types live in the `wisp-ipc` crate; this document describes the wire format.
+`wispd` is controlled by the GUI, the tray, the `wisp` CLI and a second `wispd` over a local, versioned JSON protocol ([ADR-005](adr/005-control-ipc.md)). Docker API traffic does not use this channel. The types live in the `wisp-ipc` crate; this document describes the wire format. The channel between wispd and `wisp-agent` is a different protocol, described in [agent-protocol.md](agent-protocol.md).
 
 ## Endpoint
 

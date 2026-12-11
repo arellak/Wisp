@@ -11,6 +11,7 @@ repository = "https://github.com/arellak/Wisp"
 publish = false
 
 [workspace.dependencies]
+wisp-agent-proto = { path = "crates/wisp-agent-proto" }
 wisp-core = { path = "crates/wisp-core" }
 wisp-ipc = { path = "crates/wisp-ipc" }
 wisp-platform = { path = "crates/wisp-platform" }

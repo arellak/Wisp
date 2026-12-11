@@ -1,0 +1,106 @@
+# Agent protocol
+
+wispd talks to `wisp-agent` inside the engine VM over one **carrier** ([ADR-011](adr/011-transport.md)). On WSL the carrier is the stdin/stdout of `wsl.exe -d wisp -u root --exec /usr/local/bin/wisp-agent serve`. Under an own VM ([ADR-013](adr/013-vm-backend.md)) it is one `AF_VSOCK` connection (`wisp-agent serve --control vsock:<port>`). Docker API traffic normally goes over separate vsock connections; the carrier carries it only in the stdio fallback.
+
+The types live in the `wisp-agent-proto` crate. It is sans-I/O (serde and serde_json only) and builds for Windows and Linux musl. This document describes the wire format.
+
+## Carrier
+
+1. The agent writes the 8-byte magic `WISPMUX\x01`, then the `hello` control message.
+2. wispd checks the magic. Anything else is a carrier failure: `wsl.exe` writes its own errors to stdout, UTF-16LE encoded, so log those bytes decoded. wispd gives up when the hello does not arrive within 10 s.
+3. wispd writes the same magic, then `config`.
+4. The agent prepares cgroups, renders `daemon.json`, starts containerd and dockerd, binds the vsock listener and sends `ready` (or `start_failed`).
+
+### Frames
+
+All integers are big-endian.
+
+```text
+frame = stream_id: u32 | kind: u8 | len: u32 | payload[len]      (9-byte header)
+```
+
+| kind | name | direction | payload |
+|---|---|---|---|
+| 1 | `OPEN` | host → agent | target name, `docker` |
+| 2 | `DATA` | both | bytes; on stream 0 exactly one JSON control message |
+| 3 | `FIN` | both | empty; the sender sends no more `DATA` (half-close) |
+| 4 | `RST` | both | `u32` reset code + optional UTF-8 reason |
+| 5 | `WINDOW` | both | `u32` credit increment |
+| 6 | `PING` | both | `u64` nonce, stream 0 |
+| 7 | `PONG` | both | the nonce of the `PING` |
+
+- Payloads are at most 1 MiB (`MAX_PAYLOAD_LEN`); `DATA` on a Docker stream at most 64 KiB (`MAX_DATA_LEN`). `FIN` has no payload, `WINDOW` 4 bytes, `PING`/`PONG` 8 bytes. A larger length is a protocol error and the receiver drops the carrier.
+- Reset codes: 1 aborted, 2 connect failed, 3 unknown target, 4 unknown stream, 5 flow control, 6 protocol.
+- `FrameDecoder` decodes incrementally; `Frame::control` / `Frame::decode_control` wrap control messages.
+
+### Docker streams (stdio fallback)
+
+- The host picks odd, increasing stream ids and never reuses one on a carrier. It sends `OPEN` and may send `DATA` at once (pipelined open). The agent queues that data while it connects `/var/run/docker.sock` and answers `RST connect_failed` if that fails.
+- Each side starts with 1 MiB of send credit per stream (`INITIAL_WINDOW`). It sends `DATA` only within its credit. The receiver returns credit with `WINDOW(n)` after it has written `n` bytes to its local socket.
+- A stream ends when both sides sent `FIN`, or when either side sent `RST`. `DATA` for an unknown stream is answered with `RST unknown_stream`; other frames for unknown streams are ignored.
+- When the carrier dies, all streams are gone; nothing is reconnected.
+
+## Control messages
+
+Every control message is a JSON object with a `type`.
+
+### wispd → agent
+
+| `type` | fields |
+|---|---|
+| `config` | `protocol_version`, `token` (64 hex digits), `vsock_port` (optional), `engine` |
+| `request` | `id` (u64), `request` |
+
+```json
+{"type":"config","protocol_version":{"major":1,"minor":0},"token":"5f…","vsock_port":1342177280,
+ "engine":{"daemon":{"registry-mirrors":["https://mirror.example"]},
+           "limits":{"memory_max":2147483648,"swap_max":0}}}
+```
+
+- `engine.daemon` holds user overrides for `daemon.json` (`docker.daemon` in config.toml). They are merged over the agent's defaults. Keys the agent manages are ignored with a warning: `hosts`, `containerd`, `cgroup-parent`, and a `native.cgroupdriver` entry in `exec-opts`.
+- `engine.limits` (all optional, absent means `max`): `memory_max`, `swap_max` and `memory_high` in bytes, `cpus` as a float. `memory_high` is only accepted with `swap_max > 0` and applies to containers only ([ADR-012](adr/012-resource-limits-and-reclaim.md)).
+
+`request` is `{"name": …, "params": …}`:
+
+| name | params | reply |
+|---|---|---|
+| `health` | – | `health` |
+| `stats` | – | `stats` |
+| `reclaim` | `"light"` or `"full"` | `reclaim` |
+| `apply_limits` | limits as in `config` | `ok` |
+| `shutdown` | `{"timeout_ms": u64}` | `ok`, then `exiting` |
+
+### agent → wispd
+
+| `type` | fields |
+|---|---|
+| `hello` | `protocol_version`, `agent_version`, `boot_id` (`/proc/sys/kernel/random/boot_id`) |
+| `ready` | `vsock_port` (when bound), `health` |
+| `start_failed` | `error` |
+| `response` | `id`, and `result` or `error` |
+| `event` | `event`: `log` or `health`, `payload` |
+| `exiting` | `reason` (`shutdown`, `host_closed`, `signal`, `fatal`), optional `error` |
+
+```json
+{"type":"response","id":2,"result":{"health":{"containerd":{"state":"running","pid":41,"restarts":0},
+ "dockerd":{"state":"running","pid":57,"restarts":1,"last_exit":"killed by signal 9"},
+ "versions":{"agent":"0.1.0","dockerd":"29.10.2","containerd":"v2.2.1"}}}}
+{"type":"event","event":"log","payload":{"source":"dockerd","level":"info","message":"API listen on /var/run/docker.sock"}}
+```
+
+- Component states: `not_started`, `starting`, `running`, `restarting` (waiting for the backoff), `failed` (more than 5 crashes in 60 s), `stopping`, `stopped`. A `health` event is sent on every change.
+- Errors: `{"code": …, "message": …, "issue": n}` with codes `invalid_argument`, `not_ready`, `not_implemented` (`issue` names the issue that implements it), `unsupported`, `io`, `protocol`, `internal`.
+- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`).
+- Closing the agent's stdin (EOF on the carrier) acts like `shutdown` with the default timeout of 30 s. So do SIGTERM and SIGINT.
+
+## vsock data connections
+
+The agent listens on `AF_VSOCK` `VMADDR_CID_ANY:<vsock_port>` and accepts only peers with CID 2 (the host). Every connection starts with a 37-byte preamble that the agent reads within 2 s:
+
+```text
+"WSPD" | kind: u8 | token: [u8; 32]
+```
+
+- kind `D`: the agent compares the token in constant time, connects `/var/run/docker.sock` and splices both directions with 256 KiB buffers, forwarding half-close.
+- kind `H` (VM discovery): the agent answers `"WSPA" | len: u16 | JSON {protocol_version, agent_version, boot_id}` and closes.
+- A wrong magic, kind or token closes the connection without an answer.

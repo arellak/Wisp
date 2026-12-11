@@ -1298,6 +1298,15 @@ name = "wisp-agent"
 version = "0.1.0"
 
 [[package]]
+name = "wisp-agent-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "wisp-cli"
 version = "0.1.0"
 
