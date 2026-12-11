@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,12 +16,13 @@ use bollard::{
         ListImagesOptions, ListNetworksOptions, ListVolumesOptions,
     },
 };
-use futures_util::{StreamExt, future::join_all};
+use futures_util::StreamExt;
 use tracing::debug;
 
 use super::{
     api::{ApiError, DockerApi, EventStream},
     events::{DockerEvent, EventType},
+    oom_checks::{Listing, OomCheck, OomChecks},
 };
 use crate::state::resources::{
     COMPOSE_PROJECT_LABEL, ComposeLabels, Container, ContainerState, Image, Network, PortMapping,
@@ -34,40 +36,41 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub struct BollardApi {
     pub(super) docker: Docker,
+    oom_checks: Arc<OomChecks>,
 }
 
 impl BollardApi {
     pub fn for_pipe(pipe: &str) -> Result<Self, ApiError> {
         let docker = Docker::connect_with_host(&format!("npipe:////./pipe/{pipe}"))?
             .with_timeout(REQUEST_TIMEOUT);
-        Ok(Self { docker })
+        Ok(Self {
+            docker,
+            oom_checks: Arc::default(),
+        })
     }
 }
 
 impl BollardApi {
-    /// The list lacks `State.OOMKilled`, so it is read from the containers that could have it.
-    async fn oom_killed(&self, id: &str) -> bool {
+    async fn oom_check(&self, id: String) -> Option<OomCheck> {
         debug!(id, "Docker API: inspect container");
         match self
             .docker
-            .inspect_container(id, None::<InspectContainerOptions>)
+            .inspect_container(&id, None::<InspectContainerOptions>)
             .await
         {
-            Ok(inspect) => inspect
-                .state
-                .and_then(|state| state.oom_killed)
-                .unwrap_or_default(),
+            Ok(inspect) => {
+                let state = inspect.state.unwrap_or_default();
+                Some(OomCheck {
+                    finished_at: state.finished_at,
+                    oom_killed: state.oom_killed.unwrap_or_default(),
+                })
+            }
             Err(error) => {
                 debug!(id, %error, "cannot inspect the container");
-                false
+                None
             }
         }
     }
-}
-
-/// A process killed for memory exits with SIGKILL, so the status reads `Exited (137) ...`.
-fn maybe_oom_killed(status: &str) -> bool {
-    status.starts_with("Exited (137)")
 }
 
 impl DockerApi for BollardApi {
@@ -82,13 +85,14 @@ impl DockerApi for BollardApi {
         );
         let listed = self.docker.list_containers(Some(options.build())).await?;
         let mut containers: Vec<Container> = listed.into_iter().filter_map(container).collect();
-        let checks = containers
-            .iter_mut()
-            .filter(|c| maybe_oom_killed(&c.status))
-            .map(|c| async {
-                c.oom_killed = self.oom_killed(&c.id).await;
-            });
-        join_all(checks).await;
+        let listing = if ids.is_some() {
+            Listing::Refresh
+        } else {
+            Listing::Full
+        };
+        self.oom_checks
+            .resolve(&mut containers, listing, |id| self.oom_check(id))
+            .await;
         Ok(containers)
     }
 

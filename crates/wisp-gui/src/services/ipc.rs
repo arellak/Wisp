@@ -173,21 +173,15 @@ async fn session(
     let subscribed = async {
         let states = client.subscribe(Topic::EngineState).await?;
         let logs = client.subscribe(Topic::Log).await?;
-        let ooms = client.subscribe(Topic::Oom).await?;
         let engine = client.get_state().await?;
-        Ok::<_, ClientError>((states, logs, ooms, engine))
+        Ok::<_, ClientError>((states, logs, engine))
     };
-    let (mut states, mut logs, mut ooms, engine) = match subscribed.await {
+    let (mut states, mut logs, engine) = match subscribed.await {
         Ok(subscribed) => subscribed,
         Err(error) => return SessionEnd::Disconnected(Some(error)),
     };
-    let mut show_requests = match client.subscribe(Topic::ShowGui).await {
-        Ok(subscription) => Some(subscription),
-        Err(error) => {
-            warn!(error = %error, "wispd cannot bring this window to the front");
-            None
-        }
-    };
+    let mut ooms = optional_subscription(&client, Topic::Oom).await;
+    let mut show_requests = optional_subscription(&client, Topic::ShowGui).await;
     info!(version = %daemon_version, state = %engine, "connected to wispd");
     let update = |engine| {
         Update::Connection(Connection::Online {
@@ -209,13 +203,13 @@ async fn session(
                 Some(_) => {}
                 None => return SessionEnd::Disconnected(None),
             },
-            event = ooms.recv() => match event {
+            event = next_event(&mut ooms) => match event {
                 Some(Event::Oom(oom)) => {
                     sink(Update::Oom(oom));
                     spawn_stats(client.clone(), sink.clone());
                 }
                 Some(_) => {}
-                None => return SessionEnd::Disconnected(None),
+                None => ooms = None,
             },
             event = logs.recv() => match event {
                 Some(Event::Log(line)) => sink(Update::Log(line)),
@@ -242,6 +236,22 @@ async fn session(
                     let _ = done.try_send(());
                 }
             },
+        }
+    }
+}
+
+/// A topic added after 1.0: an older wispd rejects it, which must not end the session.
+async fn optional_subscription(client: &Client, topic: Topic) -> Option<Subscription> {
+    let version = client.server().protocol_version;
+    if version < topic.since() {
+        info!(%version, ?topic, "wispd is too old for this topic");
+        return None;
+    }
+    match client.subscribe(topic).await {
+        Ok(subscription) => Some(subscription),
+        Err(error) => {
+            warn!(error = %error, ?topic, "cannot subscribe to a wispd topic");
+            None
         }
     }
 }

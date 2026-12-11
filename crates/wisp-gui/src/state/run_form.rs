@@ -184,16 +184,17 @@ fn port_flag(port: &PortSpec) -> String {
     flag
 }
 
+/// For PowerShell: single quotes keep `$`, `"`, backticks and backslashes literal, and a `'`
+/// inside is doubled.
 fn quote(arg: &str) -> String {
     let plain = !arg.is_empty()
-        && arg.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '.' | '/' | ':' | '=' | '-' | '\\' | '[' | ']')
-        });
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '=' | '-'));
     if plain {
         arg.to_owned()
     } else {
-        format!("\"{}\"", arg.replace('"', "\\\""))
+        format!("'{}'", arg.replace('\'', "''"))
     }
 }
 
@@ -266,9 +267,24 @@ mod tests {
         assert_eq!(
             command(&spec),
             "docker run -d --name web -p 8080:80 -p 127.0.0.1:8443:443 -p 53/udp \
-             -p [::1]::9000 -e MODE=prod -e \"GREETING=hello world\" -v web-data:/data \
-             -v C:\\Users\\me\\site:/usr/share/nginx/html:ro -v /cache \
+             -p '[::1]::9000' -e MODE=prod -e 'GREETING=hello world' -v web-data:/data \
+             -v 'C:\\Users\\me\\site:/usr/share/nginx/html:ro' -v /cache \
              --restart unless-stopped nginx:1.27",
+        );
+    }
+
+    #[test]
+    fn special_characters_survive_powershell() {
+        let spec = parse(&RunForm {
+            env: "PW=pa$word\nMSG=say \"hi\"\nTICK=a`b\nQUOTE=it's\n".to_owned(),
+            volumes: "C:\\dir:/data".to_owned(),
+            ..form()
+        })
+        .unwrap();
+        assert_eq!(
+            command(&spec),
+            "docker run -d -e 'PW=pa$word' -e 'MSG=say \"hi\"' -e 'TICK=a`b' -e 'QUOTE=it''s' \
+             -v 'C:\\dir:/data' nginx:1.27",
         );
     }
 

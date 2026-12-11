@@ -5,6 +5,7 @@ pub mod control;
 mod control_client;
 pub mod events;
 pub mod feed;
+pub mod oom_checks;
 
 pub use actions::{ActionOptions, ActionUpdate, AfterPrune, Request, Target};
 pub use api::{ApiError, DockerApi, EventStream};

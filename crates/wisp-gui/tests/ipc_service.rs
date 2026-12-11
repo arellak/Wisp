@@ -17,14 +17,15 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
-use wisp_core::{Config, EngineState, ErrorCode, config::WindowGeometry};
+use wisp_core::{Config, EngineState, ErrorCode, HasErrorCode, config::WindowGeometry};
 use wisp_gui::{
     services::{Command, EngineAction, IpcOptions, Sink, Update, ipc},
     state::{Connection, OfflineReason},
 };
 use wisp_ipc::{
-    Endpoint, ErrorPayload, Event, EventBus, GuiPage, Handler, Instance, LogLevel, LogLine, Method,
-    PeerInfo, Reply, Server, ShowGui, VersionInfo,
+    Client, Endpoint, ErrorPayload, Event, EventBus, GuiPage, Handler, Instance, LogLevel, LogLine,
+    Method, PROTOCOL_VERSION, PeerInfo, ProtocolVersion, Reply, Server, ShowGui, Topic,
+    VersionInfo,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -78,6 +79,10 @@ impl Handler for SharedDaemon {
 }
 
 async fn serve(endpoint: &Endpoint) -> Running {
+    serve_as(endpoint, PROTOCOL_VERSION).await
+}
+
+async fn serve_as(endpoint: &Endpoint, version: ProtocolVersion) -> Running {
     let listener = match wisp_ipc::acquire(endpoint, PeerInfo::new("test"))
         .await
         .unwrap()
@@ -91,7 +96,8 @@ async fn serve(endpoint: &Endpoint) -> Running {
     });
     let events = EventBus::new();
     let (stop, stopped) = oneshot::channel();
-    let server = Server::new(listener, SharedDaemon(daemon.clone()), events.clone());
+    let server = Server::new(listener, SharedDaemon(daemon.clone()), events.clone())
+        .with_protocol_version(version);
     let task = tokio::spawn(server.run(async {
         let _ = stopped.await;
     }));
@@ -207,6 +213,52 @@ async fn follows_engine_state_and_reports_failed_actions() {
 
     drop(commands);
     timeout(WAIT, client).await.unwrap().unwrap();
+}
+
+/// TC-1 of GH-92: a 1.0 wispd rejects the `oom` and `show_gui` topics.
+#[tokio::test]
+async fn an_older_wispd_without_the_newer_topics_keeps_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint();
+    let server = serve_as(&endpoint, ProtocolVersion { major: 1, minor: 0 }).await;
+    let probe = Client::connect(&endpoint, PeerInfo::new("probe"))
+        .await
+        .unwrap();
+    let rejected = probe.subscribe(Topic::Oom).await.err().map(|e| e.code());
+    assert_eq!(
+        rejected,
+        Some(ErrorCode::InvalidArgument),
+        "the emulated wispd rejects oom like a 1.0 one",
+    );
+    drop(probe);
+
+    let (sink, mut updates) = channel_sink();
+    let (commands, receiver) = unbounded_channel();
+    let client = tokio::spawn(ipc::run(options(endpoint, &dir), receiver, sink));
+    assert_eq!(next_connection(&mut updates).await, Connection::Connecting);
+    assert_eq!(
+        next_connection(&mut updates).await.engine(),
+        Some(&EngineState::Stopped),
+    );
+    server
+        .events
+        .publish(Event::EngineState(EngineState::Running));
+    assert_eq!(
+        next_connection(&mut updates).await.engine(),
+        Some(&EngineState::Running),
+        "the session stays up and follows the engine",
+    );
+    let line = LogLine {
+        level: LogLevel::Info,
+        target: "wispd".to_owned(),
+        message: "still here".to_owned(),
+    };
+    server.events.publish(Event::Log(line.clone()));
+    assert_eq!(next(&mut updates).await, Update::Log(line));
+
+    drop(commands);
+    timeout(WAIT, client).await.unwrap().unwrap();
+    let _ = server.stop.send(());
 }
 
 #[tokio::test]

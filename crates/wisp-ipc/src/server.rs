@@ -19,7 +19,8 @@ use crate::{
     endpoint::Endpoint,
     protocol::{
         ClientMessage, ErrorPayload, Event, HelloAck, Method, PROTOCOL_VERSION, PeerInfo,
-        Rejection, Reply, RequestId, Response, ServerMessage, Topic, decode_client_message,
+        ProtocolVersion, Rejection, Reply, RequestId, Response, ServerMessage, Topic,
+        decode_client_message,
     },
     transport::{BindError, Listener},
 };
@@ -164,6 +165,7 @@ pub struct Server<H> {
     handler: Arc<H>,
     events: EventBus,
     info: PeerInfo,
+    version: ProtocolVersion,
 }
 
 impl<H: Handler> Server<H> {
@@ -173,7 +175,15 @@ impl<H: Handler> Server<H> {
             handler: Arc::new(handler),
             events,
             info: PeerInfo::new("wispd"),
+            version: PROTOCOL_VERSION,
         }
+    }
+
+    /// Answers like a wispd of an older minor `version`: the `hello_ack` reports it and topics
+    /// added after it are rejected. For compatibility tests of clients.
+    pub fn with_protocol_version(mut self, version: ProtocolVersion) -> Self {
+        self.version = version;
+        self
     }
 
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
@@ -182,6 +192,7 @@ impl<H: Handler> Server<H> {
             handler,
             events,
             info: server_info,
+            version,
         } = self;
         let (stop, stopped) = watch::channel(false);
         let mut connections = JoinSet::new();
@@ -197,6 +208,7 @@ impl<H: Handler> Server<H> {
                             handler.clone(),
                             events.clone(),
                             server_info.clone(),
+                            version,
                             stopped.clone(),
                         ));
                     }
@@ -231,13 +243,14 @@ pub(crate) async fn serve_connection<S, H>(
     handler: Arc<H>,
     events: EventBus,
     server_info: PeerInfo,
+    version: ProtocolVersion,
     stopped: watch::Receiver<bool>,
 ) where
     S: AsyncRead + AsyncWrite + Send + 'static,
     H: Handler,
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let client = match handshake(&mut reader, &mut writer, server_info).await {
+    let client = match handshake(&mut reader, &mut writer, server_info, version).await {
         Ok(client) => client,
         Err(error) => {
             debug!(%error, "control handshake failed");
@@ -248,7 +261,7 @@ pub(crate) async fn serve_connection<S, H>(
     debug!(client = %client.name, version = %client.version, "control client connected");
     let (outbox, messages) = mpsc::channel(OUTBOX_CAPACITY);
     tokio::join!(
-        read_loop(reader, outbox, handler, events, stopped),
+        read_loop(reader, outbox, handler, events, version, stopped),
         write_loop(writer, messages),
     );
     debug!(client = %client.name, "control client disconnected");
@@ -258,6 +271,7 @@ async fn handshake<R, W>(
     reader: &mut R,
     writer: &mut W,
     server_info: PeerInfo,
+    version: ProtocolVersion,
 ) -> Result<PeerInfo, ErrorPayload>
 where
     R: AsyncRead + Unpin,
@@ -299,7 +313,7 @@ where
         ));
     }
     let ack = ServerMessage::HelloAck(HelloAck {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: version,
         server: server_info,
     });
     write_message(writer, &ack)
@@ -313,6 +327,7 @@ async fn read_loop<R, H>(
     outbox: mpsc::Sender<ServerMessage>,
     handler: Arc<H>,
     events: EventBus,
+    version: ProtocolVersion,
     mut stopped: watch::Receiver<bool>,
 ) where
     R: AsyncRead + Unpin,
@@ -357,6 +372,13 @@ async fn read_loop<R, H>(
                     let _ = outbox.send(response(id, outcome)).await;
                     drop(permit);
                 });
+            }
+            Ok(ClientMessage::Subscribe { id, topic }) if version < topic.since() => {
+                let error = ErrorPayload::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid topic: protocol {version} has no {topic:?}"),
+                );
+                let _ = outbox.send(response(id, Err(error))).await;
             }
             Ok(ClientMessage::Subscribe { id, topic }) => {
                 subscriptions.entry(topic).or_insert_with(|| {
@@ -493,6 +515,7 @@ mod tests {
             handler,
             events,
             PeerInfo::new("test-server"),
+            PROTOCOL_VERSION,
             stopped,
         ));
         (client, stop)
@@ -666,6 +689,7 @@ mod tests {
             handler.clone(),
             EventBus::new(),
             PeerInfo::new("test-server"),
+            PROTOCOL_VERSION,
             stopped,
         ));
         send_hello(&mut stream, PROTOCOL_VERSION).await;
