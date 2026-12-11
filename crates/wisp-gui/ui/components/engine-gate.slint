@@ -1,0 +1,12 @@
+import { ButtonKind, EngineStatus } from "../types.slint";
+import { Button } from "button.slint";
+import { Icons } from "icon.slint";
+
+export component StartEngineButton inherits Button {
+    in property <EngineStatus> engine;
+
+    text: "Start engine";
+    icon: Icons.play;
+    kind: ButtonKind.primary;
+    enabled: root.engine.can-start;
+}

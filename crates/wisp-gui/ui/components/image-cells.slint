@@ -1,5 +1,6 @@
 import { ColumnDef, ImageRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
+import { StatusCell } from "status-cell.slint";
 
 export component ImageCells inherits HorizontalLayout {
     in property <ImageRow> item;
@@ -8,10 +9,12 @@ export component ImageCells inherits HorizontalLayout {
     TextCell {
         width: root.columns[0].width;
         text: root.item.repository;
+        muted: root.item.repository == "<none>";
     }
     TextCell {
         width: root.columns[1].width;
         text: root.item.tag;
+        muted: root.item.tag == "<none>";
     }
     TextCell {
         width: root.columns[2].width;
@@ -19,13 +22,18 @@ export component ImageCells inherits HorizontalLayout {
         mono: true;
         muted: true;
     }
-    TextCell {
+    StatusCell {
         width: root.columns[3].width;
+        text: root.item.in-use;
+        tone: root.item.in-use-tone;
+    }
+    TextCell {
+        width: root.columns[4].width;
         text: root.item.created;
         muted: true;
     }
     TextCell {
-        width: root.columns[4].width;
+        width: root.columns[5].width;
         text: root.item.size;
     }
 }

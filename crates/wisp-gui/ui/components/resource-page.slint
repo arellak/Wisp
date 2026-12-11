@@ -1,25 +1,13 @@
 import { Theme } from "../theme.slint";
-import { ButtonKind, ColumnDef, EngineStatus, FeedPhase, ResourceFeed } from "../types.slint";
-import { Button } from "button.slint";
-import { DataTable } from "data-table.slint";
-import { EmptyState } from "empty-state.slint";
-import { Icons } from "icon.slint";
 import { PageHeader } from "page-header.slint";
 import { SearchField } from "search-field.slint";
 
 export component ResourcePage inherits VerticalLayout {
     in property <string> title;
     in property <string> subtitle;
-    in property <string> icon;
     in property <string> noun;
-    in property <[ColumnDef]> columns;
-    in property <EngineStatus> engine;
-    in property <ResourceFeed> feed;
-    in property <int> count;
-    in-out property <string> search;
-    callback start-engine();
-
-    property <bool> running: root.engine.can-stop;
+    in property <string> search;
+    callback search-edited(text: string);
 
     padding: Theme.space-xl;
     spacing: Theme.space-l;
@@ -30,44 +18,12 @@ export component ResourcePage inherits VerticalLayout {
         title: root.title;
         subtitle: root.subtitle;
         SearchField {
-            text <=> root.search;
+            text: root.search;
             placeholder: "Search " + root.noun;
-        }
-    }
-    DataTable {
-        label: root.title;
-        columns: root.columns;
-        vertical-stretch: 1;
-
-        if root.running && root.count == 0 && root.feed.phase == FeedPhase.live: EmptyState {
-            icon: root.icon;
-            title: "No " + root.noun + " yet";
-            message: "They show up here as soon as the engine reports them.";
-        }
-        if root.running && root.count == 0 && root.feed.phase == FeedPhase.reconnecting: EmptyState {
-            icon: root.icon;
-            title: "Cannot reach the Docker API";
-            message: root.feed.message;
-        }
-        if root.running && root.count == 0 && (root.feed.phase == FeedPhase.idle || root.feed.phase == FeedPhase.loading): EmptyState {
-            icon: root.icon;
-            title: "Loading " + root.noun;
-            message: "Reading the list from the engine.";
-        }
-        if !root.running && root.count == 0: EmptyState {
-            icon: root.icon;
-            title: "The engine is not running";
-            message: "Start the engine to see your " + root.noun + ".";
-            Button {
-                text: "Start engine";
-                icon: Icons.play;
-                kind: ButtonKind.primary;
-                enabled: root.engine.can-start;
-                clicked => {
-                    root.start-engine();
-                }
+            edited(text) => {
+                root.search-edited(text);
             }
         }
-        @children
     }
+    @children
 }

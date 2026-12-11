@@ -1,37 +1,74 @@
 import { ListView } from "std-widgets.slint";
-import { VolumeRow } from "../types.slint";
+import { ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, VolumeRow } from "../types.slint";
 import { VolumeCells } from "../components/volume-cells.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ResourcePage } from "../components/resource-page.slint";
+import { ResourceTable } from "../components/resource-table.slint";
+import { TableKeys } from "../components/table-keys.slint";
 
 export component VolumesPage inherits ResourcePage {
+    in property <EngineStatus> engine;
+    in property <ResourceFeed> feed;
     in property <[VolumeRow]> rows;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
+    callback key-pressed(key: ListKey, shift: bool) -> int;
+    callback filter-changed(filter: ListFilter);
+    callback start-engine();
+
+    property <[ColumnDef]> columns: [
+        { title: "Name", width: 320px, sortable: false },
+        { title: "Driver", width: 120px, sortable: false },
+        { title: "Compose project", width: 200px, sortable: false },
+    ];
+    property <string> search-text;
+    property <int> cursor: -1;
 
     title: "Volumes";
     subtitle: "Named volumes";
-    icon: Icons.volumes;
     noun: "volumes";
-    columns: [
-        { title: "Name", width: 320px, sortable: true },
-        { title: "Driver", width: 120px, sortable: true },
-        { title: "Compose project", width: 200px, sortable: true },
-    ];
-    count: root.rows.length;
+    search-edited(text) => {
+        root.search-text = text;
+        root.filter-changed({ search: text, show-all: true, grouped: false });
+    }
 
-    if root.rows.length > 0: ListView {
-        vertical-stretch: 1;
-        for row[i] in root.rows: DataTableRow {
-            index: i;
-            selected: row.selected;
-            label: row.name;
-            clicked(index, ctrl, shift) => {
-                root.row-clicked(index, ctrl, shift);
+    ResourceTable {
+        icon: Icons.volumes;
+        noun: "volumes";
+        engine: root.engine;
+        feed: root.feed;
+        count: root.rows.length;
+        filtered: root.search-text != "";
+        columns: root.columns;
+        start-engine => {
+            root.start-engine();
+        }
+
+        if root.rows.length > 0: keys := TableKeys {
+            vertical-stretch: 1;
+            key(key, shift) => {
+                root.cursor = root.key-pressed(key, shift);
+                if root.cursor >= 0 {
+                    list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                }
             }
-            VolumeCells {
-                item: row;
-                columns: root.columns;
+
+            list := ListView {
+                for row[i] in root.rows: DataTableRow {
+                    index: i;
+                    selected: row.selected;
+                    focused: i == root.cursor && keys.has-focus;
+                    label: row.name;
+                    clicked(index, ctrl, shift) => {
+                        keys.focus();
+                        root.cursor = index;
+                        root.row-clicked(index, ctrl, shift);
+                    }
+                    VolumeCells {
+                        item: row;
+                        columns: root.columns;
+                    }
+                }
             }
         }
     }

@@ -166,7 +166,7 @@ fn publish(sink: &Sink, batch: &mut Vec<Change>) {
     sink(Update::Resources(mem::take(batch)));
 }
 
-async fn deadline(at: Option<Instant>) {
+pub(super) async fn deadline(at: Option<Instant>) {
     match at {
         Some(at) => sleep_until(at).await,
         None => pending().await,

@@ -8,7 +8,7 @@ use std::{
 
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize};
 use tokio::sync::{
-    mpsc::{UnboundedSender, unbounded_channel},
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     watch,
 };
 use tracing::{debug, warn};
@@ -18,11 +18,13 @@ use wisp_ipc::{Endpoint, EndpointError, GuiPage};
 use crate::{
     services::{
         Command, DaemonLauncher, EngineAction, IpcOptions, Sink, Update,
-        docker::{self, BollardApi, FeedOptions},
+        docker::{self, ActionOptions, ActionUpdate, BollardApi, FeedOptions, Request},
         ipc,
     },
     state::{
-        LogModel, StoreContext, navigation, store,
+        LogModel, StoreContext,
+        bindings::Requests,
+        navigation, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
     },
     ui::AppWindow,
@@ -69,7 +71,13 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         logs_dir: options.paths.logs_dir(),
     };
 
-    let app = build_window(&config, &context)?;
+    let (request_sender, requests) = unbounded_channel();
+    let send: Requests = Rc::new(move |request| {
+        if request_sender.send(request).is_err() {
+            warn!("the services thread has stopped");
+        }
+    });
+    let app = build_window(&config, &context, &send)?;
     if let Some(page) = options.page {
         app.set_page(navigation::ui_page(page));
     }
@@ -92,6 +100,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             retry_interval: RETRY_INTERVAL,
         },
         &options.docker_pipe,
+        requests,
         ui_sink(&app, context),
     )?;
     wire_callbacks(&app, &commands);
@@ -106,10 +115,14 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     Ok(())
 }
 
-pub fn build_window(config: &Config, context: &StoreContext) -> Result<AppWindow, GuiError> {
+pub fn build_window(
+    config: &Config,
+    context: &StoreContext,
+    requests: &Requests,
+) -> Result<AppWindow, GuiError> {
     let app = AppWindow::new()?;
     app.set_show_gallery(cfg!(debug_assertions));
-    store::bind(&app, config, context);
+    store::bind(&app, config, context, requests);
     if cfg!(debug_assertions) {
         app.set_sample_log_lines(sample_log_lines());
     }
@@ -175,11 +188,13 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
     })
 }
 
-/// Runs the wispd client and the Docker feed on one background thread. The feed follows the
-/// engine state that wispd reports, so it only talks to the Docker API while the engine runs.
+/// Runs the wispd client, the Docker feed and the action service on one background thread. The
+/// feed and the actions follow the engine state that wispd reports, so they only talk to the
+/// Docker API while the engine runs.
 fn spawn_services(
     options: IpcOptions,
     docker_pipe: &str,
+    requests: UnboundedReceiver<Request>,
     sink: Sink,
 ) -> Result<UnboundedSender<Command>, GuiError> {
     let (commands, receiver) = unbounded_channel();
@@ -208,15 +223,37 @@ fn spawn_services(
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
             runtime.block_on(async move {
+                let actions = actions(api.clone(), requests, running.clone(), sink.clone());
                 let feed = async move {
                     if let Some(api) = api {
                         docker::feed::run(api, FeedOptions::default(), running, sink).await;
                     }
                 };
-                tokio::join!(ipc::run(options, receiver, ipc_sink), feed);
+                tokio::join!(ipc::run(options, receiver, ipc_sink), feed, actions);
             });
         })?;
     Ok(commands)
+}
+
+async fn actions(
+    api: Option<BollardApi>,
+    mut requests: UnboundedReceiver<Request>,
+    running: watch::Receiver<bool>,
+    sink: Sink,
+) {
+    match api {
+        Some(api) => {
+            docker::actions::run(api, ActionOptions::default(), requests, running, sink).await;
+        }
+        None => {
+            while requests.recv().await.is_some() {
+                sink(Update::Action(ActionUpdate::Failed {
+                    title: "The Docker API is not available".to_owned(),
+                    message: "See the GUI log for details.".to_owned(),
+                }));
+            }
+        }
+    }
 }
 
 fn wire_callbacks(app: &AppWindow, commands: &UnboundedSender<Command>) {

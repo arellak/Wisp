@@ -1,0 +1,60 @@
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component TagDialog inherits Dialog {
+    in property <string> source;
+    pure callback check(target: string) -> string;
+    callback tag(target: string);
+    callback closed();
+
+    property <string> target;
+    property <string> error;
+
+    function submit() {
+        root.error = root.check(root.target);
+        if root.error == "" {
+            root.tag(root.target);
+        }
+    }
+
+    title: "Tag " + root.source;
+    description: "Add another name for this image, as docker tag does.";
+    cancelled => {
+        root.closed();
+    }
+
+    TextField {
+        label: "New tag";
+        placeholder: "registry.example.com/team/app:1.0";
+        mono: true;
+        error: root.error;
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.target = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Tag";
+            kind: ButtonKind.primary;
+            enabled: root.target != "";
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+}

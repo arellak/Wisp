@@ -124,6 +124,7 @@ fn container(id: &str, state: ContainerState) -> Container {
         id: id.to_owned(),
         name: id.to_owned(),
         image: "alpine".to_owned(),
+        image_id: "sha256:alpine".to_owned(),
         state,
         status: state.label().to_owned(),
         created: 0,

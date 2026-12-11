@@ -1,14 +1,24 @@
+import { Theme } from "../theme.slint";
 import { ColumnDef, ContainerRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
+import { Icon, Icons } from "icon.slint";
+import { PortLinks } from "port-links.slint";
 import { StatusCell } from "status-cell.slint";
 
 export component ContainerCells inherits HorizontalLayout {
     in property <ContainerRow> item;
     in property <[ColumnDef]> columns;
+    in property <bool> indent;
+    callback open-link(url: string);
 
-    TextCell {
+    HorizontalLayout {
         width: root.columns[0].width;
-        text: root.item.name;
+        if root.indent: Rectangle {
+            width: Theme.space-xl;
+        }
+        TextCell {
+            text: root.item.name;
+        }
     }
     TextCell {
         width: root.columns[1].width;
@@ -20,14 +30,53 @@ export component ContainerCells inherits HorizontalLayout {
         text: root.item.state;
         tone: root.item.tone;
     }
-    TextCell {
+    PortLinks {
         width: root.columns[3].width;
-        text: root.item.status;
-        muted: true;
+        ports: root.item.ports;
+        open(url) => {
+            root.open-link(url);
+        }
     }
     TextCell {
         width: root.columns[4].width;
-        text: root.item.ports;
-        mono: true;
+        text: root.item.created;
+        muted: true;
+    }
+}
+
+export component ContainerGroupCells inherits HorizontalLayout {
+    in property <ContainerRow> item;
+    in property <[ColumnDef]> columns;
+
+    HorizontalLayout {
+        width: root.columns[0].width + root.columns[1].width;
+        padding-left: Theme.space-s;
+        spacing: Theme.space-xs;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: root.item.expanded ? Icons.chevron-down : Icons.chevron-right;
+                color: Theme.fg-muted;
+                size: 14px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: Icons.compose;
+                color: Theme.fg-muted;
+                size: 14px;
+            }
+        }
+        TextCell {
+            text: root.item.name + "  ·  " + root.item.members;
+            bold: true;
+        }
+    }
+    StatusCell {
+        width: root.columns[2].width;
+        text: root.item.state;
+        tone: root.item.tone;
     }
 }

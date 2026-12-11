@@ -33,6 +33,24 @@ impl ContainerState {
     pub fn is_running(self) -> bool {
         matches!(self, Self::Running | Self::Restarting)
     }
+
+    /// Running, paused and restarting containers count as active: they hold resources.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Restarting | Self::Paused)
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Running => 0,
+            Self::Restarting => 1,
+            Self::Paused => 2,
+            Self::Created => 3,
+            Self::Exited => 4,
+            Self::Dead => 5,
+            Self::Removing => 6,
+            Self::Unknown => 7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +100,7 @@ pub struct Container {
     pub id: String,
     pub name: String,
     pub image: String,
+    pub image_id: String,
     pub state: ContainerState,
     pub status: String,
     pub created: i64,
@@ -105,6 +124,23 @@ pub struct ImageEntry {
     pub tag: String,
     pub created: i64,
     pub size: i64,
+    pub containers: usize,
+}
+
+impl ImageEntry {
+    pub fn is_dangling(&self) -> bool {
+        self.repository == NONE_TAG
+    }
+
+    /// The reference `docker rmi` and `docker run` accept for this row: the tag, or the ID of
+    /// a dangling image.
+    pub fn reference(&self) -> &str {
+        if self.is_dangling() {
+            &self.id
+        } else {
+            &self.key
+        }
+    }
 }
 
 pub const NONE_TAG: &str = "<none>";
@@ -134,11 +170,12 @@ impl Image {
             tag: tag.to_owned(),
             created: self.created,
             size: self.size,
+            containers: 0,
         }
     }
 }
 
-fn split_reference(reference: &str) -> Option<(&str, &str)> {
+pub fn split_reference(reference: &str) -> Option<(&str, &str)> {
     match reference.rsplit_once(':') {
         Some((repository, tag)) if !tag.contains('/') => Some((repository, tag)),
         _ if reference.is_empty() => None,

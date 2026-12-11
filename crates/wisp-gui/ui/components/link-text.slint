@@ -1,0 +1,44 @@
+import { Theme } from "../theme.slint";
+
+export component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <bool> mono;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-width: label.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: AccessibleRole.button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.text;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    label := Text {
+        x: 0;
+        text: root.text;
+        color: !root.enabled ? Theme.fg-muted : touch.has-hover ? Theme.accent-hover : Theme.accent;
+        font-size: root.mono ? Theme.font-size-s : Theme.font-size-m;
+        font-family: root.mono ? Theme.mono-family : Theme.font-family;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+    if root.enabled && touch.has-hover: Rectangle {
+        x: 0;
+        y: (parent.height + label.preferred-height) / 2 - 1px;
+        width: label.preferred-width;
+        height: 1px;
+        background: Theme.accent-hover;
+    }
+}

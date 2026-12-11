@@ -38,6 +38,7 @@ wisp-ipc.workspace = true
 slint-build = "~1.19"
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

@@ -15,7 +15,7 @@ use wisp_ipc::{
 };
 
 use crate::{
-    services::daemon::DaemonLauncher,
+    services::{daemon::DaemonLauncher, docker::ActionUpdate},
     state::{
         Connection, Offline, OfflineReason,
         resources::{Change, FeedStatus},
@@ -63,6 +63,7 @@ pub enum Update {
     Feed(FeedStatus),
     Resources(Vec<Change>),
     Show(ShowGui),
+    Action(ActionUpdate),
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;

@@ -1,0 +1,80 @@
+import { Theme } from "../theme.slint";
+import { Icon, Icons } from "icon.slint";
+
+export component Checkbox inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(checked: bool);
+
+    height: Theme.control-height;
+    min-width: layout.min-width;
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : 0.55;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.toggle();
+    }
+
+    function toggle() {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+
+    forward-focus: focus;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            root.toggle();
+        }
+    }
+
+    layout := HorizontalLayout {
+        spacing: Theme.space-s;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: Theme.radius-s;
+                border-width: root.checked ? 0px : 1px;
+                border-color: focus.has-focus || touch.has-hover ? Theme.accent : Theme.border;
+                background: root.checked ? Theme.accent : Theme.surface-raised;
+
+                if root.checked: Icon {
+                    data: Icons.check;
+                    color: Theme.fg-on-accent;
+                    size: 14px;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}

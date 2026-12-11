@@ -81,11 +81,15 @@ export component DataTableHeader inherits Rectangle {
 export component DataTableRow inherits Rectangle {
     in property <int> index;
     in property <bool> selected;
+    in property <bool> focused;
+    in property <bool> header;
     in property <string> label;
     callback clicked(index: int, ctrl: bool, shift: bool);
 
     height: Theme.table-row-height;
-    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : mod(index, 2) == 1 ? Theme.row-alt : Theme.bg;
+    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : header ? Theme.surface : mod(index, 2) == 1 ? Theme.row-alt : Theme.bg;
+    border-width: focused ? 1px : 0px;
+    border-color: Theme.accent;
     accessible-role: AccessibleRole.list-item;
     accessible-label: root.label;
     accessible-item-selectable: true;
@@ -110,6 +114,7 @@ export component TextCell inherits Rectangle {
     in property <string> text;
     in property <bool> muted;
     in property <bool> mono;
+    in property <bool> bold;
 
     HorizontalLayout {
         padding-left: Theme.space-m;
@@ -120,6 +125,7 @@ export component TextCell inherits Rectangle {
             color: root.muted ? Theme.fg-muted : Theme.fg;
             font-size: root.mono ? Theme.font-size-s : Theme.font-size-m;
             font-family: root.mono ? Theme.mono-family : Theme.font-family;
+            font-weight: root.bold ? Theme.weight-semibold : Theme.weight-regular;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: AccessibleRole.none;

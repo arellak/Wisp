@@ -1,0 +1,54 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind, PruneEstimate, PruneScope } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { SegmentedControl } from "segmented-control.slint";
+
+export component PruneDialog inherits Dialog {
+    in property <PruneEstimate> estimate;
+    callback prune(scope: PruneScope);
+    callback closed();
+
+    property <int> choice: 0;
+    property <int> images: root.choice == 0 ? root.estimate.dangling-count : root.estimate.unused-count;
+    property <string> size: root.choice == 0 ? root.estimate.dangling-size : root.estimate.unused-size;
+
+    title: "Prune images";
+    description: "Remove images to free disk space. Images that containers use are kept.";
+    cancelled => {
+        root.closed();
+    }
+
+    SegmentedControl {
+        label: "Images to remove";
+        options: ["Dangling images", "All unused images"];
+        current: root.choice;
+        selected(index) => {
+            root.choice = index;
+        }
+    }
+    Text {
+        text: root.images == 0 ? "Nothing to remove."
+            : root.images + (root.images == 1 ? " image, " : " images, ") + "up to " + root.size + " to reclaim.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Prune";
+            kind: ButtonKind.danger;
+            enabled: root.images > 0;
+            clicked => {
+                root.prune(root.choice == 0 ? PruneScope.dangling : PruneScope.unused);
+            }
+        }
+    }
+}

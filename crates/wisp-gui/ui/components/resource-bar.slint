@@ -1,4 +1,5 @@
 import { Theme, StatusTone } from "../theme.slint";
+import { ProgressBar } from "progress-bar.slint";
 
 export component ResourceBar inherits VerticalLayout {
     in property <string> label;
@@ -28,16 +29,9 @@ export component ResourceBar inherits VerticalLayout {
             accessible-role: AccessibleRole.none;
         }
     }
-    track := Rectangle {
-        height: 6px;
-        border-radius: 3px;
-        background: Theme.track;
-
-        Rectangle {
-            x: 0;
-            width: track.width * clamp(root.fraction, 0, 1);
-            border-radius: 3px;
-            background: Theme.tone-color(root.tone);
-        }
+    ProgressBar {
+        fraction: root.fraction;
+        tone: root.tone;
+        accessible-role: AccessibleRole.none;
     }
 }

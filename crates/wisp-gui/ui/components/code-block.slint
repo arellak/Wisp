@@ -1,0 +1,29 @@
+import { Theme } from "../theme.slint";
+
+export component CodeBlock inherits Rectangle {
+    in property <string> text;
+    in property <bool> error;
+    in property <string> label;
+
+    min-height: input.preferred-height + 2 * Theme.space-s;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: root.error ? Theme.danger : Theme.border;
+    background: Theme.surface;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label;
+    accessible-value: root.text;
+
+    input := TextInput {
+        x: Theme.space-s;
+        y: Theme.space-s;
+        width: parent.width - 2 * Theme.space-s;
+        text: root.text;
+        read-only: true;
+        wrap: word-wrap;
+        color: root.error ? Theme.danger : Theme.fg;
+        font-family: root.error ? Theme.font-family : Theme.mono-family;
+        font-size: root.error ? Theme.font-size-s : Theme.mono-size;
+        accessible-role: AccessibleRole.none;
+    }
+}

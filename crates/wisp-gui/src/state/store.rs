@@ -4,18 +4,20 @@ use slint::{Model, ModelRc, VecModel};
 use wisp_core::{Config, config::Theme};
 
 use crate::{
-    services::Update,
+    services::{Update, docker::ActionUpdate, docker::control::ImageDetail},
     state::{
         Connection,
+        bindings::{self, Requests},
         connection::engine_status,
         details::{self, Diagnostics},
         logs::{self, LogModel},
         navigation,
-        resources::{Change, FeedStatus, ResourceView, Resources},
+        pull::{PullPhase, PullView},
+        resources::{Change, FeedStatus, Resources, format},
     },
     ui::{
-        AppWindow, FeedPhase, KeyValue, ResourceFeed, ResourceKind, StatusTone, ThemePreference,
-        ToastData,
+        self, AppWindow, FeedPhase, KeyValue, ResourceFeed, StatusTone, ThemePreference,
+        ToastAction, ToastData,
     },
 };
 
@@ -44,11 +46,11 @@ pub fn theme_preference(theme: Theme) -> ThemePreference {
     }
 }
 
-fn model(items: Vec<KeyValue>) -> ModelRc<KeyValue> {
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
-pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext) {
+pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: &Requests) {
     app.set_app_version(wisp_core::VERSION.into());
     app.invoke_apply_theme(theme_preference(config.ui.theme));
     app.set_about(model(details::about()));
@@ -56,50 +58,35 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext) {
     app.set_log_lines(ModelRc::from(Rc::new(LogModel::new(
         logs::DEFAULT_CAPACITY,
     ))));
-    bind_resources(app, Resources::default());
+    bind_resources(app, &Resources::default());
+    bindings::bind_lists(app);
+    bindings::bind_actions(app, requests);
     render(app, &Connection::Connecting, context);
 }
 
-fn bind_resources(app: &AppWindow, resources: Resources) {
+fn bind_resources(app: &AppWindow, resources: &Resources) {
     app.set_containers(ModelRc::from(resources.containers.clone()));
     app.set_images(ModelRc::from(resources.images.clone()));
     app.set_volumes(ModelRc::from(resources.volumes.clone()));
     app.set_networks(ModelRc::from(resources.networks.clone()));
     app.set_compose_projects(ModelRc::from(resources.projects.clone()));
-    app.on_resource_clicked(move |kind, row, ctrl, shift| {
-        let Ok(row) = usize::try_from(row) else {
-            return;
-        };
-        match kind {
-            ResourceKind::Containers => resources.containers.click(row, ctrl, shift),
-            ResourceKind::Images => resources.images.click(row, ctrl, shift),
-            ResourceKind::Volumes => resources.volumes.click(row, ctrl, shift),
-            ResourceKind::Networks => resources.networks.click(row, ctrl, shift),
-            ResourceKind::Compose => resources.projects.click(row, ctrl, shift),
-        }
-    });
+    let filter = |show_all| ui::ListFilter {
+        search: "".into(),
+        show_all,
+        grouped: false,
+    };
+    app.set_container_filter(filter(resources.containers.show_all()));
+    app.set_image_filter(filter(resources.images.show_all()));
+    bindings::sync(app, &resources.view());
 }
 
 fn apply_resources(app: &AppWindow, changes: Vec<Change>) {
-    let (containers, images, volumes, networks, projects) = (
-        app.get_containers(),
-        app.get_images(),
-        app.get_volumes(),
-        app.get_networks(),
-        app.get_compose_projects(),
-    );
-    let view = (|| {
-        Some(ResourceView {
-            containers: containers.as_any().downcast_ref()?,
-            images: images.as_any().downcast_ref()?,
-            volumes: volumes.as_any().downcast_ref()?,
-            networks: networks.as_any().downcast_ref()?,
-            projects: projects.as_any().downcast_ref()?,
-        })
-    })();
-    match view {
-        Some(view) => view.apply_all(changes),
-        None => tracing::warn!("the resource models are not bound"),
+    let applied = bindings::view(app, |view| {
+        view.apply_all(changes);
+        bindings::sync(app, &view);
+    });
+    if applied.is_none() {
+        tracing::warn!("the resource models are not bound");
     }
 }
 
@@ -116,14 +103,120 @@ pub fn feed_row(status: &FeedStatus) -> ResourceFeed {
     }
 }
 
+fn toast(tone: StatusTone, title: &str, message: &str, action: ToastAction) -> ToastData {
+    ToastData {
+        tone,
+        title: title.into(),
+        message: message.into(),
+        action,
+    }
+}
+
+pub fn pull_state(view: &PullView) -> ui::PullState {
+    let lines: Vec<ui::PullLine> = view
+        .lines
+        .iter()
+        .map(|line| ui::PullLine {
+            id: line.id.as_deref().unwrap_or_default().into(),
+            status: line.status.as_str().into(),
+            progress: line.progress.as_str().into(),
+            fraction: line.fraction.unwrap_or_default(),
+            has_fraction: line.fraction.is_some(),
+        })
+        .collect();
+    ui::PullState {
+        phase: match view.phase {
+            PullPhase::Running => ui::PullPhase::Running,
+            PullPhase::Done => ui::PullPhase::Done,
+            PullPhase::Failed => ui::PullPhase::Failed,
+            PullPhase::Cancelled => ui::PullPhase::Cancelled,
+        },
+        reference: view.reference.as_str().into(),
+        message: view.message.as_str().into(),
+        lines: model(lines),
+    }
+}
+
+/// `docker history` drops the shell prefix of instructions that do not run anything.
+fn layer_command(created_by: &str) -> String {
+    let command = created_by
+        .strip_prefix("/bin/sh -c #(nop) ")
+        .unwrap_or(created_by);
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn apply_image_detail(app: &AppWindow, reference: &str, detail: Result<ImageDetail, String>) {
+    let mut current = app.get_image_detail();
+    if current.reference != reference {
+        return;
+    }
+    current.loading = false;
+    match detail {
+        Ok(detail) => {
+            let now = format::unix_now();
+            current.layers = model(
+                detail
+                    .layers
+                    .iter()
+                    .map(|layer| ui::ImageLayerRow {
+                        size: format::size(layer.size).into(),
+                        created: format::ago(layer.created, now).into(),
+                        command: layer_command(&layer.created_by).into(),
+                    })
+                    .collect(),
+            );
+            current.labels = model(
+                detail
+                    .labels
+                    .into_iter()
+                    .map(|(key, value)| KeyValue {
+                        key: key.into(),
+                        value: value.into(),
+                    })
+                    .collect(),
+            );
+        }
+        Err(message) => current.error = message.into(),
+    }
+    app.set_image_detail(current);
+}
+
+fn apply_action(app: &AppWindow, update: ActionUpdate) {
+    match update {
+        ActionUpdate::EngineRequired => app.invoke_show_toast(toast(
+            StatusTone::Warning,
+            "The engine is not running",
+            "Start the engine first, then try again.",
+            ToastAction::StartEngine,
+        )),
+        ActionUpdate::Failed { title, message } => app.invoke_show_toast(toast(
+            StatusTone::Danger,
+            &title,
+            &message,
+            ToastAction::None,
+        )),
+        ActionUpdate::Succeeded { title, message } => app.invoke_show_toast(toast(
+            StatusTone::Success,
+            &title,
+            &message,
+            ToastAction::None,
+        )),
+        ActionUpdate::Pull(view) => app.set_pull(pull_state(&view)),
+        ActionUpdate::ImageDetail(reference, detail) => {
+            apply_image_detail(app, &reference, detail);
+        }
+    }
+}
+
 pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
     match update {
         Update::Connection(connection) => render(app, &connection, context),
-        Update::ActionFailed { action, message } => app.invoke_show_toast(ToastData {
-            tone: StatusTone::Danger,
-            title: action.failure_title().into(),
-            message: message.into(),
-        }),
+        Update::ActionFailed { action, message } => app.invoke_show_toast(toast(
+            StatusTone::Danger,
+            action.failure_title(),
+            &message,
+            ToastAction::None,
+        )),
         Update::Log(line) => {
             let lines = app.get_log_lines();
             if let Some(model) = lines.as_any().downcast_ref::<LogModel>() {
@@ -133,6 +226,7 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Feed(status) => app.set_resource_feed(feed_row(&status)),
         Update::Resources(changes) => apply_resources(app, changes),
         Update::Show(request) => navigation::show(app, request),
+        Update::Action(update) => apply_action(app, update),
     }
 }
 
@@ -143,4 +237,21 @@ fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
         connection,
         &context.diagnostics(),
     )));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_commands_read_like_docker_history() {
+        assert_eq!(
+            layer_command("/bin/sh -c #(nop)  CMD [\"nginx\" \"-g\"]"),
+            "CMD [\"nginx\" \"-g\"]",
+        );
+        assert_eq!(
+            layer_command("RUN /bin/sh -c apk add  curl # buildkit"),
+            "RUN /bin/sh -c apk add curl # buildkit",
+        );
+    }
 }

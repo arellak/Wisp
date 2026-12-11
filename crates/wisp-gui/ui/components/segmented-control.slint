@@ -1,0 +1,67 @@
+import { Theme } from "../theme.slint";
+
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <int> index;
+    in property <int> count;
+    callback clicked();
+
+    min-width: label.preferred-width + 2 * Theme.space-m;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-s;
+    background: root.active ? Theme.surface-raised : touch.has-hover ? Theme.hover : transparent;
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.border;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    label := Text {
+        text: root.text;
+        color: root.active ? Theme.fg : Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    in property <string> label;
+    callback selected(index: int);
+
+    height: Theme.control-height;
+    border-radius: Theme.radius-m;
+    background: Theme.surface;
+    accessible-role: AccessibleRole.tab-list;
+    accessible-label: root.label;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for option[i] in root.options: Segment {
+            text: option;
+            index: i;
+            count: root.options.length;
+            active: i == root.current;
+            clicked => {
+                root.selected(i);
+            }
+        }
+    }
+}

@@ -1,0 +1,26 @@
+import { Theme } from "../theme.slint";
+import { PortLink } from "../types.slint";
+import { LinkText } from "link-text.slint";
+
+export component PortLinks inherits Rectangle {
+    in property <[PortLink]> ports;
+    callback open(url: string);
+
+    clip: true;
+
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-s;
+        alignment: start;
+
+        for port in root.ports: LinkText {
+            text: port.label;
+            mono: true;
+            enabled: port.url != "";
+            clicked => {
+                root.open(port.url);
+            }
+        }
+    }
+}

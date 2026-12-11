@@ -1,11 +1,14 @@
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 use super::{
     list::ResourceList,
     types::{Change, ComposeProject, Container, Image, ImageEntry, Network, Scope, Volume},
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Resources {
     pub containers: Rc<ResourceList<Container>>,
     pub images: Rc<ResourceList<ImageEntry>>,
@@ -35,19 +38,72 @@ pub struct ResourceView<'a> {
     pub projects: &'a ResourceList<ComposeProject>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Touched {
+    containers: bool,
+    images: bool,
+}
+
+impl Touched {
+    const NONE: Self = Self {
+        containers: false,
+        images: false,
+    };
+    const CONTAINERS: Self = Self {
+        containers: true,
+        images: false,
+    };
+    const IMAGES: Self = Self {
+        containers: false,
+        images: true,
+    };
+    const BOTH: Self = Self {
+        containers: true,
+        images: true,
+    };
+
+    fn merge(&mut self, other: Self) {
+        self.containers |= other.containers;
+        self.images |= other.images;
+    }
+}
+
 impl ResourceView<'_> {
     pub fn apply_all(&self, changes: impl IntoIterator<Item = Change>) {
-        let mut containers_changed = false;
+        let mut touched = Touched::default();
         for change in changes {
-            containers_changed |= self.apply(change);
+            touched.merge(self.apply(change));
         }
-        if containers_changed {
-            let projects = compose_projects(&self.containers.items());
+        let containers = (touched.containers || touched.images).then(|| self.containers.items());
+        if touched.containers
+            && let Some(containers) = &containers
+        {
+            let projects = compose_projects(containers);
             self.projects.update(|c, ops| c.replace(projects, ops));
+        }
+        if let Some(containers) = &containers {
+            self.count_image_users(containers);
         }
     }
 
-    fn apply(&self, change: Change) -> bool {
+    fn count_image_users(&self, containers: &[Container]) {
+        let mut users: HashMap<&str, usize> = HashMap::new();
+        for container in containers {
+            *users.entry(container.image_id.as_str()).or_default() += 1;
+        }
+        let entries: Vec<ImageEntry> = self
+            .images
+            .items()
+            .into_iter()
+            .map(|mut entry| {
+                entry.containers = users.get(entry.id.as_str()).copied().unwrap_or_default();
+                entry
+            })
+            .collect();
+        self.images.update(|c, ops| c.replace(entries, ops));
+    }
+
+    fn apply(&self, change: Change) -> Touched {
         match change {
             Change::Reset(snapshot) => {
                 let snapshot = *snapshot;
@@ -58,36 +114,36 @@ impl ResourceView<'_> {
                     .update(|c, ops| c.replace(snapshot.volumes, ops));
                 self.networks
                     .update(|c, ops| c.replace(snapshot.networks, ops));
-                true
+                Touched::BOTH
             }
             Change::Clear => {
                 self.containers.update(|c, ops| c.clear(ops));
                 self.images.update(|c, ops| c.clear(ops));
                 self.volumes.update(|c, ops| c.clear(ops));
                 self.networks.update(|c, ops| c.clear(ops));
-                true
+                Touched::CONTAINERS
             }
             Change::ContainerState { id, state } => match self.containers.get(&id) {
                 Some(mut container) if container.state != state => {
                     container.state = state;
                     container.status = state.label().to_owned();
                     self.containers.update(|c, ops| c.upsert(container, ops));
-                    true
+                    Touched::CONTAINERS
                 }
-                _ => false,
+                _ => Touched::NONE,
             },
             Change::ContainerRemoved(id) => {
                 self.containers.update(|c, ops| {
                     c.remove(&id, ops);
                 });
-                true
+                Touched::CONTAINERS
             }
             Change::Containers {
                 scope: Scope::All,
                 items,
             } => {
                 self.containers.update(|c, ops| c.replace(items, ops));
-                true
+                Touched::CONTAINERS
             }
             Change::Containers {
                 scope: Scope::Ids(ids),
@@ -101,31 +157,31 @@ impl ResourceView<'_> {
                         c.upsert(item, ops);
                     }
                 });
-                true
+                Touched::CONTAINERS
             }
             Change::Images(images) => {
                 self.set_images(&images);
-                false
+                Touched::IMAGES
             }
             Change::Volumes(volumes) => {
                 self.volumes.update(|c, ops| c.replace(volumes, ops));
-                false
+                Touched::NONE
             }
             Change::VolumeRemoved(name) => {
                 self.volumes.update(|c, ops| {
                     c.remove(&name, ops);
                 });
-                false
+                Touched::NONE
             }
             Change::Networks(networks) => {
                 self.networks.update(|c, ops| c.replace(networks, ops));
-                false
+                Touched::NONE
             }
             Change::NetworkRemoved(id) => {
                 self.networks.update(|c, ops| {
                     c.remove(&id, ops);
                 });
-                false
+                Touched::NONE
             }
         }
     }

@@ -33,7 +33,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// engine answers in its own API version.
 #[derive(Debug, Clone)]
 pub struct BollardApi {
-    docker: Docker,
+    pub(super) docker: Docker,
 }
 
 impl BollardApi {
@@ -137,6 +137,7 @@ fn container(summary: ContainerSummary) -> Option<Container> {
         id: summary.id?,
         name,
         image: summary.image.unwrap_or_default(),
+        image_id: summary.image_id.unwrap_or_default(),
         state: summary
             .state
             .map_or(ContainerState::Unknown, container_state),

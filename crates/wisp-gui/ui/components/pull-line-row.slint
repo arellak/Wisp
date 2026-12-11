@@ -1,0 +1,52 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { PullLine } from "../types.slint";
+import { ProgressBar } from "progress-bar.slint";
+
+export component PullLineRow inherits HorizontalLayout {
+    in property <PullLine> line;
+
+    property <bool> complete: root.line.status == "Pull complete" || root.line.status == "Already exists" || root.line.status == "Download complete";
+
+    height: 22px;
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: (root.line.id != "" ? root.line.id + ": " : "") + root.line.status + " " + root.line.progress;
+
+    if root.line.id != "": Text {
+        width: 120px;
+        text: root.line.id;
+        color: Theme.fg-muted;
+        font-family: Theme.mono-family;
+        font-size: Theme.mono-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.line.status;
+        color: root.complete ? Theme.success : Theme.fg;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    if root.line.has-fraction: VerticalLayout {
+        width: 96px;
+        alignment: center;
+        ProgressBar {
+            fraction: root.line.fraction;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    if root.line.progress != "": Text {
+        width: 130px;
+        text: root.line.progress;
+        color: Theme.fg-muted;
+        font-family: Theme.mono-family;
+        font-size: Theme.font-size-s;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}

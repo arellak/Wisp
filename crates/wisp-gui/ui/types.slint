@@ -34,10 +34,13 @@ export struct KeyValue {
     value: string,
 }
 
+export enum ToastAction { none, start-engine }
+
 export struct ToastData {
     tone: StatusTone,
     title: string,
     message: string,
+    action: ToastAction,
 }
 
 export struct LogSpan {
@@ -62,6 +65,31 @@ export struct ResourceFeed {
     message: string,
 }
 
+export enum ListKey { up, down, page-up, page-down, home, end, select-all, clear, activate, delete }
+
+export struct SortState {
+    column: int,
+    ascending: bool,
+}
+
+export struct ListFilter {
+    search: string,
+    show-all: bool,
+    grouped: bool,
+}
+
+export struct ListStats {
+    total: int,
+    shown: int,
+    active: int,
+    summary: string,
+}
+
+export struct PortLink {
+    label: string,
+    url: string,
+}
+
 export struct ContainerRow {
     id: string,
     name: string,
@@ -69,9 +97,27 @@ export struct ContainerRow {
     state: string,
     tone: StatusTone,
     status: string,
-    ports: string,
+    created: string,
+    ports: [PortLink],
     project: string,
     selected: bool,
+    group: bool,
+    expanded: bool,
+    nested: bool,
+    members: string,
+}
+
+export enum ContainerOp { start, stop, restart, pause, unpause }
+
+export struct ContainerSelection {
+    count: int,
+    names: string,
+    can-start: bool,
+    can-stop: bool,
+    can-restart: bool,
+    can-pause: bool,
+    can-unpause: bool,
+    can-remove: bool,
 }
 
 export struct ImageRow {
@@ -81,7 +127,74 @@ export struct ImageRow {
     short-id: string,
     created: string,
     size: string,
+    in-use: string,
+    in-use-tone: StatusTone,
     selected: bool,
+}
+
+export struct ImageSelection {
+    count: int,
+    names: string,
+    reference: string,
+    in-use: int,
+}
+
+export struct PruneEstimate {
+    dangling-count: int,
+    dangling-size: string,
+    unused-count: int,
+    unused-size: string,
+}
+
+export enum PruneScope { dangling, unused }
+
+export enum PullPhase { idle, running, done, failed, cancelled }
+
+export struct PullLine {
+    id: string,
+    status: string,
+    progress: string,
+    fraction: float,
+    has-fraction: bool,
+}
+
+export struct PullState {
+    phase: PullPhase,
+    reference: string,
+    message: string,
+    lines: [PullLine],
+}
+
+export enum RestartChoice { no, always, unless-stopped, on-failure }
+
+export struct RunForm {
+    image: string,
+    name: string,
+    ports: string,
+    env: string,
+    volumes: string,
+    restart: RestartChoice,
+}
+
+export struct RunPreview {
+    command: string,
+    error: string,
+}
+
+export struct ImageLayerRow {
+    size: string,
+    created: string,
+    command: string,
+}
+
+export struct ImageDetail {
+    reference: string,
+    id: string,
+    loading: bool,
+    error: string,
+    layers: [ImageLayerRow],
+    labels: [KeyValue],
+    containers: [KeyValue],
 }
 
 export struct VolumeRow {

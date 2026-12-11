@@ -1,5 +1,6 @@
 import { Theme, StatusTone } from "../theme.slint";
-import { ToastData } from "../types.slint";
+import { ButtonKind, ToastAction, ToastData } from "../types.slint";
+import { Button } from "button.slint";
 import { Icon, Icons } from "icon.slint";
 import { IconButton } from "icon-button.slint";
 
@@ -8,6 +9,7 @@ export component Toast inherits Rectangle {
     in property <duration> timeout: 6s;
     in property <bool> auto-dismiss: true;
     callback dismissed();
+    callback action(action: ToastAction);
 
     width: 360px;
     height: layout.preferred-height;
@@ -24,7 +26,7 @@ export component Toast inherits Rectangle {
 
     Timer {
         interval: root.timeout;
-        running: root.auto-dismiss;
+        running: root.auto-dismiss && root.data.action == ToastAction.none;
         triggered => {
             root.dismissed();
         }
@@ -70,6 +72,18 @@ export component Toast inherits Rectangle {
                 font-size: Theme.font-size-s;
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.none;
+            }
+            if root.data.action == ToastAction.start-engine: HorizontalLayout {
+                alignment: start;
+                padding-top: Theme.space-xs;
+                Button {
+                    text: "Start engine";
+                    icon: Icons.play;
+                    kind: ButtonKind.primary;
+                    clicked => {
+                        root.action(root.data.action);
+                    }
+                }
             }
         }
         VerticalLayout {

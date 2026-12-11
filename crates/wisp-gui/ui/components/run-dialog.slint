@@ -1,0 +1,115 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind, RestartChoice, RunForm, RunPreview } from "../types.slint";
+import { Button } from "button.slint";
+import { CodeBlock } from "code-block.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { SegmentedControl } from "segmented-control.slint";
+import { TextField } from "text-field.slint";
+
+export component RunDialog inherits Dialog {
+    in property <string> image;
+    pure callback preview(form: RunForm) -> RunPreview;
+    callback run(form: RunForm);
+    callback closed();
+
+    property <RunForm> form: { image: root.image, restart: RestartChoice.no };
+    property <int> restart-index: 0;
+    property <RunPreview> result: root.preview(root.form);
+
+    title: "Run " + root.image;
+    card-width: 600px;
+    cancelled => {
+        root.closed();
+    }
+
+    TextField {
+        label: "Container name";
+        placeholder: "Optional; Docker picks one otherwise";
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.form.name = text;
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        TextField {
+            label: "Ports";
+            placeholder: "8080:80";
+            hint: "host:container, one per line";
+            multiline: true;
+            mono: true;
+            lines: 2;
+            edited(text) => {
+                root.form.ports = text;
+            }
+        }
+        TextField {
+            label: "Volumes";
+            placeholder: "C:\\data:/data";
+            hint: "source:/path or name:/path";
+            multiline: true;
+            mono: true;
+            lines: 2;
+            edited(text) => {
+                root.form.volumes = text;
+            }
+        }
+    }
+    TextField {
+        label: "Environment";
+        placeholder: "KEY=value";
+        hint: "One variable per line";
+        multiline: true;
+        mono: true;
+        lines: 2;
+        edited(text) => {
+            root.form.env = text;
+        }
+    }
+    VerticalLayout {
+        spacing: Theme.space-xs;
+        Text {
+            text: "Restart policy";
+            color: Theme.fg;
+            font-size: Theme.font-size-s;
+            font-weight: Theme.weight-semibold;
+            accessible-role: AccessibleRole.none;
+        }
+        SegmentedControl {
+            label: "Restart policy";
+            options: ["No", "Always", "Unless stopped", "On failure"];
+            current: root.restart-index;
+            selected(index) => {
+                root.restart-index = index;
+                root.form.restart = index == 1 ? RestartChoice.always
+                    : index == 2 ? RestartChoice.unless-stopped
+                    : index == 3 ? RestartChoice.on-failure
+                    : RestartChoice.no;
+            }
+        }
+    }
+    CodeBlock {
+        label: "Equivalent command";
+        text: root.result.error != "" ? root.result.error : root.result.command;
+        error: root.result.error != "";
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.closed();
+            }
+        }
+        Button {
+            text: "Run";
+            icon: "";
+            kind: ButtonKind.primary;
+            enabled: root.result.error == "";
+            clicked => {
+                root.run(root.form);
+            }
+        }
+    }
+}

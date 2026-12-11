@@ -1,12 +1,15 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, rc::Rc};
+
+use slint::{ModelRc, VecModel};
 
 use super::{
     collection::Keyed,
     format,
     list::Resource,
+    query::{ContainerColumn, ImageColumn, NameColumn, contains},
     types::{ComposeProject, Container, ContainerState, ImageEntry, Network, Volume},
 };
-use crate::ui::{ComposeRow, ContainerRow, ImageRow, NetworkRow, StatusTone, VolumeRow};
+use crate::ui::{ComposeRow, ContainerRow, ImageRow, NetworkRow, PortLink, StatusTone, VolumeRow};
 
 fn by_name(a: &str, b: &str) -> Ordering {
     a.to_lowercase()
@@ -26,6 +29,17 @@ pub fn state_tone(state: ContainerState) -> StatusTone {
     }
 }
 
+fn port_links(container: &Container) -> ModelRc<PortLink> {
+    let links: Vec<PortLink> = format::port_links(&container.ports)
+        .into_iter()
+        .map(|link| PortLink {
+            label: link.label.into(),
+            url: link.url.unwrap_or_default().into(),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(links)))
+}
+
 impl Keyed for Container {
     fn key(&self) -> &str {
         &self.id
@@ -36,8 +50,21 @@ impl Keyed for Container {
     }
 }
 
+impl Container {
+    pub fn project(&self) -> Option<&str> {
+        self.compose
+            .as_ref()
+            .map(|compose| compose.project.as_str())
+    }
+
+    fn first_public_port(&self) -> Option<u16> {
+        self.ports.iter().filter_map(|port| port.public).min()
+    }
+}
+
 impl Resource for Container {
     type Row = ContainerRow;
+    type Column = ContainerColumn;
 
     fn row(&self, selected: bool) -> ContainerRow {
         ContainerRow {
@@ -47,15 +74,67 @@ impl Resource for Container {
             state: self.state.label().into(),
             tone: state_tone(self.state),
             status: self.status.as_str().into(),
-            ports: format::ports(&self.ports).into(),
-            project: self
-                .compose
-                .as_ref()
-                .map(|compose| compose.project.as_str())
-                .unwrap_or_default()
-                .into(),
+            created: format::ago(self.created, format::unix_now()).into(),
+            ports: port_links(self),
+            project: self.project().unwrap_or_default().into(),
             selected,
+            group: false,
+            expanded: false,
+            nested: self.compose.is_some(),
+            members: Default::default(),
         }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        contains(&self.name, needle)
+            || contains(&self.image, needle)
+            || self.id.starts_with(needle)
+            || self
+                .project()
+                .is_some_and(|project| contains(project, needle))
+    }
+
+    fn compare_by(&self, other: &Self, column: ContainerColumn) -> Ordering {
+        match column {
+            ContainerColumn::Name => by_name(&self.name, &other.name),
+            ContainerColumn::Image => by_name(&self.image, &other.image),
+            ContainerColumn::State => self.state.rank().cmp(&other.state.rank()),
+            ContainerColumn::Ports => match (self.first_public_port(), other.first_public_port()) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
+            ContainerColumn::Created => self.created.cmp(&other.created),
+        }
+    }
+
+    fn hidden_by_default(&self) -> bool {
+        !self.state.is_active()
+    }
+
+    fn group(&self) -> Option<&str> {
+        self.project()
+    }
+
+    fn group_row(name: &str, members: &[&Self], expanded: bool) -> Option<ContainerRow> {
+        let project = ComposeProject {
+            name: name.to_owned(),
+            running: members.iter().filter(|c| c.state.is_running()).count(),
+            total: members.len(),
+            config_files: String::new(),
+        };
+        let (state, tone) = project.status();
+        Some(ContainerRow {
+            name: name.into(),
+            state: state.into(),
+            tone,
+            project: name.into(),
+            group: true,
+            expanded,
+            members: project.count_label().into(),
+            ..ContainerRow::default()
+        })
     }
 }
 
@@ -71,10 +150,21 @@ impl Keyed for ImageEntry {
     }
 }
 
+pub fn usage(containers: usize) -> (String, StatusTone) {
+    match containers {
+        0 => ("Unused".to_owned(), StatusTone::Neutral),
+        1 => ("In use".to_owned(), StatusTone::Success),
+        n => (format!("In use ({n})"), StatusTone::Success),
+    }
+}
+
 impl Resource for ImageEntry {
     type Row = ImageRow;
+    type Column = ImageColumn;
+    const SHOW_ALL_BY_DEFAULT: bool = false;
 
     fn row(&self, selected: bool) -> ImageRow {
+        let (in_use, in_use_tone) = usage(self.containers);
         ImageRow {
             id: self.id.as_str().into(),
             repository: self.repository.as_str().into(),
@@ -82,8 +172,33 @@ impl Resource for ImageEntry {
             short_id: format::short_id(&self.id).into(),
             created: format::ago(self.created, format::unix_now()).into(),
             size: format::size(self.size).into(),
+            in_use: in_use.into(),
+            in_use_tone,
             selected,
         }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        contains(&self.repository, needle)
+            || contains(&self.tag, needle)
+            || format::short_id(&self.id).starts_with(needle)
+    }
+
+    fn compare_by(&self, other: &Self, column: ImageColumn) -> Ordering {
+        match column {
+            ImageColumn::Repository => {
+                by_name(&self.repository, &other.repository).then_with(|| self.tag.cmp(&other.tag))
+            }
+            ImageColumn::Tag => self.tag.cmp(&other.tag),
+            ImageColumn::Id => self.id.cmp(&other.id),
+            ImageColumn::InUse => self.containers.cmp(&other.containers),
+            ImageColumn::Created => self.created.cmp(&other.created),
+            ImageColumn::Size => self.size.cmp(&other.size),
+        }
+    }
+
+    fn hidden_by_default(&self) -> bool {
+        self.is_dangling()
     }
 }
 
@@ -99,6 +214,7 @@ impl Keyed for Volume {
 
 impl Resource for Volume {
     type Row = VolumeRow;
+    type Column = NameColumn;
 
     fn row(&self, selected: bool) -> VolumeRow {
         VolumeRow {
@@ -107,6 +223,18 @@ impl Resource for Volume {
             project: self.project.as_deref().unwrap_or_default().into(),
             selected,
         }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        contains(&self.name, needle)
+            || self
+                .project
+                .as_deref()
+                .is_some_and(|project| contains(project, needle))
+    }
+
+    fn compare_by(&self, other: &Self, _column: NameColumn) -> Ordering {
+        by_name(&self.name, &other.name)
     }
 }
 
@@ -122,6 +250,7 @@ impl Keyed for Network {
 
 impl Resource for Network {
     type Row = NetworkRow;
+    type Column = NameColumn;
 
     fn row(&self, selected: bool) -> NetworkRow {
         NetworkRow {
@@ -133,6 +262,19 @@ impl Resource for Network {
             selected,
         }
     }
+
+    fn matches(&self, needle: &str) -> bool {
+        contains(&self.name, needle)
+            || contains(&self.driver, needle)
+            || self
+                .project
+                .as_deref()
+                .is_some_and(|project| contains(project, needle))
+    }
+
+    fn compare_by(&self, other: &Self, _column: NameColumn) -> Ordering {
+        by_name(&self.name, &other.name)
+    }
 }
 
 impl ComposeProject {
@@ -142,6 +284,11 @@ impl ComposeProject {
             n if n == self.total => ("Running".to_owned(), StatusTone::Success),
             n => (format!("Running ({n}/{})", self.total), StatusTone::Warning),
         }
+    }
+
+    pub fn count_label(&self) -> String {
+        let plural = if self.total == 1 { "" } else { "s" };
+        format!("{} container{plural}", self.total)
     }
 }
 
@@ -157,17 +304,25 @@ impl Keyed for ComposeProject {
 
 impl Resource for ComposeProject {
     type Row = ComposeRow;
+    type Column = NameColumn;
 
     fn row(&self, selected: bool) -> ComposeRow {
         let (status, tone) = self.status();
-        let plural = if self.total == 1 { "" } else { "s" };
         ComposeRow {
             name: self.name.as_str().into(),
             status: status.into(),
             tone,
-            containers: format!("{} container{plural}", self.total).into(),
+            containers: self.count_label().into(),
             config_files: self.config_files.as_str().into(),
             selected,
         }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        contains(&self.name, needle) || contains(&self.config_files, needle)
+    }
+
+    fn compare_by(&self, other: &Self, _column: NameColumn) -> Ordering {
+        by_name(&self.name, &other.name)
     }
 }

@@ -1,0 +1,135 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, StatusTone } from "../theme.slint";
+import { ButtonKind, PullPhase, PullState } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { PullLineRow } from "pull-line-row.slint";
+import { StatusBadge } from "status-badge.slint";
+import { TextField } from "text-field.slint";
+
+export component PullDialog inherits Dialog {
+    in property <PullState> pull;
+    pure callback check(reference: string) -> string;
+    callback start(reference: string);
+    callback cancel-pull();
+    callback closed();
+
+    property <string> reference;
+    property <string> error;
+    property <bool> started: root.pull.phase == PullPhase.running;
+    property <bool> busy: root.pull.phase == PullPhase.running;
+
+    function submit() {
+        root.error = root.check(root.reference);
+        if root.error == "" {
+            root.started = true;
+            root.start(root.reference);
+        }
+    }
+
+    title: "Pull an image";
+    description: root.started ? "" : "Download an image from its registry, as docker pull does.";
+    card-width: 640px;
+    cancelled => {
+        if root.busy {
+            root.cancel-pull();
+        } else {
+            root.closed();
+        }
+    }
+
+    if !root.started: TextField {
+        label: "Image";
+        placeholder: "nginx:latest";
+        mono: true;
+        error: root.error;
+        hint: "Without a tag, latest is pulled.";
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            root.reference = text;
+            root.error = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    if root.started: HorizontalLayout {
+        spacing: Theme.space-s;
+        Text {
+            horizontal-stretch: 1;
+            text: root.pull.reference;
+            color: Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        StatusBadge {
+            text: root.pull.phase == PullPhase.running ? "Pulling"
+                : root.pull.phase == PullPhase.done ? "Done"
+                : root.pull.phase == PullPhase.cancelled ? "Cancelled"
+                : "Failed";
+            tone: root.pull.phase == PullPhase.running ? StatusTone.info
+                : root.pull.phase == PullPhase.done ? StatusTone.success
+                : root.pull.phase == PullPhase.cancelled ? StatusTone.neutral
+                : StatusTone.danger;
+        }
+    }
+    if root.started: Rectangle {
+        height: 240px;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg;
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Pull progress";
+
+        ListView {
+            for line in root.pull.lines: HorizontalLayout {
+                padding-left: Theme.space-s;
+                padding-right: Theme.space-s;
+                PullLineRow {
+                    line: line;
+                }
+            }
+        }
+    }
+    if root.started && root.pull.message != "" && root.pull.phase != PullPhase.running: Text {
+        text: root.pull.phase == PullPhase.done ? "Pulled " + root.pull.message : root.pull.message;
+        color: root.pull.phase == PullPhase.failed ? Theme.danger : Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+    }
+    DialogButtons {
+        if root.busy: Button {
+            text: "Cancel pull";
+            clicked => {
+                root.cancel-pull();
+            }
+        }
+        if !root.busy: Button {
+            text: "Close";
+            clicked => {
+                root.closed();
+            }
+        }
+        if root.started && !root.busy: Button {
+            text: "Pull another";
+            clicked => {
+                root.started = false;
+                root.reference = "";
+            }
+        }
+        if !root.started: Button {
+            text: "Pull";
+            kind: ButtonKind.primary;
+            enabled: root.reference != "";
+            clicked => {
+                root.submit();
+            }
+        }
+    }
+}

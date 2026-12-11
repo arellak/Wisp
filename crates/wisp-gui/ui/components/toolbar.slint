@@ -1,0 +1,23 @@
+import { Theme } from "../theme.slint";
+
+export component Toolbar inherits HorizontalLayout {
+    spacing: Theme.space-s;
+    alignment: start;
+    accessible-role: AccessibleRole.groupbox;
+}
+
+export component ToolbarSeparator inherits Rectangle {
+    width: 1px;
+    height: Theme.control-height - 2 * Theme.space-xs;
+    background: Theme.border;
+}
+
+export component ToolbarSpacer inherits Rectangle {
+    horizontal-stretch: 1;
+}
+
+export component ToolbarText inherits Text {
+    color: Theme.fg-muted;
+    font-size: Theme.font-size-s;
+    vertical-alignment: center;
+}

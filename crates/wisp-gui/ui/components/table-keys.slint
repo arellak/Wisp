@@ -1,0 +1,48 @@
+import { ListKey } from "../types.slint";
+
+export component TableKeys inherits FocusScope {
+    callback key(key: ListKey, shift: bool);
+
+    function send(key: ListKey, shift: bool) -> EventResult {
+        root.key(key, shift);
+        return accept;
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.UpArrow {
+            return root.send(ListKey.up, event.modifiers.shift);
+        }
+        if event.text == Key.DownArrow {
+            return root.send(ListKey.down, event.modifiers.shift);
+        }
+        if event.text == Key.PageUp {
+            return root.send(ListKey.page-up, event.modifiers.shift);
+        }
+        if event.text == Key.PageDown {
+            return root.send(ListKey.page-down, event.modifiers.shift);
+        }
+        if event.text == Key.Home {
+            return root.send(ListKey.home, event.modifiers.shift);
+        }
+        if event.text == Key.End {
+            return root.send(ListKey.end, event.modifiers.shift);
+        }
+        if event.modifiers.control && (event.text == "a" || event.text == "A") {
+            return root.send(ListKey.select-all, false);
+        }
+        if event.text == Key.Escape {
+            return root.send(ListKey.clear, false);
+        }
+        if event.text == Key.Return || event.text == " " {
+            return root.send(ListKey.activate, false);
+        }
+        if event.text == Key.Delete {
+            return root.send(ListKey.delete, false);
+        }
+        return reject;
+    }
+
+    VerticalLayout {
+        @children
+    }
+}

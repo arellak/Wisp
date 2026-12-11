@@ -1,40 +1,154 @@
 import { ListView } from "std-widgets.slint";
-import { ContainerRow } from "../types.slint";
-import { ContainerCells } from "../components/container-cells.slint";
+import { ButtonKind, ColumnDef, ContainerOp, ContainerRow, ContainerSelection, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { ContainerCells, ContainerGroupCells } from "../components/container-cells.slint";
+import { ContainerToolbar } from "../components/container-toolbar.slint";
+import { ContainersEmptyState } from "../components/containers-empty.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ResourcePage } from "../components/resource-page.slint";
+import { ResourceTable } from "../components/resource-table.slint";
+import { TableKeys } from "../components/table-keys.slint";
 
-export component ContainersPage inherits ResourcePage {
+export component ContainersPage inherits Rectangle {
+    in property <EngineStatus> engine;
+    in property <ResourceFeed> feed;
     in property <[ContainerRow]> rows;
+    in property <ContainerSelection> selection;
+    in property <ListStats> stats;
+    in property <SortState> sort;
+    in property <ListFilter> filter;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
+    callback key-pressed(key: ListKey, shift: bool) -> int;
+    callback filter-changed(filter: ListFilter);
+    callback sort-requested(column: int);
+    callback action(op: ContainerOp);
+    callback remove(volumes: bool);
+    callback open-link(url: string);
+    callback start-engine();
+    callback show-images();
 
-    title: "Containers";
-    subtitle: "Running and stopped containers";
-    icon: Icons.containers;
-    noun: "containers";
-    columns: [
-        { title: "Name", width: 220px, sortable: true },
-        { title: "Image", width: 220px, sortable: true },
-        { title: "State", width: 130px, sortable: true },
-        { title: "Status", width: 200px, sortable: false },
-        { title: "Ports", width: 180px, sortable: false },
+    property <[ColumnDef]> columns: [
+        { title: "Name", width: 230px, sortable: true },
+        { title: "Image", width: 210px, sortable: true },
+        { title: "State", width: 150px, sortable: true },
+        { title: "Ports", width: 170px, sortable: true },
+        { title: "Created", width: 140px, sortable: true },
     ];
-    count: root.rows.length;
+    property <int> cursor: -1;
+    property <bool> confirm-remove;
+    property <bool> remove-volumes;
 
-    if root.rows.length > 0: ListView {
-        vertical-stretch: 1;
-        for row[i] in root.rows: DataTableRow {
-            index: i;
-            selected: row.selected;
-            label: row.name + ", " + row.state;
-            clicked(index, ctrl, shift) => {
-                root.row-clicked(index, ctrl, shift);
+    ResourcePage {
+        title: "Containers";
+        subtitle: root.stats.summary + (root.selection.count > 0 ? "  ·  " + root.selection.count + " selected" : "");
+        noun: "containers";
+        search: root.filter.search;
+        search-edited(text) => {
+            root.filter-changed({ search: text, show-all: root.filter.show-all, grouped: root.filter.grouped });
+        }
+
+        ContainerToolbar {
+            selection: root.selection;
+            filter: root.filter;
+            engine: root.engine;
+            action(op) => {
+                root.action(op);
             }
-            ContainerCells {
-                item: row;
-                columns: root.columns;
+            remove => {
+                root.confirm-remove = true;
             }
+            filter-changed(filter) => {
+                root.filter-changed(filter);
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        ResourceTable {
+            icon: Icons.containers;
+            noun: "containers";
+            engine: root.engine;
+            feed: root.feed;
+            count: root.rows.length;
+            filtered: root.stats.total > 0;
+            custom-empty: true;
+            columns: root.columns;
+            sort-column: root.sort.column;
+            sort-ascending: root.sort.ascending;
+            sort-requested(column) => {
+                root.sort-requested(column);
+            }
+            start-engine => {
+                root.start-engine();
+            }
+
+            if root.engine.can-stop && root.stats.total == 0 && root.feed.phase == FeedPhase.live: ContainersEmptyState {
+                show-images => {
+                    root.show-images();
+                }
+            }
+            if root.rows.length > 0: keys := TableKeys {
+                vertical-stretch: 1;
+                key(key, shift) => {
+                    if key == ListKey.delete {
+                        root.confirm-remove = root.selection.can-remove;
+                    } else {
+                        root.cursor = root.key-pressed(key, shift);
+                        if root.cursor >= 0 {
+                            list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                        }
+                    }
+                }
+
+                list := ListView {
+                    for row[i] in root.rows: DataTableRow {
+                        index: i;
+                        selected: row.selected;
+                        focused: i == root.cursor && keys.has-focus;
+                        header: row.group;
+                        label: row.group ? "Compose project " + row.name + ", " + row.state : row.name + ", " + row.state;
+                        clicked(index, ctrl, shift) => {
+                            keys.focus();
+                            root.cursor = index;
+                            root.row-clicked(index, ctrl, shift);
+                        }
+                        if row.group: ContainerGroupCells {
+                            item: row;
+                            columns: root.columns;
+                        }
+                        if !row.group: ContainerCells {
+                            item: row;
+                            columns: root.columns;
+                            indent: root.filter.grouped && row.nested;
+                            open-link(url) => {
+                                root.open-link(url);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.confirm-remove: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: root.selection.count == 1 ? "Delete " + root.selection.names + "?" : "Delete " + root.selection.count + " containers?";
+        message: (root.selection.count == 1 ? "" : root.selection.names + ". ") + "Running containers are stopped first. This cannot be undone.";
+        confirm-text: "Delete";
+        confirm-kind: ButtonKind.danger;
+        option-text: "Also remove anonymous volumes";
+        option-checked <=> root.remove-volumes;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.confirm-remove = false;
+            root.remove(root.remove-volumes);
+        }
+        cancelled => {
+            root.confirm-remove = false;
         }
     }
 }

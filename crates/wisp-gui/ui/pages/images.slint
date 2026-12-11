@@ -1,40 +1,254 @@
 import { ListView } from "std-widgets.slint";
-import { ImageRow } from "../types.slint";
-import { ImageCells } from "../components/image-cells.slint";
+import { ButtonKind, ColumnDef, EngineStatus, ImageDetail, ImageRow, ImageSelection, ListFilter, ListKey, ListStats, PruneEstimate, PruneScope, PullPhase, PullState, ResourceFeed, RunForm, RunPreview, SortState } from "../types.slint";
+import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
+import { ImageCells } from "../components/image-cells.slint";
+import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
+import { ImageToolbar } from "../components/image-toolbar.slint";
+import { PruneDialog } from "../components/prune-dialog.slint";
+import { PullDialog } from "../components/pull-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
+import { ResourceTable } from "../components/resource-table.slint";
+import { RunDialog } from "../components/run-dialog.slint";
+import { TableKeys } from "../components/table-keys.slint";
+import { TagDialog } from "../components/tag-dialog.slint";
 
-export component ImagesPage inherits ResourcePage {
+export enum ImageDialog { none, pull, run, tag, prune, remove, details }
+
+export component ImagesPage inherits Rectangle {
+    in property <EngineStatus> engine;
+    in property <ResourceFeed> feed;
     in property <[ImageRow]> rows;
+    in property <ImageSelection> selection;
+    in property <ListStats> stats;
+    in property <SortState> sort;
+    in property <ListFilter> filter;
+    in property <PruneEstimate> prune-estimate;
+    in property <PullState> pull;
+    in property <ImageDetail> detail;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
+    callback key-pressed(key: ListKey, shift: bool) -> int;
+    callback filter-changed(filter: ListFilter);
+    callback sort-requested(column: int);
+    callback start-engine();
+    pure callback check-reference(reference: string) -> string;
+    pure callback check-tag(target: string) -> string;
+    pure callback preview-run(form: RunForm) -> RunPreview;
+    callback pull-image(reference: string);
+    callback cancel-pull();
+    callback remove(force: bool);
+    callback tag(target: string);
+    callback prune(scope: PruneScope);
+    callback run(form: RunForm);
+    callback inspect();
 
-    title: "Images";
-    subtitle: "Images stored in the engine";
-    icon: Icons.images;
-    noun: "images";
-    columns: [
-        { title: "Repository", width: 260px, sortable: true },
-        { title: "Tag", width: 140px, sortable: true },
-        { title: "Image ID", width: 140px, sortable: false },
-        { title: "Created", width: 160px, sortable: true },
-        { title: "Size", width: 100px, sortable: true },
+    property <[ColumnDef]> columns: [
+        { title: "Repository", width: 240px, sortable: true },
+        { title: "Tag", width: 120px, sortable: true },
+        { title: "Image ID", width: 130px, sortable: true },
+        { title: "In use", width: 130px, sortable: true },
+        { title: "Created", width: 150px, sortable: true },
+        { title: "Size", width: 90px, sortable: true },
     ];
-    count: root.rows.length;
+    property <int> cursor: -1;
+    property <bool> force;
+    property <ImageDialog> dialog;
 
-    if root.rows.length > 0: ListView {
-        vertical-stretch: 1;
-        for row[i] in root.rows: DataTableRow {
-            index: i;
-            selected: row.selected;
-            label: row.repository + ":" + row.tag;
-            clicked(index, ctrl, shift) => {
-                root.row-clicked(index, ctrl, shift);
+    init => {
+        if root.pull.phase == PullPhase.running {
+            root.dialog = ImageDialog.pull;
+        }
+    }
+
+    function details() {
+        root.inspect();
+        root.dialog = ImageDialog.details;
+    }
+
+    ResourcePage {
+        title: "Images";
+        subtitle: root.stats.summary + (root.selection.count > 0 ? "  ·  " + root.selection.count + " selected" : "");
+        noun: "images";
+        search: root.filter.search;
+        search-edited(text) => {
+            root.filter-changed({ search: text, show-all: root.filter.show-all, grouped: false });
+        }
+
+        ImageToolbar {
+            selection: root.selection;
+            filter: root.filter;
+            engine: root.engine;
+            pull => {
+                root.dialog = ImageDialog.pull;
             }
-            ImageCells {
-                item: row;
-                columns: root.columns;
+            run => {
+                root.dialog = ImageDialog.run;
             }
+            tag => {
+                root.dialog = ImageDialog.tag;
+            }
+            details => {
+                root.details();
+            }
+            remove => {
+                root.force = false;
+                root.dialog = ImageDialog.remove;
+            }
+            prune => {
+                root.dialog = ImageDialog.prune;
+            }
+            filter-changed(filter) => {
+                root.filter-changed(filter);
+            }
+            start-engine => {
+                root.start-engine();
+            }
+        }
+        ResourceTable {
+            icon: Icons.images;
+            noun: "images";
+            engine: root.engine;
+            feed: root.feed;
+            count: root.rows.length;
+            filtered: root.stats.total > 0;
+            columns: root.columns;
+            sort-column: root.sort.column;
+            sort-ascending: root.sort.ascending;
+            sort-requested(column) => {
+                root.sort-requested(column);
+            }
+            start-engine => {
+                root.start-engine();
+            }
+
+            if root.rows.length > 0: keys := TableKeys {
+                vertical-stretch: 1;
+                key(key, shift) => {
+                    if key == ListKey.delete {
+                        if root.selection.count > 0 {
+                            root.force = false;
+                            root.dialog = ImageDialog.remove;
+                        }
+                    } else {
+                        root.cursor = root.key-pressed(key, shift);
+                        if root.cursor >= 0 {
+                            list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                            if key == ListKey.activate {
+                                root.details();
+                            }
+                        }
+                    }
+                }
+
+                list := ListView {
+                    for row[i] in root.rows: DataTableRow {
+                        index: i;
+                        selected: row.selected;
+                        focused: i == root.cursor && keys.has-focus;
+                        label: row.repository + ":" + row.tag + ", " + row.in-use;
+                        clicked(index, ctrl, shift) => {
+                            keys.focus();
+                            root.cursor = index;
+                            root.row-clicked(index, ctrl, shift);
+                        }
+                        ImageCells {
+                            item: row;
+                            columns: root.columns;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.dialog == ImageDialog.pull: PullDialog {
+        width: parent.width;
+        height: parent.height;
+        pull: root.pull;
+        check(reference) => {
+            return root.check-reference(reference);
+        }
+        start(reference) => {
+            root.pull-image(reference);
+        }
+        cancel-pull => {
+            root.cancel-pull();
+        }
+        closed => {
+            root.dialog = ImageDialog.none;
+        }
+    }
+    if root.dialog == ImageDialog.run: RunDialog {
+        width: parent.width;
+        height: parent.height;
+        image: root.selection.reference;
+        preview(form) => {
+            return root.preview-run(form);
+        }
+        run(form) => {
+            root.dialog = ImageDialog.none;
+            root.run(form);
+        }
+        closed => {
+            root.dialog = ImageDialog.none;
+        }
+    }
+    if root.dialog == ImageDialog.tag: TagDialog {
+        width: parent.width;
+        height: parent.height;
+        source: root.selection.reference;
+        check(target) => {
+            return root.check-tag(target);
+        }
+        tag(target) => {
+            root.dialog = ImageDialog.none;
+            root.tag(target);
+        }
+        closed => {
+            root.dialog = ImageDialog.none;
+        }
+    }
+    if root.dialog == ImageDialog.prune: PruneDialog {
+        width: parent.width;
+        height: parent.height;
+        estimate: root.prune-estimate;
+        prune(scope) => {
+            root.dialog = ImageDialog.none;
+            root.prune(scope);
+        }
+        closed => {
+            root.dialog = ImageDialog.none;
+        }
+    }
+    if root.dialog == ImageDialog.remove: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: root.selection.count == 1 ? "Delete " + root.selection.names + "?" : "Delete " + root.selection.count + " images?";
+        message: (root.selection.count == 1 ? "" : root.selection.names + ". ")
+            + (root.selection.in-use > 0 ? "Containers use " + (root.selection.in-use == 1 ? "one of them" : root.selection.in-use + " of them") + "; Docker refuses unless you force it. " : "")
+            + "A tag is removed; the image goes with its last tag.";
+        confirm-text: "Delete";
+        confirm-kind: ButtonKind.danger;
+        option-text: root.selection.in-use > 0 ? "Force removal of images in use" : "";
+        option-checked <=> root.force;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.dialog = ImageDialog.none;
+            root.remove(root.force);
+        }
+        cancelled => {
+            root.dialog = ImageDialog.none;
+        }
+    }
+    if root.dialog == ImageDialog.details: ImageDetailDialog {
+        width: parent.width;
+        height: parent.height;
+        detail: root.detail;
+        closed => {
+            root.dialog = ImageDialog.none;
         }
     }
 }

@@ -3,7 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use super::types::PortMapping;
+use super::types::{PortMapping, Protocol};
 
 pub fn unix_now() -> i64 {
     SystemTime::now()
@@ -69,10 +69,65 @@ pub fn ports(ports: &[PortMapping]) -> String {
         .join(", ")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortLinkText {
+    pub label: String,
+    pub url: Option<String>,
+}
+
+/// Published TCP ports link to `http://localhost:<port>`; the engine forwards them to the host.
+pub fn port_links(ports: &[PortMapping]) -> Vec<PortLinkText> {
+    ports
+        .iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|port| {
+            let protocol = match port.protocol {
+                Protocol::Tcp => String::new(),
+                other => format!("/{}", other.as_str()),
+            };
+            match port.public {
+                Some(public) => PortLinkText {
+                    label: format!("{public}:{}{protocol}", port.private),
+                    url: (port.protocol == Protocol::Tcp)
+                        .then(|| format!("http://localhost:{public}")),
+                },
+                None => PortLinkText {
+                    label: format!("{}{protocol}", port.private),
+                    url: None,
+                },
+            }
+        })
+        .collect()
+}
+
+/// `units.HumanSize` from docker/go-units, which `docker pull` uses for its progress: decimal
+/// units with four significant digits and no trailing zeros.
+pub fn human_size(bytes: i64) -> String {
+    const UNITS: [&str; 7] = ["B", "kB", "MB", "GB", "TB", "PB", "EB"];
+    let mut value = bytes.max(0) as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let digits = if value < 10.0 {
+        3
+    } else if value < 100.0 {
+        2
+    } else {
+        1
+    };
+    let mut text = format!("{value:.digits$}");
+    if text.contains('.') {
+        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    format!("{text}{}", UNITS[unit])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::resources::types::Protocol;
 
     #[test]
     fn ages_round_down_to_the_largest_unit() {
@@ -96,6 +151,55 @@ mod tests {
     fn short_ids_drop_the_digest_prefix() {
         assert_eq!(short_id("sha256:0123456789abcdef"), "0123456789ab");
         assert_eq!(short_id("abc"), "abc");
+    }
+
+    #[test]
+    fn human_sizes_match_go_units() {
+        assert_eq!(human_size(0), "0B");
+        assert_eq!(human_size(512), "512B");
+        assert_eq!(human_size(3_623_000), "3.623MB");
+        assert_eq!(human_size(29_150_000), "29.15MB");
+        assert_eq!(human_size(1_000_000), "1MB");
+        assert_eq!(human_size(152_400_000), "152.4MB");
+        assert_eq!(human_size(1_230_000_000), "1.23GB");
+    }
+
+    #[test]
+    fn published_tcp_ports_link_to_localhost() {
+        let links = port_links(&[
+            PortMapping {
+                public: Some(8080),
+                private: 80,
+                protocol: Protocol::Tcp,
+            },
+            PortMapping {
+                public: Some(5353),
+                private: 53,
+                protocol: Protocol::Udp,
+            },
+            PortMapping {
+                public: None,
+                private: 6379,
+                protocol: Protocol::Tcp,
+            },
+        ]);
+        assert_eq!(
+            links,
+            [
+                PortLinkText {
+                    label: "6379".to_owned(),
+                    url: None,
+                },
+                PortLinkText {
+                    label: "5353:53/udp".to_owned(),
+                    url: None,
+                },
+                PortLinkText {
+                    label: "8080:80".to_owned(),
+                    url: Some("http://localhost:8080".to_owned()),
+                },
+            ],
+        );
     }
 
     #[test]

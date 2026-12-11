@@ -3,7 +3,7 @@ use slint::Model;
 use super::*;
 use crate::{
     services::docker::events::{DockerEvent, EventType, Plan, plan},
-    state::resources::{ComposeLabels, ContainerState, Snapshot, Volume},
+    state::resources::{ComposeLabels, ContainerState, Filter, Snapshot, Volume},
     ui::StatusTone,
 };
 
@@ -12,6 +12,7 @@ fn container(id: &str, name: &str, state: ContainerState) -> Container {
         id: id.to_owned(),
         name: name.to_owned(),
         image: "alpine".to_owned(),
+        image_id: "sha256:alpine".to_owned(),
         state,
         status: format!("{} (details)", state.label()),
         created: 0,
@@ -169,17 +170,29 @@ fn image_events_relist_and_split_tags_into_rows() {
             size: 0,
         },
     ])]);
-    let rows: Vec<_> = (0..resources.images.row_count())
-        .map(|i| resources.images.row_data(i).unwrap())
-        .map(|row| format!("{}:{} {}", row.repository, row.tag, row.size))
-        .collect();
+    let rows = || -> Vec<_> {
+        (0..resources.images.row_count())
+            .map(|i| resources.images.row_data(i).unwrap())
+            .map(|row| format!("{}:{} {}", row.repository, row.tag, row.size))
+            .collect()
+    };
     assert_eq!(
-        rows,
+        rows(),
+        ["alpine:3 7.80MB", "alpine:latest 7.80MB"],
+        "dangling images are hidden by default",
+    );
+    resources.images.set_filter(&Filter {
+        search: String::new(),
+        show_all: true,
+        grouped: false,
+    });
+    assert_eq!(
+        rows(),
         [
             "<none>:<none> 0B",
             "alpine:3 7.80MB",
-            "alpine:latest 7.80MB"
-        ]
+            "alpine:latest 7.80MB",
+        ],
     );
 }
 

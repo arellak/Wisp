@@ -1,87 +1,38 @@
-import { Theme } from "../theme.slint";
 import { ButtonKind } from "../types.slint";
 import { Button } from "button.slint";
+import { Checkbox } from "checkbox.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
 
-export component ConfirmDialog inherits Rectangle {
-    in property <string> title;
+export component ConfirmDialog inherits Dialog {
     in property <string> message;
     in property <string> confirm-text: "OK";
     in property <string> cancel-text: "Cancel";
     in property <ButtonKind> confirm-kind: ButtonKind.primary;
+    in property <string> option-text;
+    in-out property <bool> option-checked;
     callback confirmed();
-    callback cancelled();
 
-    background: Theme.overlay;
-    forward-focus: keys;
+    description: root.message;
 
-    TouchArea {
-        clicked => {
-            root.cancelled();
+    if root.option-text != "": Checkbox {
+        text: root.option-text;
+        checked: root.option-checked;
+        toggled(checked) => {
+            root.option-checked = checked;
         }
     }
-
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
+    DialogButtons {
+        Button {
+            text: root.cancel-text;
+            clicked => {
                 root.cancelled();
-                return accept;
             }
-            return reject;
         }
-    }
-
-    card := Rectangle {
-        width: min(420px, root.width - 2 * Theme.space-xl);
-        height: content.preferred-height;
-        border-radius: Theme.radius-l;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface-raised;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: #00000040;
-        accessible-role: AccessibleRole.groupbox;
-        accessible-label: root.title;
-        accessible-description: root.message;
-
-        TouchArea { }
-
-        content := VerticalLayout {
-            padding: Theme.space-xl;
-            spacing: Theme.space-m;
-
-            Text {
-                text: root.title;
-                color: Theme.fg;
-                font-size: Theme.font-size-l;
-                font-weight: Theme.weight-semibold;
-                wrap: word-wrap;
-                accessible-role: AccessibleRole.none;
-            }
-            Text {
-                text: root.message;
-                color: Theme.fg-muted;
-                font-size: Theme.font-size-m;
-                wrap: word-wrap;
-                accessible-role: AccessibleRole.none;
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: Theme.space-s;
-                padding-top: Theme.space-s;
-
-                Button {
-                    text: root.cancel-text;
-                    clicked => {
-                        root.cancelled();
-                    }
-                }
-                Button {
-                    text: root.confirm-text;
-                    kind: root.confirm-kind;
-                    clicked => {
-                        root.confirmed();
-                    }
-                }
+        Button {
+            text: root.confirm-text;
+            kind: root.confirm-kind;
+            clicked => {
+                root.confirmed();
             }
         }
     }

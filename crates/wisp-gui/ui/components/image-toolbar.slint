@@ -1,0 +1,94 @@
+import { ButtonKind, EngineStatus, ImageSelection, ListFilter } from "../types.slint";
+import { Button } from "button.slint";
+import { Checkbox } from "checkbox.slint";
+import { StartEngineButton } from "engine-gate.slint";
+import { Icons } from "icon.slint";
+import { Toolbar, ToolbarSpacer } from "toolbar.slint";
+
+export component ImageToolbar inherits Toolbar {
+    in property <ImageSelection> selection;
+    in property <ListFilter> filter;
+    in property <EngineStatus> engine;
+    callback pull();
+    callback run();
+    callback tag();
+    callback details();
+    callback remove();
+    callback prune();
+    callback filter-changed(filter: ListFilter);
+    callback start-engine();
+
+    property <bool> running: root.engine.can-stop;
+    property <bool> single: root.selection.count == 1;
+
+    accessible-label: "Image actions";
+
+    if !root.running: StartEngineButton {
+        engine: root.engine;
+        clicked => {
+            root.start-engine();
+        }
+    }
+    Button {
+        text: "Pull";
+        icon: Icons.download;
+        kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
+        enabled: root.running;
+        clicked => {
+            root.pull();
+        }
+    }
+    Button {
+        text: "Run";
+        icon: Icons.play;
+        kind: ButtonKind.ghost;
+        enabled: root.running && root.single;
+        clicked => {
+            root.run();
+        }
+    }
+    Button {
+        text: "Tag";
+        icon: Icons.tag;
+        kind: ButtonKind.ghost;
+        enabled: root.running && root.single;
+        clicked => {
+            root.tag();
+        }
+    }
+    Button {
+        text: "Details";
+        icon: Icons.layers;
+        kind: ButtonKind.ghost;
+        enabled: root.running && root.single;
+        clicked => {
+            root.details();
+        }
+    }
+    Button {
+        text: "Delete";
+        icon: Icons.trash;
+        kind: ButtonKind.ghost;
+        enabled: root.running && root.selection.count > 0;
+        clicked => {
+            root.remove();
+        }
+    }
+    ToolbarSpacer { }
+    Checkbox {
+        text: "Show dangling";
+        checked: root.filter.show-all;
+        toggled(checked) => {
+            root.filter-changed({ search: root.filter.search, show-all: checked, grouped: false });
+        }
+    }
+    Button {
+        text: "Prune";
+        icon: Icons.sweep;
+        kind: ButtonKind.ghost;
+        enabled: root.running;
+        clicked => {
+            root.prune();
+        }
+    }
+}

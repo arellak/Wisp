@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "theme.slint";
-import { ButtonKind, ComposeRow, ContainerRow, EnginePhase, EngineStatus, FeedPhase, ImageRow, KeyValue, LogLine, NavEntry, NetworkRow, Page, ResourceFeed, ResourceKind, ToastData, VolumeRow } from "types.slint";
+import { ButtonKind, ComposeRow, ContainerOp, ContainerRow, ContainerSelection, EnginePhase, EngineStatus, FeedPhase, ImageDetail, ImageRow, ImageSelection, KeyValue, ListFilter, ListKey, ListStats, LogLine, NavEntry, NetworkRow, Page, PruneEstimate, PruneScope, PullState, ResourceFeed, ResourceKind, RunForm, RunPreview, SortState, ToastAction, ToastData, VolumeRow } from "types.slint";
 import { AppHeader } from "components/app-header.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
@@ -42,6 +42,17 @@ export component AppWindow inherits Window {
     in property <[VolumeRow]> volumes;
     in property <[NetworkRow]> networks;
     in property <[ComposeRow]> compose-projects;
+    in-out property <ListFilter> container-filter;
+    in-out property <ListFilter> image-filter;
+    in property <SortState> container-sort;
+    in property <SortState> image-sort;
+    in property <ListStats> container-stats;
+    in property <ListStats> image-stats;
+    in property <ContainerSelection> container-selection;
+    in property <ImageSelection> image-selection;
+    in property <PruneEstimate> prune-estimate;
+    in property <PullState> pull;
+    in property <ImageDetail> image-detail;
     in-out property <Page> page: Page.dashboard;
     in-out property <int> settings-tab;
 
@@ -49,6 +60,22 @@ export component AppWindow inherits Window {
     callback start-engine();
     callback stop-engine();
     callback resource-clicked(kind: ResourceKind, index: int, ctrl: bool, shift: bool);
+    callback resource-key(kind: ResourceKind, key: ListKey, shift: bool) -> int;
+    callback resource-filter-changed(kind: ResourceKind, filter: ListFilter);
+    callback resource-sort-requested(kind: ResourceKind, column: int);
+    callback container-action(op: ContainerOp);
+    callback remove-containers(volumes: bool);
+    callback open-link(url: string);
+    pure callback check-reference(reference: string) -> string;
+    pure callback check-tag(target: string) -> string;
+    pure callback preview-run(form: RunForm) -> RunPreview;
+    callback pull-image(reference: string);
+    callback cancel-pull();
+    callback remove-images(force: bool);
+    callback tag-image(target: string);
+    callback prune-images(scope: PruneScope);
+    callback run-image(form: RunForm);
+    callback inspect-image();
 
     property <bool> confirm-stop;
     property <bool> toast-open;
@@ -141,11 +168,37 @@ export component AppWindow inherits Window {
                     engine: root.engine;
                     feed: root.resource-feed;
                     rows: root.containers;
+                    selection: root.container-selection;
+                    stats: root.container-stats;
+                    sort: root.container-sort;
+                    filter: root.container-filter;
                     row-clicked(index, ctrl, shift) => {
                         root.resource-clicked(ResourceKind.containers, index, ctrl, shift);
                     }
+                    key-pressed(key, shift) => {
+                        return root.resource-key(ResourceKind.containers, key, shift);
+                    }
+                    filter-changed(filter) => {
+                        root.container-filter = filter;
+                        root.resource-filter-changed(ResourceKind.containers, filter);
+                    }
+                    sort-requested(column) => {
+                        root.resource-sort-requested(ResourceKind.containers, column);
+                    }
+                    action(op) => {
+                        root.container-action(op);
+                    }
+                    remove(volumes) => {
+                        root.remove-containers(volumes);
+                    }
+                    open-link(url) => {
+                        root.open-link(url);
+                    }
                     start-engine => {
                         root.start-engine();
+                    }
+                    show-images => {
+                        root.page = Page.images;
                     }
                 }
                 if root.page == Page.compose: ComposePage {
@@ -155,6 +208,12 @@ export component AppWindow inherits Window {
                     row-clicked(index, ctrl, shift) => {
                         root.resource-clicked(ResourceKind.compose, index, ctrl, shift);
                     }
+                    key-pressed(key, shift) => {
+                        return root.resource-key(ResourceKind.compose, key, shift);
+                    }
+                    filter-changed(filter) => {
+                        root.resource-filter-changed(ResourceKind.compose, filter);
+                    }
                     start-engine => {
                         root.start-engine();
                     }
@@ -163,11 +222,58 @@ export component AppWindow inherits Window {
                     engine: root.engine;
                     feed: root.resource-feed;
                     rows: root.images;
+                    selection: root.image-selection;
+                    stats: root.image-stats;
+                    sort: root.image-sort;
+                    filter: root.image-filter;
+                    prune-estimate: root.prune-estimate;
+                    pull: root.pull;
+                    detail: root.image-detail;
                     row-clicked(index, ctrl, shift) => {
                         root.resource-clicked(ResourceKind.images, index, ctrl, shift);
                     }
+                    key-pressed(key, shift) => {
+                        return root.resource-key(ResourceKind.images, key, shift);
+                    }
+                    filter-changed(filter) => {
+                        root.image-filter = filter;
+                        root.resource-filter-changed(ResourceKind.images, filter);
+                    }
+                    sort-requested(column) => {
+                        root.resource-sort-requested(ResourceKind.images, column);
+                    }
                     start-engine => {
                         root.start-engine();
+                    }
+                    check-reference(reference) => {
+                        return root.check-reference(reference);
+                    }
+                    check-tag(target) => {
+                        return root.check-tag(target);
+                    }
+                    preview-run(form) => {
+                        return root.preview-run(form);
+                    }
+                    pull-image(reference) => {
+                        root.pull-image(reference);
+                    }
+                    cancel-pull => {
+                        root.cancel-pull();
+                    }
+                    remove(force) => {
+                        root.remove-images(force);
+                    }
+                    tag(target) => {
+                        root.tag-image(target);
+                    }
+                    prune(scope) => {
+                        root.prune-images(scope);
+                    }
+                    run(form) => {
+                        root.run-image(form);
+                    }
+                    inspect => {
+                        root.inspect-image();
                     }
                 }
                 if root.page == Page.volumes: VolumesPage {
@@ -176,6 +282,12 @@ export component AppWindow inherits Window {
                     rows: root.volumes;
                     row-clicked(index, ctrl, shift) => {
                         root.resource-clicked(ResourceKind.volumes, index, ctrl, shift);
+                    }
+                    key-pressed(key, shift) => {
+                        return root.resource-key(ResourceKind.volumes, key, shift);
+                    }
+                    filter-changed(filter) => {
+                        root.resource-filter-changed(ResourceKind.volumes, filter);
                     }
                     start-engine => {
                         root.start-engine();
@@ -187,6 +299,12 @@ export component AppWindow inherits Window {
                     rows: root.networks;
                     row-clicked(index, ctrl, shift) => {
                         root.resource-clicked(ResourceKind.networks, index, ctrl, shift);
+                    }
+                    key-pressed(key, shift) => {
+                        return root.resource-key(ResourceKind.networks, key, shift);
+                    }
+                    filter-changed(filter) => {
+                        root.resource-filter-changed(ResourceKind.networks, filter);
                     }
                     start-engine => {
                         root.start-engine();
@@ -221,6 +339,12 @@ export component AppWindow inherits Window {
         data: root.toast;
         dismissed => {
             root.toast-open = false;
+        }
+        action(action) => {
+            root.toast-open = false;
+            if action == ToastAction.start-engine {
+                root.start-engine();
+            }
         }
     }
 

@@ -1,0 +1,111 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ImageDetail, ImageLayerRow } from "../types.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { EmptyState } from "empty-state.slint";
+import { Icons } from "icon.slint";
+import { KeyValueList } from "key-value-list.slint";
+import { Spinner } from "spinner.slint";
+import { Tabs } from "tabs.slint";
+
+component LayerRow inherits HorizontalLayout {
+    in property <ImageLayerRow> layer;
+
+    height: 24px;
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.layer.size + " " + root.layer.command;
+
+    Text {
+        width: 80px;
+        text: root.layer.size;
+        color: Theme.fg;
+        font-size: Theme.font-size-s;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        width: 130px;
+        text: root.layer.created;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.layer.command;
+        color: Theme.fg;
+        font-family: Theme.mono-family;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component ImageDetailDialog inherits Dialog {
+    in property <ImageDetail> detail;
+    callback closed();
+
+    property <int> tab;
+
+    title: root.detail.reference == root.detail.id ? "Untagged image" : root.detail.reference;
+    description: root.detail.id;
+    card-width: 760px;
+    cancelled => {
+        root.closed();
+    }
+
+    Tabs {
+        tabs: ["Layers (" + root.detail.layers.length + ")", "Labels (" + root.detail.labels.length + ")", "Containers (" + root.detail.containers.length + ")"];
+        current <=> root.tab;
+    }
+    Rectangle {
+        height: 300px;
+
+        if root.detail.loading && root.tab != 2: Spinner {
+            label: "Reading the image from the engine";
+        }
+        if !root.detail.loading && root.detail.error != "" && root.tab != 2: EmptyState {
+            icon: Icons.alert;
+            title: "Cannot read the image";
+            message: root.detail.error;
+        }
+        if root.tab == 0 && !root.detail.loading && root.detail.error == "": ListView {
+            for layer in root.detail.layers: LayerRow {
+                layer: layer;
+            }
+        }
+        if root.tab == 1 && !root.detail.loading && root.detail.error == "": ScrollView {
+            KeyValueList {
+                width: parent.width - Theme.space-l;
+                items: root.detail.labels;
+                key-width: 260px;
+            }
+        }
+        if root.tab == 2 && root.detail.containers.length == 0: EmptyState {
+            icon: Icons.containers;
+            title: "No containers use this image";
+            message: "Prune removes unused images.";
+        }
+        if root.tab == 2 && root.detail.containers.length > 0: ScrollView {
+            KeyValueList {
+                width: parent.width - Theme.space-l;
+                items: root.detail.containers;
+                key-width: 260px;
+            }
+        }
+    }
+    DialogButtons {
+        Button {
+            text: "Close";
+            clicked => {
+                root.closed();
+            }
+        }
+    }
+}

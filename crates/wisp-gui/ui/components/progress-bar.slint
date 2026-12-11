@@ -1,0 +1,20 @@
+import { Theme, StatusTone } from "../theme.slint";
+
+export component ProgressBar inherits Rectangle {
+    in property <float> fraction;
+    in property <StatusTone> tone: StatusTone.info;
+    in property <length> thickness: 6px;
+
+    height: root.thickness;
+    border-radius: root.thickness / 2;
+    background: Theme.track;
+    accessible-role: AccessibleRole.progress-indicator;
+    accessible-value: round(clamp(root.fraction, 0, 1) * 100) + " %";
+
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.fraction, 0, 1);
+        border-radius: root.thickness / 2;
+        background: Theme.tone-color(root.tone);
+    }
+}
