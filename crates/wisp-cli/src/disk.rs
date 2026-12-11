@@ -18,9 +18,18 @@ use crate::{
 
 pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> {
     let painter = Painter::ansi();
-    let client = session.connect_or_launch().await?;
     match command {
+        DiskCommand::Move { dir } => {
+            let instance =
+                wisp_ipc::acquire(&session.endpoint, wisp_ipc::PeerInfo::new("wisp-cli")).await?;
+            let wisp_ipc::Instance::Primary(_listener) = instance else {
+                anyhow::bail!("run `wisp shutdown` before moving the disk");
+            };
+            wisp_platform::wsl::move_disk(&session.paths, &session.distro, &dir).await?;
+            print(&format!("Moved the engine disk to {}.\n", dir.display()));
+        }
         DiskCommand::Usage(args) => {
+            let client = session.connect_or_launch().await?;
             let report = client.disk_usage().await?;
             if args.json {
                 print_json(&report)?;
@@ -29,6 +38,7 @@ pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> 
             }
         }
         DiskCommand::Trim(args) => {
+            let client = session.connect_or_launch().await?;
             if !args.json {
                 print(&format!(
                     "{}\n",
@@ -43,6 +53,7 @@ pub async fn run(session: &Session, command: DiskCommand) -> anyhow::Result<()> 
             }
         }
         DiskCommand::Compact(args) => {
+            let client = session.connect_or_launch().await?;
             if !args.yes && !confirm_compact(session, &client, painter).await? {
                 eprint("Not compacted.\n");
                 return Ok(());
