@@ -103,6 +103,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_occupied_optional_pipe_keeps_its_original_server() {
+        let name = format!("{}-occupied", unique());
+        let mut desktop = DockerPipeListener::bind(&name).unwrap();
+        assert!(matches!(
+            DockerPipeListener::bind(&name),
+            Err(DockerPipeError::InUse(_)),
+        ));
+        let address = format!(r"\\.\pipe\{name}");
+        let mut client = ClientOptions::new().open(&address).unwrap();
+        let mut original = desktop.accept().await.unwrap();
+        client.write_all(b"ping").await.unwrap();
+        let mut buf = [0; 4];
+        original.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+    }
+
+    #[tokio::test]
     async fn a_zero_byte_message_is_eof_and_a_second_server_is_refused() {
         let name = unique();
         let mut listener = DockerPipeListener::bind(&name).unwrap();

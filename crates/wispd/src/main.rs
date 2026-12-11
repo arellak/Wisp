@@ -48,26 +48,70 @@ use crate::{
 };
 
 #[cfg(windows)]
-fn serve_docker<U: Upstream>(args: &Args, relay: Arc<Relay<U>>) -> Option<JoinHandle<()>> {
+fn default_pipe_allowed(args: &Args, config: &Config, custom_home: bool) -> bool {
+    config.docker.serve_default_pipe
+        && !custom_home
+        && args.docker_pipe.is_none()
+        && args.endpoint.is_none()
+        && args.distro.is_none()
+        && args.distro_bundle.is_none()
+}
+
+#[cfg(windows)]
+fn serve_docker<U: Upstream>(
+    args: &Args,
+    relay: Arc<Relay<U>>,
+    config: &Config,
+) -> Vec<JoinHandle<()>> {
     use wisp_ipc::docker_pipe::{DEFAULT_DOCKER_PIPE, DockerPipeListener};
 
     let name = args.docker_pipe.as_deref().unwrap_or(DEFAULT_DOCKER_PIPE);
-    match DockerPipeListener::bind(name) {
-        Ok(listener) => Some(tokio::spawn(docker::serve_pipe(listener, relay))),
+    let primary = match DockerPipeListener::bind(name) {
+        Ok(listener) => listener,
         Err(e) => {
             error!(error = %e, "the Docker API is not available");
-            None
+            return Vec::new();
+        }
+    };
+    let mut tasks = vec![tokio::spawn(docker::serve_pipe(primary, relay.clone()))];
+    if default_pipe_allowed(args, config, std::env::var_os("WISP_HOME").is_some()) {
+        // First-instance creation is the ownership check. A separate probe could race Docker Desktop.
+        match DockerPipeListener::bind("docker_engine") {
+            Ok(listener) => tasks.push(tokio::spawn(docker::serve_pipe(listener, relay))),
+            Err(e) => {
+                warn!(error = %e, "optional docker_engine pipe unavailable, keeping wisp_engine")
+            }
         }
     }
+    tasks
 }
 
 #[cfg(not(windows))]
-fn serve_docker<U: Upstream>(_args: &Args, _relay: Arc<Relay<U>>) -> Option<JoinHandle<()>> {
+fn serve_docker<U: Upstream>(
+    _args: &Args,
+    _relay: Arc<Relay<U>>,
+    _config: &Config,
+) -> Vec<JoinHandle<()>> {
     warn!("the Docker API relay needs Windows named pipes");
-    None
+    Vec::new()
 }
 
-#[derive(Parser)]
+#[cfg(all(test, windows))]
+#[test]
+fn the_default_pipe_requires_opt_in_and_a_normal_instance() {
+    let args = Args::default();
+    let mut config = Config::default();
+    assert!(!default_pipe_allowed(&args, &config, false));
+    config.docker.serve_default_pipe = true;
+    assert!(default_pipe_allowed(&args, &config, false));
+    assert!(!default_pipe_allowed(&args, &config, true));
+    for option in ["--endpoint", "--docker-pipe", "--distro", "--distro-bundle"] {
+        let custom = Args::parse_from(["wispd", option, "wisp-test-custom"]);
+        assert!(!default_pipe_allowed(&custom, &config, false));
+    }
+}
+
+#[derive(Default, Parser)]
 #[command(version, about = "Wisp host daemon")]
 struct Args {
     /// Open the Wisp app; when wispd is already running, ask it to
@@ -243,7 +287,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let idle_stops = idle.stops();
     let idle = tokio::spawn(idle.run());
     let activity = relay.activity();
-    let docker = serve_docker(args, relay);
+    let docker = serve_docker(args, relay, &config.borrow());
     let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
     let resource_state = Arc::new(ResourceState::default());
     let resources = tokio::spawn(
@@ -321,7 +365,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     if let Err(e) = engine.stop().await {
         warn!(error = %e, "engine did not stop cleanly");
     }
-    if let Some(docker) = docker {
+    for docker in docker {
         docker.abort();
     }
     if let Some(tray) = tray {
