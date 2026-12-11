@@ -12,6 +12,10 @@ mod output;
 mod win32;
 #[cfg(not(windows))]
 mod win32 {
+    pub fn default_distribution() -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
     pub fn default_version() -> Option<u32> {
         None
     }
@@ -30,5 +34,5 @@ pub use detect::{
 pub use distro_name::{DistroName, ForeignDistro};
 pub use error::{WslAction, WslError};
 pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, SharedHostPaths, WslHostPaths};
-pub use lxss::{ensure_managed, same_dir};
+pub use lxss::{base_path, default_distribution, ensure_managed, same_dir};
 pub use output::{decode_output, error_code, parse_distro_list};

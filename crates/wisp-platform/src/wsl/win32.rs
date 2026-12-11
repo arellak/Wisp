@@ -242,6 +242,14 @@ pub fn distro_base_path(name: &str) -> io::Result<Option<String>> {
     Ok(None)
 }
 
+/// The name of the distro `wsl.exe` opens without `--distribution`.
+pub fn default_distribution() -> io::Result<Option<String>> {
+    let Some(id) = string_value(LXSS, "DefaultDistribution")? else {
+        return Ok(None);
+    };
+    string_value(&format!("{LXSS}\\{id}"), "DistributionName")
+}
+
 pub fn default_version() -> Option<u32> {
     let mut value = 0u32;
     let mut size = u32::try_from(size_of::<u32>()).ok()?;

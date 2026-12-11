@@ -1,0 +1,500 @@
+use std::path::Path;
+
+use serde::Serialize;
+use wisp_core::EngineState;
+use wisp_engine::context::{WISP_CONTEXT, WISP_ENGINE_HOST};
+use wisp_platform::{probe::PipeState, wsl::WslError};
+
+use super::facts::{
+    DaemonFacts, DockerCliFacts, DockerConfigFacts, DockerDesktopFacts, Facts, PingFacts,
+    PipeFacts, Problem, Registration,
+};
+use crate::context::{ContextReport, Source};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Ok,
+    Skipped,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckId {
+    Wsl,
+    WslDefaultVersion,
+    Virtualization,
+    WslDefaultDistro,
+    Distro,
+    Config,
+    Daemon,
+    Engine,
+    EnginePipe,
+    EnginePing,
+    DockerContext,
+    DefaultPipe,
+    DockerCli,
+    CredsStore,
+    DockerDesktop,
+}
+
+impl CheckId {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Wsl => "WSL",
+            Self::WslDefaultVersion => "WSL default version",
+            Self::Virtualization => "Virtualization",
+            Self::WslDefaultDistro => "WSL default distro",
+            Self::Distro => "Wisp distro",
+            Self::Config => "Wisp config",
+            Self::Daemon => "wispd",
+            Self::Engine => "Engine",
+            Self::EnginePipe => "Docker API pipe",
+            Self::EnginePing => "Docker API ping",
+            Self::DockerContext => "docker context",
+            Self::DefaultPipe => "docker_engine pipe",
+            Self::DockerCli => "docker CLI",
+            Self::CredsStore => "Credential store",
+            Self::DockerDesktop => "Docker Desktop",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    pub id: CheckId,
+    pub title: &'static str,
+    pub status: Status,
+    pub summary: String,
+    pub hint: Option<String>,
+}
+
+impl Check {
+    fn new(id: CheckId, status: Status, summary: impl Into<String>) -> Self {
+        Self {
+            id,
+            title: id.title(),
+            status,
+            summary: summary.into(),
+            hint: None,
+        }
+    }
+
+    fn ok(id: CheckId, summary: impl Into<String>) -> Self {
+        Self::new(id, Status::Ok, summary)
+    }
+
+    fn warn(id: CheckId, summary: impl Into<String>) -> Self {
+        Self::new(id, Status::Warn, summary)
+    }
+
+    fn error(id: CheckId, summary: impl Into<String>) -> Self {
+        Self::new(id, Status::Error, summary)
+    }
+
+    fn skipped(id: CheckId, summary: impl Into<String>) -> Self {
+        Self::new(id, Status::Skipped, summary)
+    }
+
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    fn problem(id: CheckId, status: Status, problem: &Problem) -> Self {
+        Self {
+            hint: problem.hint.clone(),
+            ..Self::new(id, status, problem.message.clone())
+        }
+    }
+}
+
+pub fn evaluate(facts: &Facts) -> Vec<Check> {
+    let mut checks = wsl(facts);
+    checks.push(default_distro(&facts.default_distro));
+    checks.push(distro(facts));
+    checks.push(config(facts));
+    checks.push(daemon(&facts.daemon));
+    checks.push(engine(&facts.daemon));
+    checks.push(engine_pipe(&facts.engine_pipe, &facts.daemon));
+    checks.push(engine_ping(&facts.ping));
+    checks.push(docker_context(&facts.context));
+    checks.push(default_pipe(&facts.default_pipe));
+    checks.push(docker_cli(&facts.docker_cli));
+    checks.push(creds_store(&facts.docker_config, &facts.docker_cli));
+    checks.push(docker_desktop(&facts.docker_desktop));
+    checks
+}
+
+fn wsl(facts: &Facts) -> Vec<Check> {
+    let info = match &facts.wsl {
+        Ok(info) => info,
+        Err(problem) => {
+            let skipped = "skipped: WSL is not usable";
+            return vec![
+                Check::problem(CheckId::Wsl, Status::Error, problem),
+                Check::skipped(CheckId::WslDefaultVersion, skipped),
+                Check::skipped(CheckId::Virtualization, skipped),
+            ];
+        }
+    };
+    let problems = info.problems();
+    let find = |wanted: fn(&WslError) -> bool| problems.iter().find(|p| wanted(p));
+    let version = match find(|p| matches!(p, WslError::TooOld { .. })) {
+        Some(too_old) => Check::problem(CheckId::Wsl, Status::Error, &Problem::from(too_old)),
+        None => Check::ok(
+            CheckId::Wsl,
+            match &info.version.kernel {
+                Some(kernel) => format!("WSL {}, kernel {kernel}", info.version.wsl),
+                None => format!("WSL {}", info.version.wsl),
+            },
+        ),
+    };
+    let default_version = match find(|p| matches!(p, WslError::Wsl1Default)) {
+        Some(wsl1) => Check::problem(
+            CheckId::WslDefaultVersion,
+            Status::Warn,
+            &Problem::from(wsl1),
+        ),
+        None => Check::ok(CheckId::WslDefaultVersion, "new distros use WSL 2"),
+    };
+    let virtualization = match (
+        info.virtualization,
+        find(|p| matches!(p, WslError::VirtualizationDisabled)),
+    ) {
+        (_, Some(disabled)) => Check::problem(
+            CheckId::Virtualization,
+            Status::Error,
+            &Problem::from(disabled),
+        ),
+        (Some(true), None) => Check::ok(CheckId::Virtualization, "available"),
+        (_, None) => Check::skipped(CheckId::Virtualization, "cannot be determined here"),
+    };
+    vec![version, default_version, virtualization]
+}
+
+fn default_distro(found: &Result<Option<String>, String>) -> Check {
+    match found {
+        Ok(Some(name)) if name.starts_with("docker-desktop") => Check::warn(
+            CheckId::WslDefaultDistro,
+            format!("the default WSL distro is Docker Desktop's `{name}`"),
+        )
+        .hint(
+            "`wsl` without `-d` opens Docker Desktop's distro. Pick your own with `wsl --set-default <distro>`.",
+        ),
+        Ok(Some(name)) => Check::ok(CheckId::WslDefaultDistro, format!("`{name}`")),
+        Ok(None) => Check::ok(CheckId::WslDefaultDistro, "none set"),
+        Err(e) => Check::skipped(CheckId::WslDefaultDistro, format!("cannot read it: {e}")),
+    }
+}
+
+fn distro(facts: &Facts) -> Check {
+    let name = &facts.distro.name;
+    match &facts.distro.registration {
+        Ok(Registration::NotRegistered) => Check::ok(
+            CheckId::Distro,
+            format!("`{name}` is not installed yet; `wisp start` installs it"),
+        ),
+        Ok(Registration::Managed { base_path }) => Check::ok(
+            CheckId::Distro,
+            format!("`{name}` is managed by Wisp ({})", base_path.display()),
+        ),
+        Ok(Registration::Foreign { problem }) => {
+            Check::problem(CheckId::Distro, Status::Error, problem)
+        }
+        Err(problem) => Check::problem(CheckId::Distro, Status::Warn, problem),
+    }
+}
+
+fn config(facts: &Facts) -> Check {
+    let path = facts.config_path.display();
+    match &facts.config {
+        Ok(unknown) if unknown.is_empty() => Check::ok(CheckId::Config, format!("{path} is valid")),
+        Ok(unknown) => Check::warn(
+            CheckId::Config,
+            format!("{path} has unknown settings: {}", unknown.join(", ")),
+        )
+        .hint("Wisp ignores them. Check them for typos or remove them."),
+        Err(problem) => Check::error(CheckId::Config, problem.message.clone()).hint(format!(
+            "Fix {path}; until then wispd keeps its last valid settings.",
+        )),
+    }
+}
+
+fn daemon(facts: &DaemonFacts) -> Check {
+    match facts {
+        DaemonFacts::NotRunning => Check::warn(CheckId::Daemon, "wispd is not running")
+            .hint("Run `wisp start`. Wisp starts wispd at login once it is installed."),
+        DaemonFacts::Unreachable(problem) => {
+            Check::problem(CheckId::Daemon, Status::Error, problem)
+        }
+        DaemonFacts::Running {
+            version,
+            protocol_version,
+            ..
+        } => Check::ok(
+            CheckId::Daemon,
+            format!("running, version {version}, protocol {protocol_version}"),
+        ),
+    }
+}
+
+fn engine(facts: &DaemonFacts) -> Check {
+    let DaemonFacts::Running {
+        state, lazy_start, ..
+    } = facts
+    else {
+        return Check::skipped(CheckId::Engine, "skipped: wispd is not running");
+    };
+    match state {
+        Err(problem) => Check::problem(CheckId::Engine, Status::Error, problem),
+        Ok(EngineState::Failed { code, message }) => {
+            Check::error(CheckId::Engine, format!("failed ({code}): {message}"))
+                .hint("See `wisp logs --engine`, then run `wisp restart`.")
+        }
+        Ok(state @ (EngineState::Stopped | EngineState::NotInstalled)) => {
+            if lazy_start.unwrap_or(false) {
+                Check::ok(
+                    CheckId::Engine,
+                    format!("{state}; it starts on the first docker command"),
+                )
+            } else {
+                Check::ok(CheckId::Engine, format!("{state}; run `wisp start`"))
+            }
+        }
+        Ok(state) => Check::ok(CheckId::Engine, state.to_string()),
+    }
+}
+
+fn served_by(pipe: &PipeFacts, pid: u32) -> String {
+    match &pipe.server {
+        Some(name) => format!("{name} (pid {pid})"),
+        None => format!("pid {pid}"),
+    }
+}
+
+fn is_wispd(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.eq_ignore_ascii_case("wispd.exe") || n == "wispd")
+}
+
+pub fn is_docker_desktop_process(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Docker Desktop.exe")
+        || name.to_ascii_lowercase().starts_with("com.docker.")
+}
+
+fn engine_pipe(pipe: &PipeFacts, daemon: &DaemonFacts) -> Check {
+    let address = format!(r"\\.\pipe\{}", pipe.name);
+    let wispd_running = matches!(daemon, DaemonFacts::Running { .. });
+    match &pipe.state {
+        Err(e) => Check::error(CheckId::EnginePipe, format!("cannot probe {address}: {e}")),
+        Ok(PipeState::Served { pid }) if is_wispd(pipe.server.as_deref()) => Check::ok(
+            CheckId::EnginePipe,
+            format!("{address} is served by {}", served_by(pipe, *pid)),
+        ),
+        Ok(PipeState::Served { pid }) => Check::error(
+            CheckId::EnginePipe,
+            format!(
+                "{address} is served by {}, not by wispd",
+                served_by(pipe, *pid),
+            ),
+        )
+        .hint("Quit that program; docker clients using the wisp context would talk to it."),
+        Ok(PipeState::Absent) if wispd_running => Check::error(
+            CheckId::EnginePipe,
+            format!("wispd runs but does not serve {address}"),
+        )
+        .hint("See `wisp logs --daemon` for why the Docker API pipe could not be created."),
+        Ok(PipeState::Absent) => {
+            Check::skipped(CheckId::EnginePipe, "skipped: wispd is not running")
+        }
+        Ok(PipeState::Busy) => Check::warn(
+            CheckId::EnginePipe,
+            format!("{address} exists, but all its instances are busy"),
+        ),
+        Ok(PipeState::Denied) => Check::error(
+            CheckId::EnginePipe,
+            format!("{address} belongs to another account"),
+        )
+        .hint("Another user's Wisp or another program holds the pipe name."),
+    }
+}
+
+fn engine_ping(ping: &PingFacts) -> Check {
+    match ping {
+        PingFacts::Skipped(reason) => {
+            Check::skipped(CheckId::EnginePing, format!("skipped: {reason}"))
+        }
+        PingFacts::Answered(ping) => Check::ok(
+            CheckId::EnginePing,
+            format!(
+                "/_ping answered (API {}, {})",
+                ping.api_version.as_deref().unwrap_or("unknown"),
+                ping.os_type.as_deref().unwrap_or("unknown OS"),
+            ),
+        ),
+        PingFacts::Failed(e) => Check::error(CheckId::EnginePing, format!("/_ping failed: {e}"))
+            .hint("See `wisp logs --engine`, then run `wisp restart`."),
+    }
+}
+
+fn docker_context(context: &Result<ContextReport, Problem>) -> Check {
+    let report = match context {
+        Ok(report) => report,
+        Err(problem) => return Check::problem(CheckId::DockerContext, Status::Error, problem),
+    };
+    if report.is_wisp {
+        return match report.wisp_context_host.as_deref() {
+            Some(WISP_ENGINE_HOST) => Check::ok(
+                CheckId::DockerContext,
+                format!(
+                    "docker uses `{WISP_CONTEXT}` ({})",
+                    report.source.describe(),
+                ),
+            ),
+            other => Check::warn(
+                CheckId::DockerContext,
+                format!(
+                    "the `{WISP_CONTEXT}` context points at {}, not {WISP_ENGINE_HOST}",
+                    other.unwrap_or("no endpoint"),
+                ),
+            )
+            .hint("Run `wisp context use` to repair it."),
+        };
+    }
+    let summary = format!(
+        "docker uses `{}` ({}), not `{WISP_CONTEXT}`",
+        report.name,
+        report.source.describe(),
+    );
+    let hint = match report.source {
+        Source::DockerHostEnv => {
+            "Unset DOCKER_HOST, or set it to npipe:////./pipe/wisp_engine.".to_owned()
+        }
+        Source::DockerContextEnv => "Unset DOCKER_CONTEXT, or set it to wisp.".to_owned(),
+        Source::ConfigFile | Source::Default => {
+            let missing = if report.wisp_context_host.is_none() {
+                " It also creates the `wisp` context."
+            } else {
+                ""
+            };
+            format!("Run `wisp context use` to switch docker to Wisp.{missing}")
+        }
+    };
+    Check::warn(CheckId::DockerContext, summary).hint(hint)
+}
+
+fn default_pipe(pipe: &PipeFacts) -> Check {
+    let address = format!(r"\\.\pipe\{}", pipe.name);
+    match &pipe.state {
+        Err(e) => Check::skipped(CheckId::DefaultPipe, format!("cannot probe {address}: {e}")),
+        Ok(PipeState::Absent) => Check::ok(
+            CheckId::DefaultPipe,
+            "nobody serves it; tools that ignore docker contexts need DOCKER_HOST",
+        ),
+        Ok(PipeState::Served { pid }) if is_wispd(pipe.server.as_deref()) => Check::ok(
+            CheckId::DefaultPipe,
+            format!("served by Wisp ({})", served_by(pipe, *pid)),
+        ),
+        Ok(PipeState::Served { pid })
+            if pipe.server.as_deref().is_some_and(is_docker_desktop_process) =>
+        {
+            Check::warn(
+                CheckId::DefaultPipe,
+                format!("Docker Desktop serves {address} ({})", served_by(pipe, *pid)),
+            )
+            .hint("Tools that ignore docker contexts reach Docker Desktop, not Wisp. Quit Docker Desktop, or set DOCKER_HOST=npipe:////./pipe/wisp_engine for them.")
+        }
+        Ok(PipeState::Served { pid }) => Check::warn(
+            CheckId::DefaultPipe,
+            format!("{address} is served by {}", served_by(pipe, *pid)),
+        )
+        .hint("Tools that ignore docker contexts reach that engine, not Wisp."),
+        Ok(PipeState::Busy | PipeState::Denied) => Check::warn(
+            CheckId::DefaultPipe,
+            format!("another engine serves {address}"),
+        )
+        .hint("Tools that ignore docker contexts reach that engine, not Wisp. Is Docker Desktop running?"),
+    }
+}
+
+pub fn is_docker_desktop_cli(path: &Path) -> bool {
+    let dir = path
+        .parent()
+        .map(|dir| {
+            dir.to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    dir.trim_end_matches('\\')
+        .ends_with(r"\docker\resources\bin")
+}
+
+fn in_any(path: &Path, dirs: &[std::path::PathBuf]) -> bool {
+    path.parent().is_some_and(|parent| {
+        dirs.iter()
+            .any(|dir| wisp_platform::wsl::same_dir(parent, dir))
+    })
+}
+
+fn docker_cli(cli: &DockerCliFacts) -> Check {
+    let Some(first) = cli.on_path.first() else {
+        return Check::warn(CheckId::DockerCli, "no docker CLI on PATH")
+            .hint("Install Wisp with its docker CLI bundle, or put a docker CLI on PATH.");
+    };
+    if in_any(first, &cli.wisp_dirs) {
+        return Check::ok(CheckId::DockerCli, format!("Wisp's {}", first.display()));
+    }
+    if is_docker_desktop_cli(first) {
+        return Check::warn(
+            CheckId::DockerCli,
+            format!("Docker Desktop's {} comes first on PATH", first.display()),
+        )
+        .hint("It works with the wisp context, but its version and plugins can differ from Wisp's. Put Wisp's CLI directory before Docker Desktop's in PATH.");
+    }
+    Check::ok(CheckId::DockerCli, first.display().to_string())
+}
+
+fn creds_store(config: &Result<DockerConfigFacts, Problem>, cli: &DockerCliFacts) -> Check {
+    let config = match config {
+        Ok(config) => config,
+        Err(problem) => return Check::problem(CheckId::CredsStore, Status::Warn, problem),
+    };
+    let fix = format!(
+        "Set \"credsStore\": \"wincred\" in {} and log in again; the Docker Desktop migration does this for you.",
+        config.path.display(),
+    );
+    match config.creds_store.as_deref() {
+        Some("desktop") if cli.desktop_helper_on_path => Check::warn(
+            CheckId::CredsStore,
+            "credsStore is `desktop`, Docker Desktop's credential helper",
+        )
+        .hint(format!("Registry logins break once Docker Desktop is uninstalled. {fix}")),
+        Some("desktop") => Check::error(
+            CheckId::CredsStore,
+            "credsStore is `desktop`, but docker-credential-desktop is not on PATH, so `docker login` and private pulls fail",
+        )
+        .hint(fix),
+        Some(store) => Check::ok(CheckId::CredsStore, format!("credsStore is `{store}`")),
+        None => Check::ok(CheckId::CredsStore, "no credsStore; docker keeps logins in config.json"),
+    }
+}
+
+fn docker_desktop(dd: &DockerDesktopFacts) -> Check {
+    if !dd.running.is_empty() {
+        return Check::warn(
+            CheckId::DockerDesktop,
+            format!("Docker Desktop is running ({})", dd.running.join(", ")),
+        )
+        .hint("Both engines use memory. Quit Docker Desktop while you use Wisp, and turn off its start at login.");
+    }
+    match &dd.installed {
+        Some(path) => Check::ok(
+            CheckId::DockerDesktop,
+            format!("installed ({}), not running", path.display()),
+        ),
+        None => Check::ok(CheckId::DockerDesktop, "not installed"),
+    }
+}

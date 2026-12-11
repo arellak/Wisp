@@ -5894,6 +5894,24 @@ dependencies = [
 [[package]]
 name = "wisp-cli"
 version = "0.1.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_ignored",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "wisp-core",
+ "wisp-engine",
+ "wisp-ipc",
+ "wisp-platform",
+]
 
 [[package]]
 name = "wisp-core"

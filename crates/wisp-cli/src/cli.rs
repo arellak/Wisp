@@ -1,0 +1,169 @@
+use clap::{Args, Parser, Subcommand};
+
+use crate::logs::{Since, SourceFilter};
+
+pub const LICENSE_LINE: &str = concat!("Licensed under ", env!("CARGO_PKG_LICENSE"));
+pub const ATTRIBUTION_LINE: &str = "Based on Wisp by arellak (https://github.com/arellak/Wisp)";
+const VERSION_TEXT: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\nLicensed under ",
+    env!("CARGO_PKG_LICENSE"),
+    "\nBased on Wisp by arellak (https://github.com/arellak/Wisp)",
+);
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "wisp",
+    version = VERSION_TEXT,
+    about = "Wisp: a lightweight Docker engine for Windows",
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+    /// Talk to wispd under this control endpoint name instead of the per-user default
+    #[arg(long, env = "WISP_IPC_ENDPOINT", hide = true, global = true)]
+    pub endpoint: Option<String>,
+    /// The Docker API pipe name wispd serves
+    #[arg(long, env = "WISP_DOCKER_PIPE", hide = true, global = true)]
+    pub docker_pipe: Option<String>,
+    /// The WSL distro wispd manages
+    #[arg(long, env = "WISP_DISTRO", hide = true, global = true)]
+    pub distro: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Start the engine, and wispd first if it is not running
+    Start,
+    /// Stop the engine; wispd keeps running
+    Stop,
+    /// Stop and start the engine
+    Restart,
+    /// Show the state of wispd and the engine
+    Status(JsonArgs),
+    /// Show the logs of wispd and the engine
+    Logs(LogsArgs),
+    /// Check WSL, wispd, the engine and the docker setup
+    Doctor(JsonArgs),
+    /// Show or switch the docker context
+    #[command(subcommand)]
+    Context(ContextCommand),
+    /// Read or change Wisp's settings
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Show the versions of wisp and wispd
+    Version(JsonArgs),
+    /// Stop the engine and wispd
+    Shutdown,
+}
+
+#[derive(Debug, Args)]
+pub struct JsonArgs {
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    /// Only the engine's lines (wisp-agent, containerd, dockerd)
+    #[arg(long, conflicts_with = "daemon")]
+    pub engine: bool,
+    /// Only wispd's own lines
+    #[arg(long)]
+    pub daemon: bool,
+    /// Keep printing new lines
+    #[arg(short, long)]
+    pub follow: bool,
+    /// Only lines since this time: a duration such as 10m or 2h, or a UTC time such as 2026-12-11T10:00:00Z
+    #[arg(long, value_parser = Since::parse)]
+    pub since: Option<Since>,
+    /// How many lines to print at most before following; 0 prints all
+    #[arg(short = 'n', long, default_value_t = 200)]
+    pub tail: usize,
+}
+
+impl LogsArgs {
+    pub fn sources(&self) -> SourceFilter {
+        match (self.engine, self.daemon) {
+            (true, _) => SourceFilter::Engine,
+            (_, true) => SourceFilter::Daemon,
+            _ => SourceFilter::All,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ContextCommand {
+    /// Make docker use a context; without a name, Wisp's `wisp` context
+    Use {
+        #[arg(default_value = wisp_engine::context::WISP_CONTEXT)]
+        name: String,
+    },
+    /// Show the context docker uses
+    Show(JsonArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print a setting such as engine.idle_timeout, or all settings
+    Get {
+        key: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a setting, e.g. `wisp config set resources.memory_max 4GiB`
+    Set { key: String, value: String },
+    /// Print the path of config.toml
+    Path,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn the_cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn version_names_the_license_and_the_original_project() {
+        let version = Cli::command().render_version();
+        let lines: Vec<&str> = version.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                concat!("wisp ", env!("CARGO_PKG_VERSION")),
+                "Licensed under GPL-3.0-or-later",
+                "Based on Wisp by arellak (https://github.com/arellak/Wisp)",
+            ],
+        );
+        assert_eq!(LICENSE_LINE, lines[1]);
+        assert_eq!(ATTRIBUTION_LINE, lines[2]);
+    }
+
+    #[test]
+    fn logs_flags_pick_the_sources() {
+        let cli =
+            Cli::try_parse_from(["wisp", "logs", "--engine", "-f", "--since", "10m"]).unwrap();
+        let Command::Logs(args) = cli.command else {
+            panic!("not logs");
+        };
+        assert_eq!(args.sources(), SourceFilter::Engine);
+        assert!(args.follow);
+        assert!(args.since.is_some());
+        assert!(Cli::try_parse_from(["wisp", "logs", "--engine", "--daemon"]).is_err());
+    }
+
+    #[test]
+    fn context_use_defaults_to_wisp() {
+        let cli = Cli::try_parse_from(["wisp", "context", "use"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Context(ContextCommand::Use { name }) if name == "wisp",
+        ));
+    }
+}

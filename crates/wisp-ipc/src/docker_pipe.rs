@@ -7,7 +7,7 @@ use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode};
 
 use crate::win32::PipeSecurity;
 
-pub const DEFAULT_DOCKER_PIPE: &str = "wisp_engine";
+pub use crate::DEFAULT_DOCKER_PIPE;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_PIPE_BUSY: i32 = 231;
 

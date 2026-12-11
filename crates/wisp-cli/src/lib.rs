@@ -1,0 +1,66 @@
+pub mod cli;
+pub mod config;
+pub mod context;
+pub mod docker_api;
+pub mod doctor;
+pub mod engine;
+pub mod logs;
+pub mod output;
+pub mod session;
+pub mod status;
+
+use cli::{Cli, Command, ConfigCommand, ContextCommand, LogsArgs};
+use engine::EngineAction;
+use output::{Painter, print, print_json};
+use session::Session;
+
+/// Runs one command and returns the process exit code.
+pub async fn run(cli: Cli) -> anyhow::Result<u8> {
+    let session = Session::from_cli(&cli)?;
+    match cli.command {
+        Command::Start => engine::run(&session, EngineAction::Start).await?,
+        Command::Stop => engine::run(&session, EngineAction::Stop).await?,
+        Command::Restart => engine::run(&session, EngineAction::Restart).await?,
+        Command::Shutdown => engine::shutdown(&session).await?,
+        Command::Status(args) => {
+            let report = status::gather(&session).await;
+            if args.json {
+                print_json(&report)?;
+            } else {
+                print(&status::render(&report, Painter::ansi()));
+            }
+        }
+        Command::Logs(args) => logs(&session, &args)?,
+        Command::Doctor(args) => return doctor::run(&session, args.json).await,
+        Command::Context(ContextCommand::Use { name }) => context::use_context(&name)?,
+        Command::Context(ContextCommand::Show(args)) => context::show(args.json)?,
+        Command::Config(ConfigCommand::Get { key, json }) => {
+            config::run_get(&session, key.as_deref(), json).await?;
+        }
+        Command::Config(ConfigCommand::Set { key, value }) => {
+            config::run_set(&session, &key, &value).await?;
+        }
+        Command::Config(ConfigCommand::Path) => config::run_path(&session),
+        Command::Version(args) => engine::version(&session, args.json).await?,
+    }
+    Ok(0)
+}
+
+fn logs(session: &Session, args: &LogsArgs) -> anyhow::Result<()> {
+    let dir = session.paths.logs_dir();
+    let mut filter = logs::LineFilter::new(args.sources(), args.since);
+    let files = logs::log_files(&dir)?;
+    if files.is_empty() {
+        output::eprint(&format!("No wispd logs in {} yet.\n", dir.display()));
+    }
+    let mut text = String::new();
+    for line in logs::tail_lines(&files, &mut filter, args.tail)? {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    print(&text);
+    if args.follow {
+        logs::follow(&dir, filter, |line| print(&format!("{line}\n")))?;
+    }
+    Ok(())
+}

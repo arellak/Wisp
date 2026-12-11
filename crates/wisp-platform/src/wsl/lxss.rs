@@ -18,8 +18,9 @@ pub fn ensure_managed(distro: &DistroName, install_dir: &Path) -> Result<(), Wsl
     }
 }
 
+/// Where WSL stores the registered distro (its Lxss `BasePath`), `None` when it is not registered.
 #[cfg(windows)]
-fn base_path(distro: &DistroName) -> Result<Option<PathBuf>, WslError> {
+pub fn base_path(distro: &DistroName) -> Result<Option<PathBuf>, WslError> {
     super::win32::distro_base_path(distro.as_str())
         .map(|path| path.map(PathBuf::from))
         .map_err(|source| WslError::Registry {
@@ -29,8 +30,13 @@ fn base_path(distro: &DistroName) -> Result<Option<PathBuf>, WslError> {
 }
 
 #[cfg(not(windows))]
-fn base_path(_distro: &DistroName) -> Result<Option<PathBuf>, WslError> {
+pub fn base_path(_distro: &DistroName) -> Result<Option<PathBuf>, WslError> {
     Ok(None)
+}
+
+/// The distro `wsl.exe` opens without `--distribution`; any distro, not only Wisp's.
+pub fn default_distribution() -> std::io::Result<Option<String>> {
+    super::win32::default_distribution()
 }
 
 /// Compares Windows directory paths the way the file system does: case-insensitive, with either

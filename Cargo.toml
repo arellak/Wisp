@@ -18,6 +18,8 @@ wisp-engine = { path = "crates/wisp-engine" }
 wisp-ipc = { path = "crates/wisp-ipc" }
 wisp-platform = { path = "crates/wisp-platform" }
 
+anstream = "1"
+anstyle = "1"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 ctrlc = "3"
