@@ -20,6 +20,7 @@ pub struct StatusReport {
     pub engine: Option<EngineState>,
     pub docker: Option<DockerVersion>,
     pub docker_error: Option<String>,
+    pub active_transport: Option<String>,
     pub settings: Option<SettingsSummary>,
     /// `/wisp` in the engine VM, while it runs.
     pub usage: Option<EngineStats>,
@@ -102,6 +103,7 @@ pub async fn gather(session: &Session) -> StatusReport {
         engine: None,
         docker: None,
         docker_error: None,
+        active_transport: None,
         settings: None,
         usage: None,
     };
@@ -121,10 +123,14 @@ pub async fn gather(session: &Session) -> StatusReport {
 }
 
 async fn fill(report: &mut StatusReport, client: &Client) {
+    report.active_transport = None;
     fill_from_daemon(report, client).await;
     if report.engine == Some(EngineState::Running) {
         match client.get_engine_versions().await {
-            Ok(versions) => report.docker = versions.and_then(DockerVersion::from_engine),
+            Ok(versions) => {
+                report.active_transport = versions.as_ref().and_then(|v| v.transport.clone());
+                report.docker = versions.and_then(DockerVersion::from_engine);
+            }
             Err(e) if e.code() == ErrorCode::UnknownMethod => {}
             Err(e) => report.docker_error = Some(e.to_string()),
         }
@@ -246,9 +252,24 @@ pub fn render(report: &StatusReport, painter: Painter) -> String {
     }
     if let Some(usage) = &report.usage {
         table.row("memory", usage_line(usage, painter));
+        table.row(
+            "CPU time",
+            format!(
+                "{:.2}s used, {:.2}s throttled",
+                usage.cpu_usage_usec as f64 / 1e6,
+                usage.cpu_throttled_usec as f64 / 1e6,
+            ),
+        );
     }
     if let Some(settings) = &report.settings {
-        table.row("transport", enum_name(&settings.transport));
+        let configured = enum_name(&settings.transport);
+        let transport = match (&report.engine, &report.active_transport) {
+            (Some(EngineState::Running), Some(active)) => {
+                format!("{active} (configured {configured})")
+            }
+            _ => configured,
+        };
+        table.row("transport", transport);
         table.row("resources", resources_line(settings));
         table.row(
             "idle stop",
@@ -325,6 +346,7 @@ mod tests {
                 agent: "0.1.0".to_owned(),
             }),
             docker_error: None,
+            active_transport: Some("stdio".to_owned()),
             settings: Some(SettingsSummary::from_config(&config)),
             usage: Some(EngineStats {
                 memory_current: 300 << 20,
@@ -332,7 +354,7 @@ mod tests {
                 memory_file: 100 << 20,
                 vm_memory: Some(16 << 30),
                 oom_kills: 0,
-                cpu_usage_usec: 0,
+                cpu_usage_usec: 1_500_000,
                 cpu_throttled_usec: 0,
                 last_reclaim: None,
             }),
@@ -348,7 +370,8 @@ mod tests {
              engine     running\n\
              docker     29.1.3, containerd v2.2.1\n\
              memory     300MiB of 4GiB\n\
-             transport  auto\n\
+             CPU time   1.50s used, 0.00s throttled\n\
+             transport  stdio (configured auto)\n\
              resources  memory max 4GiB, 2 CPUs, reclaim gentle\n\
              idle stop  after 5m\n\
              wisp       0.1.0\n",
@@ -377,6 +400,7 @@ mod tests {
     #[test]
     fn engine_versions_without_dockerd_show_no_docker_row() {
         let versions = |dockerd: Option<&str>| EngineVersions {
+            transport: None,
             agent: "0.1.0".to_owned(),
             dockerd: dockerd.map(str::to_owned),
             containerd: None,
@@ -448,6 +472,7 @@ mod tests {
         assert_eq!(json["docker"]["version"], "29.1.3");
         assert_eq!(json["settings"]["memory_max"], "4GiB");
         assert_eq!(json["settings"]["transport"], "auto");
+        assert_eq!(json["active_transport"], "stdio");
         assert_eq!(json["settings"]["memory_high"], serde_json::Value::Null);
         let missing = serde_json::to_value(StatusReport {
             daemon: DaemonStatus::NotRunning,

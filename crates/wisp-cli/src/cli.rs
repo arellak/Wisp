@@ -171,6 +171,8 @@ pub enum AutostartCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    /// Edit a temporary copy in EDITOR or Notepad and validate it before saving
+    Edit,
     /// Print a setting such as engine.idle_timeout, or all settings
     Get {
         key: Option<String>,

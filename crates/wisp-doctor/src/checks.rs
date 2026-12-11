@@ -38,6 +38,7 @@ pub enum CheckId {
     EnginePing,
     BindMounts,
     PublishedPorts,
+    Disk,
     DockerContext,
     DefaultPipe,
     DockerCli,
@@ -61,6 +62,7 @@ impl CheckId {
             Self::EnginePing => "Docker API ping",
             Self::BindMounts => "Windows bind mounts",
             Self::PublishedPorts => "Published ports",
+            Self::Disk => "Engine disk",
             Self::DockerContext => "docker context",
             Self::DefaultPipe => "docker_engine pipe",
             Self::DockerCli => "docker CLI",
@@ -135,6 +137,7 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
     checks.push(docker_desktop(&facts.docker_desktop));
     checks.push(bind_mounts(facts));
     checks.push(published_ports(facts));
+    checks.push(disk(facts));
     checks.push(match &facts.wsl_settings {
         Ok(values) => Check::ok(CheckId::WslSettings, values),
         Err(error) => Check::skipped(
@@ -143,6 +146,33 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
         ),
     });
     checks
+}
+
+fn disk(facts: &Facts) -> Check {
+    use wisp_core::ByteSize;
+    let id = CheckId::Disk;
+    let report = match &facts.disk {
+        Ok(report) => report,
+        Err(error) => return Check::skipped(id, error),
+    };
+    let Some(host) = &report.host else {
+        return Check::skipped(id, "host drive is unavailable");
+    };
+    let allocation = report.vhdx.as_ref().map_or_else(
+        || "engine disk not installed".to_owned(),
+        |vhdx| format!("{} allocated", ByteSize(vhdx.allocated_bytes)),
+    );
+    let summary = format!(
+        "{allocation}, {} free of {} on the host drive",
+        ByteSize(host.free_bytes),
+        ByteSize(host.total_bytes)
+    );
+    if host.is_low() {
+        return Check::warn(id, summary).hint(
+            "Free space on the engine drive. Run `wisp disk usage` to see what occupies the disk.",
+        );
+    }
+    Check::ok(id, summary)
 }
 
 fn published_ports(facts: &Facts) -> Check {

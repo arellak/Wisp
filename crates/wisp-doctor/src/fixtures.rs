@@ -55,6 +55,14 @@ pub fn healthy() -> Facts {
             server: Some("wispd.exe".to_owned()),
         },
         published_ports: Some(Default::default()),
+        disk: Ok(wisp_core::disk::DiskReport {
+            host: Some(wisp_core::disk::HostDrive {
+                path: PathBuf::from(r"C:\"),
+                free_bytes: 90 << 30,
+                total_bytes: 256 << 30,
+            }),
+            ..Default::default()
+        }),
         bind_mounts: Some(crate::facts::BindMounts {
             threshold_mib: 512,
             large: 0,

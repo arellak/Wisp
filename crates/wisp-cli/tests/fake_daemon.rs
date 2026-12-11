@@ -59,6 +59,7 @@ impl Handler for Shared {
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
             Method::GetEngineVersions => Ok(Reply::EngineVersions(
                 (*daemon.state.lock().unwrap() == EngineState::Running).then(|| EngineVersions {
+                    transport: Some("hvsocket".to_owned()),
                     agent: "0.1.0".to_owned(),
                     dockerd: Some("29.1.3".to_owned()),
                     containerd: Some("v2.2.1".to_owned()),
@@ -180,6 +181,7 @@ async fn status_of_a_running_engine_sends_no_docker_api_request() {
         "status must not use the Docker API",
     );
     assert_eq!(report.docker_error, None);
+    assert_eq!(report.active_transport.as_deref(), Some("hvsocket"));
     let docker = report.docker.unwrap();
     assert_eq!(docker.version, "29.1.3");
     assert_eq!(docker.containerd.as_deref(), Some("v2.2.1"));

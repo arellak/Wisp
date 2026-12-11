@@ -30,6 +30,25 @@ fn find(facts: &Facts, id: CheckId) -> Check {
 }
 
 #[test]
+fn disk_reports_allocated_size_and_low_host_space_without_starting_the_engine() {
+    let mut facts = healthy();
+    facts.daemon = DaemonFacts::NotRunning;
+    let report = facts.disk.as_mut().unwrap();
+    report.host.as_mut().unwrap().free_bytes = 2 << 30;
+    report.vhdx = Some(wisp_core::disk::VhdxUsage {
+        path: "ext4.vhdx".into(),
+        logical_bytes: 20 << 30,
+        allocated_bytes: 3 << 30,
+        sparse: true,
+    });
+    let check = find(&facts, CheckId::Disk);
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.summary.contains("3GiB allocated, 2GiB free"));
+    facts.disk = Err("drive offline".into());
+    assert_eq!(status_of(&facts, CheckId::Disk), Status::Skipped);
+}
+
+#[test]
 fn a_healthy_machine_passes_every_check() {
     let report = Report::new(evaluate(&healthy()));
     let failing: Vec<_> = report

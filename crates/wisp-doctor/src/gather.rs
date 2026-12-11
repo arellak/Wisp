@@ -54,6 +54,18 @@ impl Target {
 
 pub async fn gather(session: &Target) -> Facts {
     let install_dir = wsl::install_dir(&session.paths, &session.distro);
+    let disk = install_dir
+        .as_ref()
+        .map_err(ToString::to_string)
+        .and_then(|dir| {
+            use wisp_platform::disk::DiskControl;
+            let disk = wsl::WslDisk::new(session.distro.clone(), dir.clone());
+            Ok(wisp_core::disk::DiskReport {
+                vhdx: disk.vhdx().map_err(|e| e.to_string())?,
+                host: Some(disk.host_drive().map_err(|e| e.to_string())?),
+                ..Default::default()
+            })
+        });
     let (wsl_info, registration, daemon) = tokio::join!(
         wsl::detect(),
         async {
@@ -104,6 +116,7 @@ pub async fn gather(session: &Target) -> Facts {
         },
         bind_mounts,
         published_ports,
+        disk,
         config: config
             .map(|loaded| loaded.unknown_keys)
             .map_err(|e| Problem::new(e.code(), e.to_string())),

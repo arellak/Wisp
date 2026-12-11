@@ -6,6 +6,12 @@ Unknown keys produce a warning in the log and are otherwise ignored. Invalid val
 
 wispd reads the file at start. Changes saved through wispd (GUI or CLI) take effect at once where possible; the others wait for the next engine start. wispd does not watch the file yet, so an edit by hand applies when wispd restarts.
 
+## Editing and inspecting settings
+
+`wisp config edit` opens a temporary TOML copy in `EDITOR` or Notepad. For an editor that normally returns immediately, set a wait flag such as `code --wait`. Save and close the editor. Wisp checks the values and rejects unknown keys or a concurrent change before saving. A running daemon writes the validated settings in its standard format, which drops comments. Offline edits retain the original formatting.
+
+`wisp status` shows memory and cumulative CPU time for the running engine. When available, it names the active transport and the configured preference separately. In JSON, compare `active_transport` with `settings.transport`. `wisp doctor` reports the allocated engine disk size and free space on the host drive even with the daemon stopped.
+
 ## Shared WSL settings
 
 Use `[resources]` for Wisp-only limits. The values in `%USERPROFILE%\.wslconfig` affect **every WSL 2 distro**. The Shared WSL settings row of `wisp doctor` reports configured values, which may differ from a running VM.

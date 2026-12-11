@@ -148,6 +148,7 @@ pub struct Facts {
     pub ping: PingFacts,
     pub bind_mounts: Option<BindMounts>,
     pub published_ports: Option<PublishedPorts>,
+    pub disk: Result<wisp_core::disk::DiskReport, String>,
     pub context: Result<ContextReport, Problem>,
     pub docker_config: Result<DockerConfigFacts, Problem>,
     pub default_pipe: PipeFacts,
