@@ -30,7 +30,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const OUTBOX_CAPACITY: usize = 256;
 const EVENT_CAPACITY: usize = 256;
-const ACQUIRE_ATTEMPTS: usize = 3;
+const ACQUIRE_ATTEMPTS: u32 = 5;
+const ACQUIRE_BACKOFF: Duration = Duration::from_millis(50);
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 32;
 
 pub trait Handler: Send + Sync + 'static {
@@ -149,7 +150,10 @@ pub async fn acquire(endpoint: &Endpoint, client: PeerInfo) -> Result<Instance, 
         }
         match Client::connect(endpoint, client.clone()).await {
             Ok(client) => return Ok(Instance::Secondary(client)),
-            Err(ClientError::Unavailable { .. }) if attempt < ACQUIRE_ATTEMPTS => {}
+            Err(e) if attempt < ACQUIRE_ATTEMPTS && owner_went_away(&e) => {
+                debug!(error = %e, attempt, "the control endpoint is closing; trying again");
+                sleep(ACQUIRE_BACKOFF * attempt).await;
+            }
             Err(e) => {
                 return Err(ServerError::Occupied {
                     endpoint: endpoint.to_string(),
@@ -157,6 +161,26 @@ pub async fn acquire(endpoint: &Endpoint, client: PeerInfo) -> Result<Instance, 
                 });
             }
         }
+    }
+}
+
+/// The endpoint's owner closed its pipe while we connected. A dropped listener's last pipe
+/// instance stays open until the runtime has processed its cancelled accept, so a client can
+/// still open it and then fails with "the pipe is being closed" (GH-99).
+fn owner_went_away(error: &ClientError) -> bool {
+    match error {
+        ClientError::Unavailable { .. }
+        | ClientError::Disconnected
+        | ClientError::Codec(CodecError::Truncated) => true,
+        ClientError::Codec(CodecError::Io(e)) => matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::UnexpectedEof,
+        ),
+        _ => false,
     }
 }
 
@@ -481,6 +505,23 @@ mod tests {
         codec::read_message,
         protocol::{Hello, Outcome, ProtocolVersion},
     };
+
+    #[test]
+    fn a_closing_pipe_counts_as_an_owner_that_went_away() {
+        let io = |kind: io::ErrorKind| ClientError::Codec(CodecError::Io(io::Error::from(kind)));
+        assert!(owner_went_away(&io(io::ErrorKind::BrokenPipe)));
+        assert!(owner_went_away(&ClientError::Disconnected));
+        assert!(owner_went_away(&ClientError::Codec(CodecError::Truncated)));
+        #[cfg(windows)]
+        assert!(owner_went_away(&ClientError::Codec(CodecError::Io(
+            io::Error::from_raw_os_error(232),
+        ))));
+        assert!(!owner_went_away(&io(io::ErrorKind::PermissionDenied)));
+        assert!(!owner_went_away(&ClientError::Handshake("no".to_owned())));
+        assert!(!owner_went_away(&ClientError::Untrusted {
+            endpoint: "x".to_owned(),
+        }));
+    }
 
     struct TestHandler {
         events: EventBus,
