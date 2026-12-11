@@ -56,6 +56,8 @@ pub enum Command {
     Disk(DiskCommand),
     /// Show the versions of wisp and wispd
     Version(JsonArgs),
+    /// Copy images, volumes and settings from Docker Desktop; shows the plan first
+    Migrate(Box<crate::migrate::MigrateArgs>),
     /// Stop the engine and wispd
     Shutdown,
 }

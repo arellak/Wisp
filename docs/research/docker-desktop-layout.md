@@ -210,10 +210,11 @@ Statuses are `pending`, `inProgress`, `done`, `failed` (with `error`), and `skip
    - Parse the JSON message stream. A `{"stream":"Loaded image: ..."}` or `"Loaded image ID: ..."` line counts as success. Any `errorDetail` fails the batch.
    - If a batch fails, retry its images one by one to isolate the bad image.
 4. Progress is bytes streamed against the batch `Size` sum (an upper bound).
-5. Bollard: use `export_images` and `import_image_stream`. **Set the request timeout to "none" or hours for these calls (unverified)**, because the default 120 s timeout may cut long streams.
-6. Speed: **not measured yet** (DD must not run during this spike).
-   - Both ends are bound by tar creation and sha256 over uncompressed layers. Data crosses VM → host → VM, both engines in the same WSL VM.
-   - Expect about 80–250 MB/s, so **20 GB ≈ 2–5 min of streaming plus overhead (estimate)**. Step T4 of the test plan measures it.
+5. Bollard: use `export_images` and `import_image_stream`. Bollard's timeout covers the time until the response headers arrive, and `/images/load` answers only after the whole upload, so these calls use a timeout of days (#57).
+6. Speed, measured by #57 between two Wisp test engines (release build, both capped at 1 GiB, same WSL VM, one image per request, `crates/wisp-cli/tests/migrate_wsl.rs`). Docker Desktop itself is not measured yet.
+   - Images: 289 MB (alpine, busybox, hello-world and a 256 MiB random layer) at **24–30 MB/s**, export, load and the ID check included. So 20 GB takes about 12–14 min; the 80–250 MB/s estimate did not hold.
+   - Volumes: a 384 MiB volume at **72 MB/s**, including the read-back and checksum comparison. Small volumes are dominated by the helper containers (about 1 s per volume).
+   - Both ends are bound by tar creation and sha256 over uncompressed layers. Data crosses VM → host → VM, both engines in the same WSL VM. Batching several images per request and finding the bottleneck between export and load are follow-ups.
    - A later optimization is a direct in-VM socket path. DD exposes sockets to integrated distros under `/mnt/wsl/docker-desktop/...` **(unverified)**.
 
 ### 5.3 Volumes

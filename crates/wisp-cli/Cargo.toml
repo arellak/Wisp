@@ -24,12 +24,14 @@ serde.workspace = true
 serde_ignored.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
+wisp-agent-proto.workspace = true
 wisp-core.workspace = true
 wisp-engine.workspace = true
 wisp-ipc.workspace = true
+wisp-migrate.workspace = true
 wisp-platform.workspace = true
 
 [dev-dependencies]

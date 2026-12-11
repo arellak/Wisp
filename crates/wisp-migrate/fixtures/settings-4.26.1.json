@@ -1,0 +1,24 @@
+{
+  "settingsVersion": 35,
+  "autoStart": false,
+  "cpus": 12,
+  "memoryMiB": 2048,
+  "swapMiB": 1024,
+  "diskSizeMiB": 65536,
+  "dataFolder": "C:\\ProgramData\\DockerDesktop\\vm-data",
+  "customWslDistroDir": "",
+  "wslEngineEnabled": true,
+  "useWindowsContainers": false,
+  "useContainerdSnapshotter": false,
+  "kubernetesEnabled": false,
+  "exposeDockerAPIOnTCP2375": false,
+  "proxyHttpMode": "system",
+  "overrideProxyHttp": "",
+  "overrideProxyHttps": "",
+  "overrideProxyExclude": "",
+  "integratedWslDistros": [
+    "Ubuntu",
+    "Neon"
+  ],
+  "enableIntegrationWithDefaultWslDistro": false
+}

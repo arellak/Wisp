@@ -1,0 +1,35 @@
+{
+  "registry-mirrors": [
+    "https://mirror.gcr.io"
+  ],
+  "insecure-registries": [
+    "registry.corp:5000",
+    "10.0.0.0/8"
+  ],
+  "experimental": true,
+  "debug": false,
+  "features": {
+    "buildkit": true,
+    "containerd-snapshotter": true
+  },
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "50m"
+  },
+  "max-concurrent-downloads": 0,
+  "hosts": [
+    "tcp://0.0.0.0:2375"
+  ],
+  "data-root": "/mnt/docker-desktop-disk/data/docker",
+  "exec-opts": [
+    "native.cgroupdriver=systemd"
+  ],
+  "storage-driver": "overlay2",
+  "runtimes": {
+    "nvidia": {
+      "path": "nvidia-container-runtime"
+    }
+  },
+  "tlsverify": false,
+  "userland-proxy": false
+}

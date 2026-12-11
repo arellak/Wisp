@@ -6,6 +6,7 @@ pub mod docker_api;
 pub mod doctor;
 pub mod engine;
 pub mod logs;
+pub mod migrate;
 pub mod output;
 pub mod session;
 pub mod status;
@@ -44,6 +45,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Config(ConfigCommand::Path) => config::run_path(&session),
         Command::Disk(command) => disk::run(&session, command).await?,
         Command::Version(args) => engine::version(&session, args.json).await?,
+        Command::Migrate(args) => return migrate::run(&session, *args).await,
     }
     Ok(0)
 }

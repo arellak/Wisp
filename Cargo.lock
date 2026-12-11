@@ -6127,9 +6127,11 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "wisp-agent-proto",
  "wisp-core",
  "wisp-engine",
  "wisp-ipc",
+ "wisp-migrate",
  "wisp-platform",
 ]
 
@@ -6203,6 +6205,21 @@ dependencies = [
 [[package]]
 name = "wisp-migrate"
 version = "0.1.0"
+dependencies = [
+ "bollard",
+ "bytes",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wisp-agent-proto",
+ "wisp-core",
+]
 
 [[package]]
 name = "wisp-platform"

@@ -1,0 +1,19 @@
+﻿{
+  "SettingsVersion": 40,
+  "AutoStart": true,
+  "Cpus": 4,
+  "MemoryMiB": 4096,
+  "SwapMiB": 1024,
+  "DiskSizeMiB": 131072,
+  "DataFolder": "D:\\Docker\\vm-data",
+  "WslEngineEnabled": false,
+  "UseWindowsContainers": false,
+  "UseContainerdSnapshotter": true,
+  "KubernetesEnabled": true,
+  "ExposeDockerAPIOnTCP2375": true,
+  "ProxyHttpMode": "manual",
+  "OverrideProxyHttp": "http://proxy.corp:3128",
+  "OverrideProxyHttps": "http://proxy.corp:3128",
+  "OverrideProxyExclude": "localhost,127.0.0.1,.corp",
+  "IntegratedWslDistros": []
+}
