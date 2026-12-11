@@ -76,6 +76,17 @@ pub async fn gather(session: &Target) -> Facts {
         None => PingFacts::Skipped("wispd is not running".to_owned()),
     };
     let config_path = session.paths.config_file();
+    let config = Config::load(&config_path);
+    let bind_mounts = match (&ping, &config) {
+        (PingFacts::Answered(_), Ok(loaded)) => {
+            crate::containers::probe(
+                &session.docker_pipe,
+                loaded.config.docker.bind_mount_warn_mib,
+            )
+            .await
+        }
+        _ => None,
+    };
     let docker_cli = docker_cli(session);
     Facts {
         wsl: wsl_info.as_ref().map_err(Problem::from).cloned(),
@@ -84,7 +95,8 @@ pub async fn gather(session: &Target) -> Facts {
             name: session.distro.as_str().to_owned(),
             registration,
         },
-        config: Config::load(&config_path)
+        bind_mounts,
+        config: config
             .map(|loaded| loaded.unknown_keys)
             .map_err(|e| Problem::new(e.code(), e.to_string())),
         config_path,

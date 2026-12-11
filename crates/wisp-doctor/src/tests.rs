@@ -326,6 +326,7 @@ fn json_output_is_stable() {
             "docker_cli",
             "creds_store",
             "docker_desktop",
+            "bind_mounts",
         ],
     );
 }

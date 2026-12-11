@@ -3,6 +3,7 @@
 
 pub mod bundle;
 pub mod checks;
+mod containers;
 pub mod context;
 pub mod docker_api;
 pub mod facts;

@@ -6,6 +6,15 @@ Unknown keys produce a warning in the log and are otherwise ignored. Invalid val
 
 wispd reads the file at start. Changes saved through wispd (GUI or CLI) take effect at once where possible; the others wait for the next engine start. wispd does not watch the file yet, so an edit by hand applies when wispd restarts.
 
+## Windows bind mounts
+
+Windows editors can save a file on `C:\` without delivering a Linux file-change event to a container. Traversing many small files across the WSL drive mount also slows down installs and builds.
+
+- Keep busy directories such as `node_modules` or `vendor` in a named volume. For Linux-native I/O, keep the project on the engine distro's Linux filesystem, for example `\\wsl.localhost\wisp\home\dev\project`. Back up that work before removing the distro. Wisp cannot directly bind another distro's files yet.
+- For code on a Windows drive, set `CHOKIDAR_USEPOLLING=true` or `WATCHPACK_POLLING=true` in the container environment when using the corresponding watcher. Polling costs CPU, so exclude generated directories.
+
+With the engine running, `wisp doctor` and Troubleshoot check bind sources such as `/mnt/c/src`. Set `docker.bind_mount_warn_mib` to the warning threshold in MiB per source, or to 0 to disable the scan. The default is 512 MiB. The check adds file lengths from metadata, skips reparse points and stops at the threshold. The scan budget is 50,000 entries or two seconds across all sources. An incomplete scan with no large source confirmed shows as skipped. Use `docker --context wisp inspect <container> --format '{{json .Mounts}}'` to find the sources.
+
 ## Defaults
 
 ```toml
@@ -29,6 +38,7 @@ transport = "auto"             # auto | hvsocket | stdio: data path for the Dock
 reclaim = "gentle"             # off | gentle | aggressive: give freed memory back to Windows
 
 [docker]
+bind_mount_warn_mib = 512      # warn in doctor at this size in MiB per Windows bind source, 0 disables
 manage_context = true          # create the `wisp` docker context and keep it up to date
 serve_default_pipe = false     # also serve \\.\pipe\docker_engine when no other process owns it
 inject_host_docker_internal = true   # add host.docker.internal and gateway.docker.internal to every new container
