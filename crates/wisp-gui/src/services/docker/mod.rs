@@ -14,6 +14,7 @@ pub mod object_actions;
 pub mod objects;
 mod objects_client;
 pub mod oom_checks;
+pub mod tty;
 
 pub use actions::{ActionOptions, ActionUpdate, AfterPrune, Hooks, OpenTerminal, Request, Target};
 pub use api::{ApiError, DockerApi, EngineClock, EventStream};

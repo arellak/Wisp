@@ -2,6 +2,7 @@ import { Palette } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "theme.slint";
 import { ButtonKind, ComposeRow, ContainerDetail, ContainerOp, ContainerRow, ContainerSelection, EnginePhase, EngineStatus, FeedPhase, ImageDetail, ImageRow, ImageSelection, JsonRow, KeyValue, ListFilter, ListKey, ListStats, LogLine, LogOptions, LogSearch, NavEntry, NetworkRow, Page, PruneEstimate, PruneScope, PullState, ResourceFeed, ResourceKind, RunForm, RunPreview, SortState, StatTile, ToastAction, ToastData, VolumeRow } from "types.slint";
 import { AppHeader } from "components/app-header.slint";
+import { TerminalState } from "globals/terminal-state.slint";
 import { ComposeState } from "globals/compose-state.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
@@ -104,6 +105,11 @@ export component AppWindow inherits Window {
     callback theme-dark-changed(dark: bool);
     callback page-changed(page: Page);
 
+    Timer {
+        interval: 33ms;
+        running: TerminalState.active;
+        triggered => { TerminalState.tick(); }
+    }
     changed dark-theme => {
         root.theme-dark-changed(root.dark-theme);
     }

@@ -1,0 +1,131 @@
+import { Theme } from "../theme.slint";
+import { TerminalState } from "../globals/terminal-state.slint";
+import { Button } from "button.slint";
+import { Notice } from "notice.slint";
+
+export component Terminal inherits VerticalLayout {
+    spacing: Theme.space-s;
+    property <length> cell-width: max(1px, probe.preferred-width / 20);
+    property <int> cols: floor(grid.width / root.cell-width);
+    property <int> rows: floor(grid.height / Theme.log-row-height);
+    changed cols => { TerminalState.resize(root.rows, root.cols); }
+    changed rows => { TerminalState.resize(root.rows, root.cols); }
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        alignment: start;
+        if !TerminalState.active: Text {
+            text: "Start shell";
+            color: Theme.fg-muted;
+            vertical-alignment: center;
+        }
+        for shell in ["sh", "bash", "zsh"]: VerticalLayout {
+            if !TerminalState.active: Button {
+                text: shell;
+                clicked => {
+                    TerminalState.connect(shell, root.rows, root.cols);
+                    keys.focus();
+                }
+            }
+        }
+        if TerminalState.active: Button {
+            text: "Disconnect";
+            clicked => { TerminalState.disconnect(); }
+        }
+        Button {
+            enabled: TerminalState.runs.length > 0;
+            text: "Copy";
+            clicked => {
+                TerminalState.copy();
+                keys.focus();
+            }
+        }
+        Button {
+            text: "Paste";
+            enabled: TerminalState.active;
+            clicked => {
+                TerminalState.paste();
+                keys.focus();
+            }
+        }
+        if TerminalState.position > 0: Button {
+            text: "Latest";
+            clicked => {
+                TerminalState.scroll(-1000);
+                keys.focus();
+            }
+        }
+    }
+    if TerminalState.status != "": Notice { text: TerminalState.status; }
+    grid := Rectangle {
+        vertical-stretch: 1;
+        background: Theme.terminal-bg;
+        clip: true;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Container terminal";
+        accessible-value: TerminalState.cursor-line;
+        probe := Text {
+            visible: false;
+            text: "00000000000000000000";
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+        }
+        for run in TerminalState.runs: Rectangle {
+            x: run.col * root.cell-width;
+            y: run.row * Theme.log-row-height;
+            width: run.width * root.cell-width;
+            height: Theme.log-row-height;
+            background: run.bg;
+            Text {
+                text: run.text;
+                font-family: Theme.mono-family;
+                font-size: Theme.mono-size;
+                font-weight: run.bold ? Theme.weight-semibold : 400;
+                color: run.fg;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        keys := FocusScope {
+            key-pressed(event) => {
+                if !TerminalState.active { return reject; }
+                if event.modifiers.control && event.modifiers.shift && (event.text == "C" || event.text == "c") {
+                    TerminalState.copy();
+                } else if event.modifiers.control && event.modifiers.shift && (event.text == "V" || event.text == "v") {
+                    TerminalState.paste();
+                } else if event.modifiers.shift && event.text == Key.PageUp {
+                    TerminalState.scroll(root.rows);
+                } else if event.modifiers.shift && event.text == Key.PageDown {
+                    TerminalState.scroll(-root.rows);
+                } else {
+                    TerminalState.key(event.text, event.modifiers.control, event.modifiers.alt);
+                }
+                return accept;
+            }
+        }
+        TouchArea {
+            mouse-cursor: text;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    keys.focus();
+                    TerminalState.select(floor(self.mouse-y / Theme.log-row-height), floor(self.mouse-x / root.cell-width), true);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    TerminalState.select(floor(self.mouse-y / Theme.log-row-height), floor(self.mouse-x / root.cell-width), false);
+                }
+            }
+            scroll-event(event) => {
+                TerminalState.scroll(event.delta-y > 0px ? 3 : -3);
+                return accept;
+            }
+        }
+    }
+    Text {
+        text: "Drag to select  ·  Ctrl+Shift+C / V to copy or paste  ·  Shift+Page Up / Down for history";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        overflow: elide;
+    }
+}

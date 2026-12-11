@@ -114,6 +114,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     if let Some(page) = options.page {
         app.set_page(navigation::ui_page(page));
     }
+    let tty = crate::state::terminal::bind(&app);
     let files = crate::state::files::bind(&app, context.downloads_dir.clone());
     let closing = watch_close(&app);
 
@@ -141,6 +142,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             requests,
             detail: detail_commands,
             files,
+            tty,
             compose: compose_commands,
             troubleshoot: troubleshoot_commands,
             builds,
@@ -257,6 +259,7 @@ struct Channels {
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     files: UnboundedReceiver<crate::state::files::Job>,
+    tty: tokio::sync::mpsc::Receiver<docker::tty::Attach>,
     compose: UnboundedReceiver<ComposeCommand>,
     troubleshoot: UnboundedReceiver<TroubleshootCommand>,
     builds: UnboundedReceiver<crate::state::builds::Job>,
@@ -313,6 +316,7 @@ fn spawn_services(
         requests,
         detail,
         files,
+        tty,
         compose: compose_commands,
         troubleshoot: troubleshoot_commands,
         builds,
@@ -332,6 +336,7 @@ fn spawn_services(
                     }),
                 };
                 let actions = actions(api.clone(), requests, running.clone(), sink.clone(), hooks);
+                let tty = docker::tty::run(api.clone(), tty);
                 let files = crate::state::files::run(api.clone(), files);
                 let details = {
                     let (api, running, sink) = (api.clone(), running.clone(), sink.clone());
@@ -366,6 +371,7 @@ fn spawn_services(
                     actions,
                     details,
                     files,
+                    tty,
                     compose,
                     troubleshoot,
                     builds,
