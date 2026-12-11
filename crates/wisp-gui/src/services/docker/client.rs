@@ -57,7 +57,7 @@ impl BollardApi {
 }
 
 impl BollardApi {
-    pub(super) fn long_requests(&self) -> Docker {
+    pub(crate) fn long_requests(&self) -> Docker {
         self.docker.clone().with_timeout(LONG_TIMEOUT)
     }
 

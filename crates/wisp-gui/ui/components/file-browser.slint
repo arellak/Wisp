@@ -1,0 +1,90 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button } from "button.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+import { Notice } from "notice.slint";
+import { TextField } from "text-field.slint";
+import { FileState } from "../globals/file-state.slint";
+
+export component FileBrowser inherits Rectangle {
+    init => {
+        if FileState.path == "" {
+            FileState.browse("/");
+        }
+    }
+    VerticalLayout {
+        spacing: Theme.space-m;
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            Button {
+                text: "Up";
+                enabled: !FileState.busy && FileState.path != "/" && FileState.path != "";
+                clicked => { FileState.browse(FileState.parent-path); }
+            }
+            field := TextField {
+                horizontal-stretch: 1;
+                placeholder: "Absolute directory, e.g. /etc";
+                mono: true;
+                text: FileState.path;
+                accepted(value) => { FileState.browse(value); }
+            }
+            Button {
+                text: "Go";
+                enabled: !FileState.busy;
+                clicked => { FileState.browse(field.text); }
+            }
+            Button {
+                text: "Refresh";
+                enabled: !FileState.busy && FileState.path != "";
+                clicked => { FileState.browse(FileState.path); }
+            }
+        }
+        if FileState.path != "": Text {
+            text: "Current folder   " + FileState.path;
+            color: Theme.fg-muted;
+            overflow: elide;
+        }
+        Notice { text: FileState.note; }
+        ListView {
+            vertical-stretch: 1;
+            for row in FileState.rows: Rectangle {
+                height: Theme.control-height + Theme.space-s;
+                HorizontalLayout {
+                    spacing: Theme.space-s;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.name + (row.directory ? "/" : "");
+                        color: Theme.fg;
+                        font-family: Theme.mono-family;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: row.mode;
+                        color: Theme.fg-muted;
+                        vertical-alignment: center;
+                    }
+                    if row.directory: Button {
+                        text: "Open";
+                        enabled: !FileState.busy;
+                        clicked => { FileState.browse(row.path); }
+                    }
+                    Button {
+                        text: "Download";
+                        enabled: !FileState.busy && row.downloadable;
+                        clicked => { FileState.download(row.path); }
+                    }
+                }
+            }
+        }
+    }
+    if FileState.source != "": ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Upload to " + FileState.path + "?";
+        message: FileState.source + "\nExisting files with matching names can be replaced.";
+        confirm-text: "Upload";
+        confirmed => { FileState.upload(); }
+        cancelled => { FileState.source = ""; }
+    }
+}

@@ -1,0 +1,19 @@
+export struct FileRow {
+    path: string,
+    name: string,
+    mode: string,
+    directory: bool,
+    downloadable: bool,
+}
+
+export global FileState {
+    in property <[FileRow]> rows;
+    in property <string> path;
+    in property <string> parent-path;
+    in property <string> note;
+    in property <bool> busy;
+    in-out property <string> source;
+    callback browse(string);
+    callback download(string);
+    callback upload();
+}

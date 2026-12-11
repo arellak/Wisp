@@ -9,6 +9,7 @@ mod detail_client;
 pub mod detail_service;
 pub mod events;
 pub mod feed;
+pub mod files;
 pub mod object_actions;
 pub mod objects;
 mod objects_client;

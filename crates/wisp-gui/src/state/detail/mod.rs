@@ -140,6 +140,12 @@ pub fn sync(app: &AppWindow, view: &ResourceView<'_>) {
 }
 
 fn clear_models(app: &AppWindow) {
+    let files = app.global::<ui::FileState>();
+    files.set_busy(false);
+    files.set_path("".into());
+    files.set_rows(ModelRc::default());
+    files.set_source("".into());
+    files.set_note("".into());
     with_logs(app, LogModel::clear);
     with_inspect(app, JsonTreeModel::clear);
     with_usage(app, UsageModel::clear);
@@ -204,6 +210,11 @@ fn engine_running(app: &AppWindow) -> bool {
 fn reload_logs(app: &AppWindow, requests: &Requests, since: LogSince) {
     let mut detail = app.get_container_detail();
     detail.session = detail.session.saturating_add(1);
+    let files = app.global::<ui::FileState>();
+    if files.get_busy() {
+        files.set_busy(false);
+        files.set_note("Refresh to check for changes.".into());
+    }
     detail.log_note = "".into();
     let number = session(&detail);
     app.set_container_detail(detail);

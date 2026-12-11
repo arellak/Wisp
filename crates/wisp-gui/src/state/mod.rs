@@ -5,6 +5,7 @@ pub mod connection;
 pub mod dashboard;
 pub mod detail;
 pub mod details;
+pub(crate) mod files;
 pub mod forms;
 pub mod logs;
 pub mod navigation;
