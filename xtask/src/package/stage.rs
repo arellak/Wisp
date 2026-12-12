@@ -72,6 +72,11 @@ pub fn plan(sources: &Sources) -> Vec<Entry> {
             .map(|name| entry(InstallDir::Bin, name, sources.cli.join("bin").join(name))),
     );
     entries.push(entry(InstallDir::Bin, DISTRO_FILE, sources.distro.clone()));
+    entries.push(entry(
+        InstallDir::Bin,
+        "wisp-wsl.sh",
+        sources.workspace.join("installer").join("wisp-wsl.sh"),
+    ));
     entries.extend(
         ["docker-compose.exe", "docker-buildx.exe"]
             .into_iter()
@@ -214,6 +219,7 @@ mod tests {
                 "bin/docker.exe",
                 "bin/docker-credential-wincred.exe",
                 "bin/wisp-distro.tar.gz",
+                "bin/wisp-wsl.sh",
                 "bin/cli-plugins/docker-compose.exe",
                 "bin/cli-plugins/docker-buildx.exe",
                 "LICENSE.txt",
