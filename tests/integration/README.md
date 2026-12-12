@@ -11,6 +11,13 @@ The first checks installation, shutdown and upgrade with a persistent named volu
 The second uses a private Docker pipe and configuration to check lazy installation,
 host aliases, parallel API calls, a published TCP port, hello-world, Unicode and spaced
 bind paths, stdin, exec, TTY output, logs, build, Compose and a 512 MiB save/load.
+The bind checks cover the four [path translation fields](../../docs/research/path-translation.md):
+short binds, structured mounts, inline local driver options and named local volumes.
+They check read-only behavior, write-back and a relative Compose file mount. The build
+captures both explicit `--add-host` aliases during a BuildKit `RUN` and compares them
+with the automatically injected runtime addresses. This tests the documented build
+workaround. It does not establish automatic DNS resolution during builds.
+
 The longer standalone relay benchmark still runs both transports and a 1 GiB image.
 
 - Set `WISP_TEST_DISTRO_TARBALL` to override the bundled archive.
