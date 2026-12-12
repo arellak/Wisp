@@ -26,7 +26,7 @@ const GIB: u64 = 1 << 30;
 const TRIM_TIME: Duration = Duration::from_secs(1);
 const COMPACT_TIME: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct World {
     installed: bool,
     sparse: bool,
@@ -34,6 +34,8 @@ struct World {
     used: u64,
     /// A Docker API client that uses the engine while it trims.
     client_during_trim: Option<Arc<Activity>>,
+    /// Runs while the disk is measured, after `compact` read the engine state.
+    during_measure: Option<Box<dyn FnOnce() + Send>>,
     calls: Vec<&'static str>,
 }
 
@@ -134,16 +136,20 @@ impl EngineHost for FakeEngine {
 
     async fn with_stopped<T: Send>(
         &self,
+        stop_running: bool,
         operation: impl Future<Output = T> + Send,
-    ) -> Result<T, HostError> {
+    ) -> Result<Option<T>, HostError> {
         let _operation = self.operations.lock().await;
         let was_running = self.state() == EngineState::Running;
+        if was_running && !stop_running {
+            return Ok(None);
+        }
         self.halt();
         let output = operation.await;
         if was_running {
             self.launch();
         }
-        Ok(output)
+        Ok(Some(output))
     }
 
     fn transport(&self) -> Option<Arc<dyn Transport>> {
@@ -160,6 +166,10 @@ struct FakeDisk(Shared);
 
 impl DiskControl for FakeDisk {
     fn vhdx(&self) -> Result<Option<VhdxUsage>, DiskError> {
+        let during = self.0.lock().unwrap().during_measure.take();
+        if let Some(during) = during {
+            during();
+        }
         let world = self.0.lock().unwrap();
         Ok(world.installed.then(|| VhdxUsage {
             path: PathBuf::from(r"C:\wisp\distro\ext4.vhdx"),
@@ -221,6 +231,7 @@ fn installed(sparse: bool) -> World {
         allocated: 12 * GIB,
         used: 3 * GIB,
         client_during_trim: None,
+        during_measure: None,
         calls: Vec::new(),
     }
 }
@@ -293,6 +304,21 @@ async fn a_compaction_that_may_not_stop_the_engine_refuses_once_it_runs() {
         ["trim"],
         "a sparse disk never stops the engine",
     );
+}
+
+/// GH-198: the engine was stopped when `compact` looked, and a lazy start completed while
+/// the disk was measured.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_that_may_not_stop_the_engine_refuses_a_lazy_start_that_came_first() {
+    let (service, world) = service(installed(false), EngineState::Stopped);
+    let engine = service.engine.clone();
+    world.lock().unwrap().during_measure = Some(Box::new(move || {
+        engine.launch();
+    }));
+    let err = service.compact(RunningEngine::Keep).await.unwrap_err();
+    assert!(matches!(err, DiskServiceError::WouldStopEngine), "{err}");
+    assert_eq!(calls(&world), ["start"], "no stop and no compaction");
+    assert_eq!(service.engine.state(), EngineState::Running);
 }
 
 #[tokio::test(start_paused = true)]
