@@ -179,10 +179,18 @@ fn layer_analysis(sizes: impl Iterator<Item = i64>) -> Vec<KeyValue> {
 
 fn apply_image_detail(app: &AppWindow, reference: &str, detail: Result<ImageDetail, String>) {
     let mut current = app.get_image_detail();
-    if current.reference != reference {
+    if current.id != reference {
         return;
     }
     current.loading = false;
+    if let Ok(reply) = &detail
+        && reply.id != reference
+    {
+        current.error =
+            "The engine returned a different image. Refresh Images and try again.".into();
+        app.set_image_detail(current);
+        return;
+    }
     match detail {
         Ok(detail) => {
             let now = format::unix_now();
@@ -239,8 +247,8 @@ fn apply_action(app: &AppWindow, update: ActionUpdate) {
             ToastAction::None,
         )),
         ActionUpdate::Pull(view) => pull::flow::apply(app, &view),
-        ActionUpdate::ImageDetail(reference, detail) => {
-            apply_image_detail(app, &reference, detail);
+        ActionUpdate::ImageDetail(id, detail) => {
+            apply_image_detail(app, &id, detail);
         }
         ActionUpdate::VolumeSizes(sizes) => volumes::apply_sizes(app, sizes),
         ActionUpdate::VolumeDetail(name, detail) => volumes::apply_detail(app, &name, detail),

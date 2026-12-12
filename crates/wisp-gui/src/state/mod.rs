@@ -9,6 +9,7 @@ pub mod detail;
 pub mod details;
 pub(crate) mod files;
 pub mod forms;
+mod image_report;
 pub mod logs;
 pub mod migration;
 pub mod navigation;

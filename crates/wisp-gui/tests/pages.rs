@@ -373,6 +373,36 @@ fn containers_and_images_pages_with_data() {
     );
     let images = shot("images-100");
 
+    // The title can move to another image while inspection is in flight.
+    click_row(&app, 1);
+    app.invoke_inspect_image();
+    assert_eq!(app.get_image_detail().reference, "app-98:latest");
+    assert_eq!(recorded.take(), [Request::InspectImage(image_id(98))]);
+    let reply = |request, returned| {
+        store::apply(
+            &app,
+            &context,
+            Update::Action(ActionUpdate::ImageDetail(
+                image_id(request),
+                Ok(control::ImageDetail {
+                    id: image_id(returned),
+                    layers: Vec::new(),
+                    labels: vec![("from".into(), "reply".into())],
+                }),
+            )),
+        );
+    };
+    reply(97, 97);
+    assert!(app.get_image_detail().loading);
+    reply(98, 97);
+    assert!(!app.get_image_detail().error.is_empty());
+    assert_eq!(app.get_image_detail().labels.row_count(), 0);
+    app.invoke_inspect_image();
+    assert_eq!(recorded.take(), [Request::InspectImage(image_id(98))]);
+    reply(98, 98);
+    assert!(app.get_image_detail().error.is_empty());
+    assert_eq!(app.get_image_detail().labels.row_count(), 1);
+
     click_row(&app, 0);
     assert_eq!(app.get_image_selection().reference, image_id(99));
     press(&app, Key::Return);

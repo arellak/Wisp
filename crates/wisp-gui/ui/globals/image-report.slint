@@ -1,0 +1,8 @@
+export global ImageReportState {
+    in-out property <bool> opened;
+    in property <bool> busy;
+    in-out property <string> summary;
+    in-out property <int> session;
+    callback read-report(string);
+    callback close();
+}

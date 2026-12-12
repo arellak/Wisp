@@ -5,6 +5,8 @@ import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ImageCells } from "../components/image-cells.slint";
 import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
+import { ImageReportDialog } from "../components/image-report-dialog.slint";
+import { ImageReportState } from "../globals/image-report.slint";
 import { ImageToolbar } from "../components/image-toolbar.slint";
 import { PruneDialog } from "../components/prune-dialog.slint";
 import { RegistryDialog } from "../components/registry-dialog.slint";
@@ -272,7 +274,13 @@ export component ImagesPage inherits Rectangle {
         detail: root.detail;
         push => { root.dialog = ImageDialog.push; }
         closed => {
+            ImageReportState.close();
             root.dialog = ImageDialog.none;
         }
+    }
+    if root.dialog == ImageDialog.details && ImageReportState.opened: ImageReportDialog {
+        width: parent.width;
+        height: parent.height;
+        image-id: root.detail.id;
     }
 }

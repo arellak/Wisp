@@ -1,0 +1,50 @@
+import { ButtonKind } from "../types.slint";
+import { Theme } from "../theme.slint";
+import { ImageReportState } from "../globals/image-report.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+import { Button } from "button.slint";
+
+export component ImageReportDialog inherits Dialog {
+    in property <string> image-id;
+    title: "Local image report";
+    description: "Open an existing Trivy JSON report up to 8 MiB. Wisp checks the image ID and counts findings locally. It cannot verify the report’s source or age.";
+    card-width: 620px;
+    cancelled => { ImageReportState.close(); }
+
+    Text {
+        text: root.image-id;
+        color: Theme.fg-muted;
+        font-family: Theme.mono-family;
+        font-size: Theme.font-size-s;
+        wrap: char-wrap;
+    }
+    file := TextField {
+        label: "Full path to report";
+        placeholder: "C:\\Reports\\image.json";
+        init => { self.focus(); }
+        accepted(path) => { ImageReportState.read-report(path); }
+        edited => {
+            ImageReportState.session += 1;
+            ImageReportState.summary = "";
+        }
+    }
+    if ImageReportState.busy || ImageReportState.summary != "": Text {
+        text: ImageReportState.busy ? "Reading report…" : ImageReportState.summary;
+        wrap: word-wrap;
+        color: Theme.fg;
+        font-size: Theme.font-size-s;
+    }
+    DialogButtons {
+        Button {
+            text: "Back";
+            clicked => { ImageReportState.close(); }
+        }
+        Button {
+            text: "Read report";
+            kind: ButtonKind.primary;
+            enabled: !ImageReportState.busy && file.text != "";
+            clicked => { ImageReportState.read-report(file.text); }
+        }
+    }
+}
