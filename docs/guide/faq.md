@@ -70,6 +70,20 @@ Linux keeps freed memory as page cache. Wisp gives the engine's cache back to Wi
 
 Only Wisp's own cache is reclaimed. `vmmemWSL` in Task Manager holds all running WSL distros, not only Wisp, so other distros also count there. `wisp status` and `wisp stats` show the engine's own use.
 
+### What do the dashboard numbers mean?
+
+The three tiles on the dashboard show the last five minutes, one sample every 2 seconds:
+
+| Tile | Value | Detail line |
+|---|---|---|
+| Memory | the engine's memory, including Linux page cache (the cgroup's `memory.current`) | the engine's limit (`resources.memory_max`) or the VM's total, and the use without cache |
+| CPU | the engine's CPU use; 100% is one core | how many cores the WSL VM has |
+| WSL VM on Windows | the working set of `vmmemWSL` | `vmmemWSL` is shared with your other running distros; wispd's own memory |
+
+The engine tiles show `--` while the engine is stopped. That is the normal idle state: only wispd keeps running.
+
+The count tiles (containers, Compose projects, images, volumes) open their pages. *Reclaim disk space* on the disk card runs the same trim or compaction as `wisp disk compact`.
+
 ## Disk
 
 ### Where are my images and volumes stored?
@@ -158,6 +172,17 @@ That is the intended path: dockerd listens on the port inside the WSL VM, and WS
 `wisp doctor` checks published TCP ports while the engine runs: it connects to each from Windows over loopback and reports the ones that fail. It does not test UDP ports or ports bound to other addresses; check those with the application's own client. See [Published ports](troubleshooting.md#published-ports).
 
 Not measured yet: the full matrix of TCP and UDP, IPv4 and IPv6, and NAT and mirrored WSL networking ([#21](https://github.com/arellak/Wisp/issues/21), [ports.md](../research/ports.md)).
+
+### Does Wisp work with a VPN?
+
+Wisp uses WSL's networking, so a VPN affects Wisp the same way it affects your other WSL distros. Wisp has not been tested with VPN clients yet ([#21](https://github.com/arellak/Wisp/issues/21)).
+
+In WSL's default NAT mode, some VPN clients break DNS or routing for the VM: pulls fail with name resolution or timeout errors while Windows itself works. These shared WSL settings usually help; they affect every distro, so try them one at a time:
+
+- `networkingMode=mirrored` (`wisp config wsl networkingMode mirrored --apply`). The VM uses Windows' network interfaces and routes, including the VPN's. With mirrored mode, set `hostAddressLoopback=true` as well, so containers still reach services on Windows through `host.docker.internal`.
+- `dnsTunneling=true` in the `[wsl2]` section of `%USERPROFILE%\.wslconfig`. WSL then answers DNS through Windows, so the VPN's DNS servers and split DNS apply. `wisp config wsl` does not offer this key; edit the file yourself.
+
+Both take effect after the WSL VM restarts (`wsl --shutdown` stops every distro). `wisp doctor` shows the networking mode under *Shared WSL settings*.
 
 ## host.docker.internal
 
