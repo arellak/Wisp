@@ -57,6 +57,39 @@ scenario variables unset.
 - For the GUI, include the terminal tools below in the root filesystem.
   Leave `WISP_TEST_TTY_IMAGE` unset and run the same GUI command as below.
 
+## Windows console relay (GH-89)
+
+This is a manual check. In a real Windows Terminal or conhost window, set up
+the offline relay variables and pinned Alpine image above. In PowerShell, run
+
+```powershell
+$env:WISP_TEST_CONSOLE = '1'
+try {
+    cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture --test-threads=1
+} finally {
+    Remove-Item Env:WISP_TEST_CONSOLE
+}
+```
+
+The check uses the temporary Docker configuration and test pipe. It replaces
+the offline workload with an interactive `docker run -it` session. Do not pipe
+or redirect the test. Allow up to three minutes from the start of the session.
+
+1. Wait for the initial rows and columns. Resize the window and leave it at
+   the new size until the next prompt. Verify the values change as expected.
+2. Press Ctrl+C once. Wait for the interrupt acknowledgement from inside Linux.
+3. Press Ctrl+P then Ctrl+Q to detach. The fixture uses a separate exec to
+   read both sizes and the interrupt marker from the still-running container.
+   It then removes the container and tears down its disposable engine.
+4. Record the commit, Windows and WSL versions, console, reported sizes,
+   acknowledgement and detach result in GH-89. Repeat in the other console.
+   An automated check of the record parser alone does not verify a console.
+
+Check the GUI launcher separately on an installed test machine. Use **Open
+terminal** on a running test container. Verify the named Windows Terminal tab
+opens into that container. Repeat on a host without Windows Terminal for the
+conhost fallback. Exit the shell and verify the container remains running.
+
 ## Private registry login
 
 Run this opt-in check only with a disposable engine and a private registry
