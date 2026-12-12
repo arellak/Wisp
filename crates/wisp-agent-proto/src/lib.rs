@@ -16,7 +16,7 @@ pub use control::{
     GuestNetwork, Health, HostMessage, IoBytes, Limits, LimitsError, LogLevel, LogLine, LogSource,
     METRICS_VERSION, MemoryStats, Metrics, MountSources, MountsReport, NETWORK_VERSION, NetBytes,
     Outcome, PROBE_PROOF_VERSION, PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode,
-    ReclaimReport, Reply, Request, RequestId, Stats, TrimReport, Versions, VmMetrics,
+    ReclaimReport, Reply, Request, RequestId, StartTimings, Stats, TrimReport, Versions, VmMetrics,
 };
 pub use daemon::{ApplyMode, DaemonChange, DaemonConfigError, DaemonSettings, OwnedKey};
 pub use mux::{

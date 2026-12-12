@@ -18,7 +18,7 @@ use wisp_core::{EngineState, ErrorCode};
 
 use super::{
     AgentControl, AgentError, AgentLink, AgentPhase, EngineHost, HostError, Release, Started,
-    Transport,
+    Transport, phases::StartPhases,
 };
 
 const ANCHOR_EXIT_GRACE: Duration = Duration::from_secs(5);
@@ -255,6 +255,7 @@ impl<B: Backend> Supervisor<B> {
     }
 
     async fn launch(&self) -> Result<RunningEngine, HostError> {
+        let mut phases = StartPhases::begin();
         if !self.preflight_passed.load(Ordering::Relaxed) {
             self.backend.preflight().await?;
             self.preflight_passed.store(true, Ordering::Relaxed);
@@ -268,7 +269,8 @@ impl<B: Backend> Supervisor<B> {
         }
         self.guest_dirty.store(true, Ordering::Relaxed);
         let mut launched = self.backend.launch().await?;
-        if let Err(e) = self.bring_up(&mut launched).await {
+        phases.launched();
+        if let Err(e) = self.bring_up(&mut launched, &mut phases).await {
             launched.anchor.kill().await;
             if let Err(halt) = self.halt().await {
                 warn!(error = %halt, "cannot stop the guest after a failed start");
@@ -279,6 +281,8 @@ impl<B: Backend> Supervisor<B> {
             transport: launched.link.transport(),
             control: launched.link.control(),
         });
+        phases.running(launched.link.timings());
+        info!("{phases}");
         self.set(EngineState::Running);
         let (stop, stop_requests) = oneshot::channel();
         let task = tokio::spawn(supervise(
@@ -339,7 +343,11 @@ impl<B: Backend> Supervisor<B> {
         shutdown.map_err(HostError::from)
     }
 
-    async fn bring_up(&self, launched: &mut Launched<B::Link, B::Anchor>) -> Result<(), HostError> {
+    async fn bring_up(
+        &self,
+        launched: &mut Launched<B::Link, B::Anchor>,
+        phases: &mut StartPhases,
+    ) -> Result<(), HostError> {
         let Launched { link, anchor } = launched;
         let after = self.timeouts.handshake;
         let deadline = Instant::now() + after;
@@ -348,6 +356,7 @@ impl<B: Backend> Supervisor<B> {
                 .map_err(|_| AgentError::Timeout { phase: AgentPhase::Handshake, after })??,
             exit = anchor.exited() => return Err(HostError::AnchorExited(exit)),
         };
+        phases.connected();
         info!(version = agent.version, "wisp-agent connected");
         let after = self.timeouts.ready;
         let deadline = Instant::now() + after;

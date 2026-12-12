@@ -15,6 +15,8 @@ use wisp_agent_proto::{
 
 pub const FILE_NAME: &str = "daemon.json";
 const CANDIDATE_NAME: &str = ".daemon.json.candidate";
+/// The validator's identity and the text it accepted for the live file.
+const CHECKED_NAME: &str = ".daemon.json.checked";
 const MAX_REJECTION_LEN: usize = 2000;
 
 /// Checks a candidate `daemon.json` the way dockerd reads it at start
@@ -24,6 +26,19 @@ pub trait Validator {
         &self,
         config_file: &Path,
     ) -> impl Future<Output = Result<(), ValidateError>> + Send;
+
+    /// Changes whenever the validator could judge a file differently, such as a new dockerd
+    /// binary. `None` checks every file.
+    fn identity(&self) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    Validated,
+    /// The live file already had this text, and the same validator accepted it before.
+    Unchanged,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +111,7 @@ pub struct DaemonFile<V> {
     dir: PathBuf,
     path: PathBuf,
     candidate: PathBuf,
+    checked: PathBuf,
     validator: V,
 }
 
@@ -105,6 +121,7 @@ impl<V: Validator> DaemonFile<V> {
         Self {
             path: dir.join(FILE_NAME),
             candidate: dir.join(CANDIDATE_NAME),
+            checked: dir.join(CHECKED_NAME),
             dir,
             validator,
         }
@@ -114,9 +131,22 @@ impl<V: Validator> DaemonFile<V> {
         &self.path
     }
 
-    /// Renders `settings`, lets dockerd check them, then replaces the file atomically.
-    pub async fn install(&self, settings: &DaemonSettings) -> Result<(), DaemonFileError> {
-        self.validated_candidate(settings).await?;
+    /// Renders `settings`, lets dockerd check them, then replaces the file atomically. A file
+    /// that dockerd accepted before is left as it is: `dockerd --validate` costs a cold start
+    /// of dockerd on every engine start (GH-158).
+    pub async fn install(&self, settings: &DaemonSettings) -> Result<Installed, DaemonFileError> {
+        let text = daemon::render(settings)?;
+        let checked = self
+            .validator
+            .identity()
+            .map(|identity| format!("{identity}\n{text}"));
+        if checked
+            .as_deref()
+            .is_some_and(|checked| self.is_checked(&text, checked))
+        {
+            return Ok(Installed::Unchanged);
+        }
+        self.validated_candidate(&text).await?;
         let replaced = fs::rename(&self.candidate, &self.path)
             .and_then(|()| sync_dir(&self.dir))
             .map_err(|source| DaemonFileError::Write {
@@ -126,12 +156,23 @@ impl<V: Validator> DaemonFile<V> {
         if replaced.is_err() {
             let _ = fs::remove_file(&self.candidate);
         }
-        replaced
+        replaced?;
+        if let Some(checked) = checked
+            && fs::write(&self.checked, checked).is_err()
+        {
+            let _ = fs::remove_file(&self.checked);
+        }
+        Ok(Installed::Validated)
+    }
+
+    fn is_checked(&self, text: &str, checked: &str) -> bool {
+        fs::read_to_string(&self.path).is_ok_and(|live| live == text)
+            && fs::read_to_string(&self.checked).is_ok_and(|stamp| stamp == checked)
     }
 
     /// Lets dockerd check `settings` and leaves the file as it is.
     pub async fn check(&self, settings: &DaemonSettings) -> Result<(), DaemonFileError> {
-        self.validated_candidate(settings).await?;
+        self.validated_candidate(&daemon::render(settings)?).await?;
         let _ = fs::remove_file(&self.candidate);
         Ok(())
     }
@@ -146,7 +187,9 @@ impl<V: Validator> DaemonFile<V> {
         let change = daemon::classify(applied, new)?;
         match change.mode {
             ApplyMode::Unchanged => {}
-            ApplyMode::Reload => self.install(new).await?,
+            ApplyMode::Reload => {
+                self.install(new).await?;
+            }
             ApplyMode::Restart => self.check(new).await?,
         }
         Ok(change)
@@ -154,8 +197,7 @@ impl<V: Validator> DaemonFile<V> {
 
     /// The candidate is removed again on every failure, and when the future is dropped while
     /// dockerd checks it.
-    async fn validated_candidate(&self, settings: &DaemonSettings) -> Result<(), DaemonFileError> {
-        let text = daemon::render(settings)?;
+    async fn validated_candidate(&self, text: &str) -> Result<(), DaemonFileError> {
         let candidate = Candidate(Some(&self.candidate));
         write_synced(&self.candidate, text.as_bytes()).map_err(|source| {
             DaemonFileError::Write {
@@ -213,12 +255,20 @@ mod tests {
     struct FakeValidator {
         reject: Option<&'static str>,
         seen: Mutex<Vec<(PathBuf, Value)>>,
+        identity: Mutex<Option<String>>,
     }
 
     impl FakeValidator {
         fn rejecting(message: &'static str) -> Self {
             Self {
                 reject: Some(message),
+                ..Self::default()
+            }
+        }
+
+        fn identified(identity: &str) -> Self {
+            Self {
+                identity: Mutex::new(Some(identity.to_owned())),
                 ..Self::default()
             }
         }
@@ -244,6 +294,10 @@ mod tests {
                 )),
                 None => Ok(()),
             }
+        }
+
+        fn identity(&self) -> Option<String> {
+            self.identity.lock().unwrap().clone()
         }
     }
 
@@ -281,6 +335,41 @@ mod tests {
         );
         assert_eq!(seen[0].1["debug"], true);
         assert_eq!(read(file.path())["debug"], true);
+        assert_eq!(files(dir.path()), [FILE_NAME]);
+    }
+
+    #[tokio::test]
+    async fn a_file_the_same_dockerd_accepted_is_not_checked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = DaemonFile::new(dir.path(), FakeValidator::identified("dockerd 1"));
+        let debug = settings(json!({"debug": true}));
+        assert_eq!(file.install(&debug).await.unwrap(), Installed::Validated);
+        assert_eq!(file.install(&debug).await.unwrap(), Installed::Unchanged);
+        assert_eq!(file.validator.seen().len(), 1);
+        assert_eq!(files(dir.path()), [CHECKED_NAME, FILE_NAME]);
+
+        let quiet = settings(json!({"debug": false}));
+        assert_eq!(file.install(&quiet).await.unwrap(), Installed::Validated);
+        assert_eq!(read(file.path())["debug"], false);
+
+        *file.validator.identity.lock().unwrap() = Some("dockerd 2".to_owned());
+        assert_eq!(file.install(&quiet).await.unwrap(), Installed::Validated);
+        assert_eq!(file.install(&quiet).await.unwrap(), Installed::Unchanged);
+
+        fs::write(file.path(), "{}\n").unwrap();
+        assert_eq!(file.install(&quiet).await.unwrap(), Installed::Validated);
+        assert_eq!(read(file.path())["debug"], false);
+        assert_eq!(file.validator.seen().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn without_an_identity_every_install_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = DaemonFile::new(dir.path(), FakeValidator::default());
+        let debug = settings(json!({"debug": true}));
+        file.install(&debug).await.unwrap();
+        assert_eq!(file.install(&debug).await.unwrap(), Installed::Validated);
+        assert_eq!(file.validator.seen().len(), 2);
         assert_eq!(files(dir.path()), [FILE_NAME]);
     }
 

@@ -27,7 +27,7 @@ use crate::wsl::network::{self, HostAddress, NetworkingMode};
 
 use super::{
     AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, HostGateway,
-    RequestFuture, Transport, TransportError,
+    LinkTimings, RequestFuture, Transport, TransportError,
 };
 
 const VSOCK_PORT_BASE: u32 = 0x1000_0000;
@@ -201,6 +201,7 @@ impl GatewayUpdates {
 }
 
 struct Running {
+    timings: LinkTimings,
     gateway: Option<watch::Receiver<HostGateway>>,
     vm_memory: Option<u64>,
     protocol_version: ProtocolVersion,
@@ -382,6 +383,10 @@ impl AgentLink for CarrierLink {
                 other => debug!(message = message_name(&other), "ignored during startup"),
             }
         };
+        let timings = LinkTimings {
+            ready_at: Instant::now(),
+            agent: ready.timings,
+        };
         info!(
             dockerd = ready.health.versions.dockerd.as_deref(),
             containerd = ready.health.versions.containerd.as_deref(),
@@ -412,6 +417,7 @@ impl AgentLink for CarrierLink {
             started.gateway,
         ));
         self.running = Some(Running {
+            timings,
             gateway,
             vm_memory: started.hello.mem_total,
             protocol_version: started.hello.protocol_version,
@@ -474,6 +480,10 @@ impl AgentLink for CarrierLink {
                 protocol_version: r.protocol_version,
             }) as Arc<dyn AgentControl>
         })
+    }
+
+    fn timings(&self) -> Option<LinkTimings> {
+        self.running.as_ref().map(|r| r.timings)
     }
 }
 

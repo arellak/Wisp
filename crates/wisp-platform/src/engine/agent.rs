@@ -4,7 +4,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
 };
-use wisp_agent_proto::{AgentErrorCode, ProtocolVersion, Reply, Request};
+use wisp_agent_proto::{AgentErrorCode, ProtocolVersion, Reply, Request, StartTimings};
 use wisp_core::{ErrorCode, HasErrorCode, resources::ResourcesError};
 
 use super::{Transport, TransportError};
@@ -24,6 +24,15 @@ impl fmt::Debug for AgentIo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentInfo {
     pub version: String,
+}
+
+/// How the agent's part of a start went, for the start's log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkTimings {
+    /// The agent's `ready` arrived.
+    pub ready_at: Instant,
+    /// Counted from the agent's receipt of `config`.
+    pub agent: Option<StartTimings>,
 }
 
 /// One conversation with a freshly started wisp-agent.
@@ -50,6 +59,11 @@ pub trait AgentLink: Send + 'static {
 
     /// Requests to the running agent, once it is ready.
     fn control(&self) -> Option<Arc<dyn AgentControl>> {
+        None
+    }
+
+    /// Once the agent is ready.
+    fn timings(&self) -> Option<LinkTimings> {
         None
     }
 }

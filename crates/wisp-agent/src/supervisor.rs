@@ -135,9 +135,16 @@ impl RestartTracker {
     }
 }
 
+/// When each component last got ready before the engine was reported ready.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadyTimes {
+    pub containerd: Option<Instant>,
+    pub dockerd: Option<Instant>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SupervisorEvent {
-    Ready(Health),
+    Ready(Health, ReadyTimes),
     StartFailed(AgentError),
 }
 
@@ -217,6 +224,7 @@ pub struct Supervisor<L: Launcher> {
     units: [Unit<L::Child>; 2],
     versions: Versions,
     ready_sent: bool,
+    ready_at: [Option<Instant>; 2],
     dockerd_gate: Option<Gate>,
     blocked: bool,
     health: watch::Sender<Health>,
@@ -253,6 +261,7 @@ impl<L: Launcher> Supervisor<L> {
             policy,
             versions,
             ready_sent: false,
+            ready_at: [None; 2],
             dockerd_gate: None,
             blocked: false,
             health,
@@ -263,6 +272,7 @@ impl<L: Launcher> Supervisor<L> {
 
     /// containerd starts at once; dockerd waits until `gate` resolves, so work such as
     /// checking `daemon.json` runs beside containerd's start instead of before it.
+    /// dockerd does not wait for containerd's socket: it retries the dial by itself.
     pub fn gate_dockerd(mut self, gate: Gate) -> Self {
         self.dockerd_gate = Some(gate);
         self
@@ -313,6 +323,9 @@ impl<L: Launcher> Supervisor<L> {
                     deadline: Some(Instant::now() + self.policy.ready_timeout),
                 };
                 self.publish();
+                if index == CONTAINERD {
+                    self.start_dockerd_when_due();
+                }
             }
             Err(e) => self.crashed(index, format!("cannot start: {e}")),
         }
@@ -332,7 +345,10 @@ impl<L: Launcher> Supervisor<L> {
     fn start_dockerd_when_due(&mut self) {
         if self.dockerd_gate.is_none()
             && !self.blocked
-            && matches!(self.units[CONTAINERD].phase, Phase::Running)
+            && matches!(
+                self.units[CONTAINERD].phase,
+                Phase::Starting { .. } | Phase::Running,
+            )
             && matches!(self.units[DOCKERD].phase, Phase::NotStarted)
         {
             self.start(DOCKERD);
@@ -391,6 +407,7 @@ impl<L: Launcher> Supervisor<L> {
         }
         unit.phase = Phase::Running;
         unit.tracker.on_running();
+        self.ready_at[index] = Some(Instant::now());
         self.publish();
         if index == CONTAINERD {
             self.start_dockerd_when_due();
@@ -405,7 +422,14 @@ impl<L: Launcher> Supervisor<L> {
             self.ready_sent = true;
             self.publish();
             let health = self.health.borrow().clone();
-            let _ = self.events.send(SupervisorEvent::Ready(health)).await;
+            let times = ReadyTimes {
+                containerd: self.ready_at[CONTAINERD],
+                dockerd: self.ready_at[DOCKERD],
+            };
+            let _ = self
+                .events
+                .send(SupervisorEvent::Ready(health, times))
+                .await;
         }
     }
 
@@ -712,7 +736,7 @@ mod tests {
 
         async fn ready(&mut self) -> Health {
             match self.events.recv().await.unwrap() {
-                SupervisorEvent::Ready(health) => health,
+                SupervisorEvent::Ready(health, _) => health,
                 other => panic!("expected Ready, got {other:?}"),
             }
         }
@@ -731,7 +755,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn starts_containerd_before_dockerd_and_reports_ready() {
+    async fn starts_dockerd_beside_containerd_and_reports_ready() {
         let mut h = Harness::start(|_| {});
         let health = h.ready().await;
         assert!(health.is_ready());
@@ -745,7 +769,26 @@ mod tests {
         );
         let containerd = h.spawn_times(Component::Containerd)[0];
         let dockerd = h.spawn_times(Component::Dockerd)[0];
-        assert!(dockerd - containerd >= Duration::from_millis(300));
+        assert_eq!(dockerd, containerd);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_reports_when_each_component_answered() {
+        let started = Instant::now();
+        let mut h = Harness::start(|_| {});
+        match h.events.recv().await.unwrap() {
+            SupervisorEvent::Ready(_, times) => {
+                assert_eq!(
+                    times.containerd.map(|at| at - started),
+                    Some(Duration::from_millis(300)),
+                );
+                assert_eq!(
+                    times.dockerd.map(|at| at - started),
+                    Some(Duration::from_millis(300)),
+                );
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -775,7 +818,7 @@ mod tests {
         h.ready().await;
         assert_eq!(
             h.spawn_times(Component::Dockerd)[0] - started,
-            Duration::from_millis(300),
+            Duration::ZERO,
         );
     }
 
@@ -886,11 +929,7 @@ mod tests {
             other => panic!("expected StartFailed, got {other:?}"),
         }
         assert!(h.actions().contains(&Action::Kill(Component::Containerd)));
-        assert!(
-            !h.actions()
-                .iter()
-                .any(|a| matches!(a, Action::Spawn(Component::Dockerd, _))),
-        );
+        assert_eq!(h.spawn_times(Component::Dockerd).len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

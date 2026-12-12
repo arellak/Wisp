@@ -4,6 +4,7 @@ mod env;
 mod launcher;
 mod mounts;
 mod oom;
+mod prefetch;
 pub mod serve;
 mod sys;
 mod vsock;

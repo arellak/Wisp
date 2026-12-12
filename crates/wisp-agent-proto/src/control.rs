@@ -262,6 +262,17 @@ pub struct Ready {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vsock_port: Option<u32>,
     pub health: Health,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<StartTimings>,
+}
+
+/// When the engine's start phases ended, in milliseconds after the agent received `config`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartTimings {
+    /// cgroups and the guest environment are ready, containerd is spawned.
+    pub prepared_ms: u64,
+    pub containerd_ms: u64,
+    pub dockerd_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -745,6 +756,16 @@ mod tests {
         round_trip(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: health(),
+            timings: None,
+        }));
+        round_trip(&AgentMessage::Ready(Ready {
+            vsock_port: Some(4),
+            health: health(),
+            timings: Some(StartTimings {
+                prepared_ms: 20,
+                containerd_ms: 230,
+                dockerd_ms: 1100,
+            }),
         }));
         round_trip(&AgentMessage::Response {
             id: 3,

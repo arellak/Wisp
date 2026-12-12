@@ -1,9 +1,16 @@
 use std::{
+    io,
+    pin::Pin,
     sync::{Arc, Mutex, PoisonError},
+    task::{Context, Poll},
     time::Duration,
 };
 
-use tokio::sync::watch;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+    time::Instant,
+};
 use tracing::info;
 use wisp_core::EngineState;
 use wisp_platform::{
@@ -70,12 +77,12 @@ impl<H: EngineHost> EngineUpstream<H> {
         }
     }
 
-    /// Joins the start in progress or begins one. The start runs in its own task, so a client
-    /// that gives up does not cancel it for the others.
-    fn join_start(&self) -> watch::Receiver<StartOutcome> {
+    /// Joins the start in progress or begins one, then also returns when it began. The start
+    /// runs in its own task, so a client that gives up does not cancel it for the others.
+    fn join_start(&self) -> (watch::Receiver<StartOutcome>, Option<Instant>) {
         let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(running) = start.as_ref().filter(|done| done.borrow().is_none()) {
-            return running.clone();
+            return (running.clone(), None);
         }
         info!("a Docker API client is starting the engine");
         let (outcome, done) = watch::channel(None);
@@ -85,14 +92,15 @@ impl<H: EngineHost> EngineUpstream<H> {
             outcome.send_replace(Some(result));
         });
         *start = Some(done.clone());
-        done
+        (done, Some(Instant::now()))
     }
 
-    async fn start(&self, deadline: Duration) -> Result<(), UpstreamError> {
-        let mut done = self.join_start();
+    /// Returns when the start began if this call began it.
+    async fn start(&self, deadline: Duration) -> Result<Option<Instant>, UpstreamError> {
+        let (mut done, began) = self.join_start();
         match tokio::time::timeout(deadline, done.wait_for(Option::is_some)).await {
             Ok(Ok(outcome)) => match outcome.as_ref() {
-                Some(Ok(())) => Ok(()),
+                Some(Ok(())) => Ok(began),
                 Some(Err(e)) => Err(UpstreamError::StartFailed(e.clone())),
                 None => Err(UpstreamError::StartAborted),
             },
@@ -116,12 +124,19 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
         } else {
             policy.start_timeout
         };
-        self.start(deadline).await?;
+        let began = self.start(deadline).await?;
         let transport = self
             .engine
             .transport()
             .ok_or(UpstreamError::Transport(TransportError::Closed))?;
-        Ok(transport.connect().await?)
+        let stream = transport.connect().await?;
+        Ok(match began {
+            Some(began) => Box::new(FirstAnswer {
+                inner: stream,
+                began: Some(began),
+            }),
+            None => stream,
+        })
     }
 
     fn availability(&self) -> Availability {
@@ -150,6 +165,64 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
             Some(transport) => Ok(Some(transport.connect().await?)),
             None => Ok(None),
         }
+    }
+}
+
+/// Logs when dockerd's first answer reaches the client whose request started the engine, the
+/// end of the start as ADR-009 measures it.
+struct FirstAnswer {
+    inner: EngineStream,
+    began: Option<Instant>,
+}
+
+impl AsyncRead for FirstAnswer {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if matches!(polled, Poll::Ready(Ok(())))
+            && buf.filled().len() > before
+            && let Some(began) = self.began.take()
+        {
+            info!(
+                "first Docker API answer {} ms after a client started the engine",
+                began.elapsed().as_millis(),
+            );
+        }
+        polled
+    }
+}
+
+impl AsyncWrite for FirstAnswer {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 

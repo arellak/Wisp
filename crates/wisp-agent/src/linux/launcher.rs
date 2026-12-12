@@ -68,6 +68,22 @@ impl Validator for DockerdValidator {
             ))
         }
     }
+
+    fn identity(&self) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        let path = format!("{BIN_DIR}/{}", Component::Dockerd.name());
+        let meta = std::fs::metadata(&path).ok()?;
+        Some(format!(
+            "{path} dev {} ino {} size {} mtime {}.{} ctime {}.{}",
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ))
+    }
 }
 
 pub struct EngineLauncher {
@@ -115,6 +131,9 @@ impl Launcher for EngineLauncher {
     type Child = EngineChild;
 
     fn spawn(&mut self, component: Component) -> io::Result<EngineChild> {
+        if component == Component::Containerd {
+            remove_stale_socket(&self.logger);
+        }
         let mut child = self.command(component).spawn()?;
         let (source, score) = match component {
             Component::Containerd => (LogSource::Containerd, CONTAINERD_OOM_SCORE_ADJ),
@@ -162,6 +181,16 @@ impl Launcher for EngineLauncher {
 
     fn versions(&self) -> BoxFuture<Versions> {
         Box::pin(docker::versions(env!("CARGO_PKG_VERSION")))
+    }
+}
+
+/// dockerd starts beside containerd and retries its dial only while the socket is missing; a
+/// stale socket would send it into gRPC's one-second backoff.
+fn remove_stale_socket(logger: &Logger) {
+    match std::fs::remove_file(CONTAINERD_SOCKET) {
+        Ok(()) => logger.info(format!("removed a stale {CONTAINERD_SOCKET}")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => logger.warn(format!("cannot remove {CONTAINERD_SOCKET}: {e}")),
     }
 }
 

@@ -149,9 +149,19 @@ async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: Some(wisp_agent_proto::StartTimings {
+                prepared_ms: 20,
+                containerd_ms: 230,
+                dockerd_ms: 1100,
+            }),
         }))
         .await;
+    assert_eq!(link.timings(), None);
     link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    assert_eq!(
+        link.timings().and_then(|t| t.agent).map(|a| a.dockerd_ms),
+        Some(1100),
+    );
     let transport = link.transport().unwrap();
     assert_eq!(transport.kind(), super::super::TransportKind::StdioMux);
 
@@ -228,6 +238,7 @@ async fn request_errors_keep_the_agent_error() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: None,
         }))
         .await;
     link.wait_ready(Instant::now() + LIMIT).await.unwrap();
@@ -310,6 +321,7 @@ async fn auto_falls_back_to_stdio_without_a_vsock_listener() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: None,
         }))
         .await;
     link.wait_ready(Instant::now() + LIMIT).await.unwrap();
@@ -331,6 +343,7 @@ async fn hvsocket_without_a_listener_fails_the_start() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: None,
         }))
         .await;
     assert!(matches!(
@@ -358,6 +371,7 @@ async fn an_agent_without_probe_proofs_is_never_probed() {
             .send(&AgentMessage::Ready(Ready {
                 vsock_port: config.vsock_port,
                 health: running_health(),
+                timings: None,
             }))
             .await;
         let result = link.wait_ready(Instant::now() + LIMIT).await;
@@ -386,6 +400,7 @@ async fn a_dead_carrier_closes_streams_and_shutdown_succeeds() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: None,
         }))
         .await;
     link.wait_ready(Instant::now() + LIMIT).await.unwrap();
@@ -452,6 +467,7 @@ async fn network_events_reach_an_existing_control_handle() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: None,
         }))
         .await;
     link.wait_ready(Instant::now() + LIMIT).await.unwrap();
@@ -527,6 +543,7 @@ async fn the_default_cap_follows_the_vm_size_from_the_hello() {
         .send(&AgentMessage::Ready(Ready {
             vsock_port: None,
             health: running_health(),
+            timings: None,
         }))
         .await;
     link.wait_ready(Instant::now() + LIMIT).await.unwrap();

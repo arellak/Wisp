@@ -20,8 +20,8 @@ use tokio::{
 use wisp_agent_proto::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, ComponentState,
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
-    PROTOCOL_VERSION, Ready, ReclaimMode, Reply, Request, RequestId, Stats, Target, Token,
-    Versions,
+    PROTOCOL_VERSION, Ready, ReclaimMode, Reply, Request, RequestId, StartTimings, Stats, Target,
+    Token, Versions,
     daemon::{DATA_ROOT, DOCKER_SOCKET},
 };
 
@@ -30,7 +30,7 @@ use super::{
     launcher::{DockerdValidator, EngineLauncher},
     mounts::DriveFs,
     oom::{self, OomTarget},
-    sys, vsock,
+    prefetch, sys, vsock,
 };
 use crate::{
     ControlChannel, DEFAULT_SHUTDOWN_TIMEOUT, VERSION,
@@ -38,7 +38,7 @@ use crate::{
     cgroup::{CgroupError, Cgroups, own_cgroup},
     control_auth::{SecretError, SecretSource},
     daemon_apply::{DaemonApplier, Reloader},
-    daemon_file::DaemonFile,
+    daemon_file::{DaemonFile, Installed},
     data_preamble::ProbeIdentity,
     log::Logger,
     meminfo,
@@ -46,7 +46,7 @@ use crate::{
     mounts::Pins,
     netinfo,
     streams::{Connector, Streams},
-    supervisor::{Command, Gate, RestartPolicy, Supervisor, SupervisorEvent},
+    supervisor::{Command, Gate, ReadyTimes, RestartPolicy, Supervisor, SupervisorEvent},
 };
 
 const AGENT_OOM_SCORE_ADJ: i32 = -999;
@@ -296,6 +296,7 @@ struct Agent {
     events: Option<mpsc::Receiver<SupervisorEvent>>,
     send_failed: bool,
     configured_at: Option<Instant>,
+    prepared_at: Option<Instant>,
     pins: Arc<Mutex<Pins<DriveFs>>>,
 }
 
@@ -320,6 +321,7 @@ impl Agent {
             events: None,
             send_failed: false,
             configured_at: None,
+            prepared_at: None,
             pins: Arc::new(Mutex::new(Pins::new(DriveFs))),
         }
     }
@@ -512,6 +514,7 @@ impl Agent {
         self.configured_at = Some(Instant::now());
         let mut engine = Engine::default();
         let result = self.start_engine(&config, &mut engine).await;
+        self.prepared_at = Some(Instant::now());
         self.engine = Some(engine);
         if let Err(error) = result {
             self.logger
@@ -574,6 +577,7 @@ impl Agent {
             cgroups.enabled_at_root(),
             self.cgroup_root.display(),
         ));
+        prefetch::spawn(self.logger.clone());
         let applied = cgroups.apply_limits(limits);
         engine.metrics = Some(MetricsReader::new(cgroups.root()));
         engine.cgroups = Some(cgroups);
@@ -633,18 +637,22 @@ impl Agent {
         Ok(())
     }
 
-    /// `dockerd --validate` reads dockerd from a cold page cache on every start, so it runs
-    /// beside containerd's start; dockerd starts once the file is in place (GH-36).
+    /// A changed file needs `dockerd --validate`, which runs beside containerd's start;
+    /// dockerd starts once the file is in place (GH-36).
     fn install_daemon_file(&self, daemon: DaemonSettings) -> Gate {
         let daemon_file = Arc::clone(&self.daemon_file);
         let logger = self.logger.clone();
         Box::pin(async move {
             let started = Instant::now();
-            daemon_file.install(&daemon).await?;
-            logger.info(format!(
-                "daemon.json checked by dockerd in {} ms",
-                started.elapsed().as_millis(),
-            ));
+            match daemon_file.install(&daemon).await? {
+                Installed::Validated => logger.info(format!(
+                    "daemon.json checked by dockerd in {} ms",
+                    started.elapsed().as_millis(),
+                )),
+                Installed::Unchanged => {
+                    logger.info("daemon.json unchanged since dockerd accepted it");
+                }
+            }
             Ok(())
         })
     }
@@ -741,16 +749,21 @@ impl Agent {
 
     async fn on_supervisor_event(&mut self, event: Option<SupervisorEvent>) {
         match event {
-            Some(SupervisorEvent::Ready(health)) => {
+            Some(SupervisorEvent::Ready(health, times)) => {
                 let vsock_port = self.engine.as_ref().and_then(|e| e.vsock_port);
+                let timings = self.timings(times);
                 self.logger.info(format!(
                     "engine ready: dockerd {}, containerd {}, {} ms after the config",
                     health.versions.dockerd.as_deref().unwrap_or("?"),
                     health.versions.containerd.as_deref().unwrap_or("?"),
                     self.configured_at.map_or(0, |at| at.elapsed().as_millis()),
                 ));
-                self.send(&AgentMessage::Ready(Ready { vsock_port, health }))
-                    .await;
+                self.send(&AgentMessage::Ready(Ready {
+                    vsock_port,
+                    health,
+                    timings,
+                }))
+                .await;
             }
             Some(SupervisorEvent::StartFailed(error)) => {
                 self.logger
@@ -759,6 +772,21 @@ impl Agent {
             }
             None => self.events = None,
         }
+    }
+
+    fn timings(&self, times: ReadyTimes) -> Option<StartTimings> {
+        let configured = self.configured_at?;
+        let since = |at: Option<Instant>| {
+            at.map_or(0, |at| {
+                u64::try_from(at.saturating_duration_since(configured).as_millis())
+                    .unwrap_or(u64::MAX)
+            })
+        };
+        Some(StartTimings {
+            prepared_ms: since(self.prepared_at),
+            containerd_ms: since(times.containerd),
+            dockerd_ms: since(times.dockerd),
+        })
     }
 
     async fn shutdown(&mut self, timeout: Duration) {

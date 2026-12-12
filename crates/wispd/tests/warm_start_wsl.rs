@@ -29,7 +29,8 @@ const SCOPE_AGENT: &str = "set -eu; mv /usr/local/bin/wisp-agent /usr/local/bin/
     > /usr/local/bin/wisp-agent; chmod 0755 /usr/local/bin/wisp-agent";
 
 /// Log lines that mark a phase, in start order.
-const MARKS: [(&str, &str); 11] = [
+const MARKS: [(&str, &str); 13] = [
+    ("lazy start", "a Docker API client is starting the engine"),
     ("handshake", "wisp-agent connected"),
     ("containerd spawn", "started containerd"),
     ("dockerd spawn", "started dockerd"),
@@ -41,6 +42,13 @@ const MARKS: [(&str, &str); 11] = [
     ("host ready", "the engine is ready"),
     ("transport", "Docker API transport selected"),
     ("running", "engine state state=running"),
+    ("first answer", "first Docker API answer"),
+];
+/// wispd's and the agent's own summaries of each start.
+const SUMMARIES: [&str; 3] = [
+    "engine started in",
+    "first Docker API answer",
+    "of engine binaries into the page cache",
 ];
 
 struct Guard {
@@ -270,6 +278,12 @@ async fn warm_start_phases() {
         totals.push(total);
     }
     totals.sort();
+    for line in log
+        .lines()
+        .filter(|line| SUMMARIES.iter().any(|summary| line.contains(summary)))
+    {
+        eprintln!("[warm] {line}");
+    }
     eprintln!(
         "[warm] docker ps from a stopped distro: min {:?}, median {:?}, max {:?} (budget 1.5 s, ADR-009)",
         totals[0],
@@ -290,7 +304,7 @@ fn reads_log_times() {
          2026-12-11T00:00:02.000000Z  INFO x: wisp-agent connected\n\
          2026-12-11T00:00:02.500000Z  INFO x: engine state state=running\n";
     let found = phases(log, 1.5);
-    assert_eq!(found[0], Some(500));
-    assert_eq!(found[MARKS.len() - 1], Some(1000));
-    assert_eq!(found[1], None);
+    assert_eq!(found[1], Some(500));
+    assert_eq!(found[MARKS.len() - 2], Some(1000));
+    assert_eq!(found[0], None);
 }
