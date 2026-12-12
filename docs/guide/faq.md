@@ -182,31 +182,41 @@ Stop your containers first. The target must be a directory on a local drive, and
 
 ### Can I use a Linux Docker CLI in another WSL distribution?
 
-The optional foreground bridge runs in the development distribution you choose.
-It needs WSL interoperability, a native Docker client, the Linux `wisp-agent`
-binary and Wisp's Windows `docker.exe`. Start Wisp in Windows first. For a
-source build, use `cargo build -p wisp-agent --target x86_64-unknown-linux-musl`
-and use that binary for the following commands. Use your actual Wisp path.
+Start Wisp in Windows. In a trusted development distribution with WSL
+interoperability, a native Docker client, Compose, `tar` and `stat`, run the launcher
+from the installed Wisp folder. Substitute your Windows account and path.
+Keep this terminal open until you are finished.
 
 ```sh
-mkdir -m 700 -p "$HOME/.wisp"
-wisp-agent wsl-bridge --socket "$HOME/.wisp/docker.sock" \
-  --docker-exe "/mnt/c/Users/your-name/AppData/Local/Wisp/bin/docker.exe"
+sh "/mnt/c/Users/your-name/AppData/Local/Wisp/bin/wisp-wsl.sh" start
 ```
 
 In a second terminal in the same distribution, run
 
 ```sh
-unset DOCKER_CONTEXT
-export DOCKER_HOST="unix://$HOME/.wisp/docker.sock"
-docker version
-docker compose ls
+sh "/mnt/c/Users/your-name/AppData/Local/Wisp/bin/wisp-wsl.sh" status
+(
+  unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+  export DOCKER_HOST="unix://$HOME/.wisp-bridge/docker.sock"
+  docker version
+  docker compose ls
+)
 ```
 
-The socket grants control of the Windows user's Wisp engine. Use it only in a
-trusted distribution. Stop the bridge with Ctrl+C and run `unset DOCKER_HOST`
-in the client shell. It leaves the global Docker context and system socket alone.
-It does not start the Linux supervisor or install anything in other distributions.
+The socket grants control of the Windows user's Wisp engine. The launcher
+extracts only the matching Linux agent from the installed distro archive into
+a new private directory. Status checks the listening socket without contacting
+the engine. The client commands run in a subshell so your previous settings
+return when it exits. No Docker context, profile or system socket is changed.
+
+Press Ctrl+C in the first terminal to stop the bridge and remove its temporary
+files. No service remains to uninstall. Stop the bridge before upgrading or
+removing Wisp. If the launcher was forcibly terminated, check status and
+inspect `~/.wisp-bridge` before moving aside any leftovers. A subsequent start
+refuses to overwrite that directory. If the installation predates the launcher,
+upgrade Wisp or run a matching Linux agent directly with `wisp-agent wsl-bridge
+--socket PATH --docker-exe PATH` using an absolute socket path in a private
+directory you own (mode 0700).
 
 Build contexts can travel over the API. Bind paths resolve in the **engine**
 distribution. Use shared Windows paths such as `/mnt/c/src` or named volumes.

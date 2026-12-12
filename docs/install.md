@@ -33,7 +33,7 @@ Use the actual version and architecture in the file name. Compare the hash with 
 
 | Change | Where |
 |---|---|
-| Programs and the engine image | `%LOCALAPPDATA%\Wisp\bin`: `wispd.exe`, `wisp.exe`, `wisp-gui.exe`, `docker.exe`, `docker-credential-wincred.exe`, `wisp-distro.tar.gz` |
+| Programs and the engine image | `%LOCALAPPDATA%\Wisp\bin` contains `wispd.exe`, `wisp.exe`, `wisp-gui.exe`, `docker.exe`, `docker-credential-wincred.exe`, `wisp-distro.tar.gz` and the optional [`wisp-wsl.sh` launcher](guide/faq.md#can-i-use-a-linux-docker-cli-in-another-wsl-distribution) |
 | Docker CLI plugins | `%LOCALAPPDATA%\Wisp\bin\cli-plugins`: `docker-compose.exe`, `docker-buildx.exe` |
 | License texts | `%LOCALAPPDATA%\Wisp`: `LICENSE.txt`, `NOTICE.txt`, `THIRD_PARTY_NOTICES.md` |
 | `PATH` | `%LOCALAPPDATA%\Wisp\bin` goes first in your **user** `PATH`. Windows puts the system `PATH` before the user `PATH`, so a Docker Desktop install in the system `PATH` still wins; `wisp doctor` tells you which `docker.exe` runs. |
