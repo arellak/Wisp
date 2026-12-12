@@ -15,6 +15,12 @@ policy once at startup. Running engines are never stopped by a registry edit.
 Run `wisp config policy` to see the restrictions a newly started process reads.
 An unreadable, malformed or unsupported value stops initialization.
 
+Open **Settings → General → Privacy** or **Settings → Docker** to see
+the managed switches. A disabled switch explains which restriction applies.
+An administrator can disable either one independently. Settings also shows
+a notice when a dedicated virtual machine is required. The notice explains
+why this release cannot start the engine under that policy.
+
 Restrictions take precedence on load and reload, even if a user edits
 `config.toml` directly. Saving a conflicting value through the GUI or CLI
 returns an error. When editing raw TOML, explicitly set managed values to

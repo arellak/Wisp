@@ -1,7 +1,7 @@
 //! The Settings page without Slint: the saved config, the edits, the checks and what an
 //! apply did.
 
-use wisp_core::Config;
+use wisp_core::{Config, policy::Policy};
 
 use crate::services::ConfigChange;
 
@@ -20,6 +20,7 @@ struct Pending {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsModel {
+    policy: Policy,
     saved: Config,
     draft: Draft,
     engine: EngineContext,
@@ -49,7 +50,13 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 impl SettingsModel {
     pub fn new(config: Config) -> Self {
+        Self::with_policy(config, wisp_core::policy::current())
+    }
+
+    fn with_policy(mut config: Config, policy: Policy) -> Self {
+        policy.apply(&mut config);
         Self {
+            policy,
             draft: Draft::from_config(&config),
             saved: config,
             engine: EngineContext::default(),
@@ -72,7 +79,8 @@ impl SettingsModel {
     }
 
     /// A config read from wispd. Unsaved edits stay; without any, the page shows it.
-    pub fn load(&mut self, config: Config) {
+    pub fn load(&mut self, mut config: Config) {
+        self.policy.apply(&mut config);
         let dirty = self.is_dirty();
         if self.draft.telemetry == self.saved.general.telemetry {
             self.draft.telemetry = config.general.telemetry;
@@ -84,6 +92,13 @@ impl SettingsModel {
     }
 
     pub fn edit(&mut self, edit: Edit) -> bool {
+        match &edit {
+            Edit::Toggle(Field::Telemetry, _) if self.policy.disable_telemetry => return false,
+            Edit::Toggle(Field::DefaultPipe, _) if self.policy.disable_default_pipe => {
+                return false;
+            }
+            _ => {}
+        }
         self.rejected = None;
         self.draft.edit(edit)
     }
@@ -206,11 +221,13 @@ impl SettingsModel {
         let mut defaults = Config::default();
         defaults.ui.window = self.saved.ui.window;
         defaults.general.telemetry = self.saved.general.telemetry;
+        self.policy.apply(&mut defaults);
         self.submit(defaults, false)
     }
 
     /// wispd saved `config`; returns what this save did. Edits made while it was saving stay.
-    pub fn applied(&mut self, config: Config) -> Verdict {
+    pub fn applied(&mut self, mut config: Config) -> Verdict {
+        self.policy.apply(&mut config);
         let (changes, draft) = match self.pending.take() {
             Some(pending) => {
                 let submitted = Draft::from_config(&pending.new);
@@ -269,6 +286,49 @@ mod tests {
 
     fn text(field: Field, value: &str) -> Edit {
         Edit::Text(field, value.to_owned())
+    }
+
+    #[test]
+    fn managed_switches_stay_off_across_edits_reload_apply_and_reset() {
+        let mut input = Config::default();
+        input.general.telemetry = true;
+        input.docker.serve_default_pipe = true;
+        let policy = Policy {
+            disable_telemetry: true,
+            disable_default_pipe: true,
+            ..Policy::default()
+        };
+        let mut model = SettingsModel::with_policy(input.clone(), policy);
+        assert!(!model.draft().telemetry && !model.draft().default_pipe);
+        assert!(!model.edit(Edit::Toggle(Field::Telemetry, true)));
+        assert!(!model.edit(Edit::Toggle(Field::DefaultPipe, true)));
+        assert!(!model.is_dirty());
+        assert!(model.edit(text(Field::IdleTimeout, "10m")));
+        model.load(input.clone());
+        let change = model.apply().unwrap();
+        assert!(!change.telemetry_changed());
+        policy.check(&change.edited).unwrap();
+        model.applied(input);
+        assert!(!model.draft().telemetry && !model.draft().default_pipe);
+        policy.check(model.saved()).unwrap();
+        policy.check(&model.reset().unwrap().edited).unwrap();
+    }
+
+    #[test]
+    fn each_restriction_leaves_the_other_switch_available() {
+        for telemetry in [true, false] {
+            let policy = Policy {
+                disable_telemetry: telemetry,
+                disable_default_pipe: !telemetry,
+                ..Policy::default()
+            };
+            let mut model = SettingsModel::with_policy(Config::default(), policy);
+            assert_eq!(model.edit(Edit::Toggle(Field::Telemetry, true)), !telemetry);
+            assert_eq!(
+                model.edit(Edit::Toggle(Field::DefaultPipe, true)),
+                telemetry,
+            );
+        }
     }
 
     #[test]

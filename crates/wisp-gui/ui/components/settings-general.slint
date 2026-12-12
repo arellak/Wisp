@@ -64,9 +64,11 @@ export component GeneralSettings inherits VerticalLayout {
         title: "Privacy";
         ToggleSetting {
             title: "Share performance telemetry";
-            description: "Help improve Wisp by sharing startup and resource measurements, CPU and RAM ranges, and Windows and WSL versions. Reports exclude identifiers and logs. Turn this off and click Apply to stop sharing and discard pending reports.";
+            description: SettingsData.telemetry-managed
+                ? "Your administrator has disabled reporting. Restart Wisp and wispd after policy changes."
+                : "Help improve Wisp by sharing startup and resource measurements, CPU and RAM ranges, and Windows and WSL versions. Reports exclude identifiers and logs. Turn this off and click Apply to stop sharing and discard pending reports.";
             checked: SettingsData.form.telemetry.on;
-            enabled: !SettingsData.apply-state.busy;
+            enabled: !SettingsData.apply-state.busy && !SettingsData.telemetry-managed;
             note: SettingsData.form.telemetry.note;
             toggled(on) => {
                 SettingsData.toggled(SettingKey.telemetry, on);
