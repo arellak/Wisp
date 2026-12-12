@@ -23,7 +23,7 @@ The roadmap and all planned work live in GitHub issues: start at [#1](https://gi
 | GUI open / closed | ≤ 60 MB / 0 MB |
 | Warm / cold start to the first `docker ps` | ≤ 1.5 s / ≤ 4 s |
 
-Measured numbers, the method and the comparison with Docker Desktop are in [docs/benchmarks.md](docs/benchmarks.md) (`cargo xtask bench`). In short: `wispd` idles at 6.5 MiB with the engine stopped and the GUI uses 11 MiB, but the engine's cgroup (236 MiB after 5 min idle) and the warm start (2.9 s) miss their budgets for now.
+Measured numbers, the method and the comparison with Docker Desktop are in [docs/benchmarks.md](docs/benchmarks.md) (`cargo xtask bench`). In short: idle, Wisp's host processes use 6.5 MiB and nothing runs in the VM, where Docker Desktop's use 236 MiB and its engine keeps running. A small compose stack grows the WSL VM by 136 MiB with Wisp, engine start included, and by 705 MiB with Docker Desktop. The warm start (2.9 s) still misses its 1.5 s budget ([#158](https://github.com/arellak/Wisp/issues/158)).
 
 ## Architecture
 
