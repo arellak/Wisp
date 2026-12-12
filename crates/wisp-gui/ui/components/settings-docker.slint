@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { SettingKey, SettingsData } from "../globals/settings.slint";
 import { Card } from "card.slint";
 import { DaemonOverrides } from "daemon-overrides.slint";
+import { MountSettings } from "settings-mounts.slint";
 import { ToggleSetting } from "toggle-setting.slint";
 
 export component DockerSettings inherits VerticalLayout {
@@ -40,5 +41,6 @@ export component DockerSettings inherits VerticalLayout {
             }
         }
     }
+    MountSettings { }
     DaemonOverrides { }
 }

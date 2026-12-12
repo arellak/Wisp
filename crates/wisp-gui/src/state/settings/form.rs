@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use wisp_core::{
     ByteSize, Config,
-    config::{ConfigError, EngineTransport, Theme, UpdateChannel},
+    config::{ConfigError, EngineTransport, FileEvents, Theme, UpdateChannel},
     duration,
     resources::{ReclaimMode, ResourcesError, SizeLimit},
 };
@@ -45,6 +45,7 @@ pub struct Draft {
     pub manage_context: bool,
     pub default_pipe: bool,
     pub host_internal: bool,
+    pub file_events: bool,
     pub daemon: Vec<DaemonRow>,
 }
 
@@ -177,6 +178,7 @@ impl Draft {
             manage_context: config.docker.manage_context,
             default_pipe: config.docker.serve_default_pipe,
             host_internal: config.docker.inject_host_docker_internal,
+            file_events: config.mounts.file_events == FileEvents::Auto,
             daemon: daemon::rows(&config.docker.daemon),
         }
     }
@@ -215,6 +217,7 @@ impl Draft {
             Field::ManageContext => &mut self.manage_context,
             Field::DefaultPipe => &mut self.default_pipe,
             Field::HostInternal => &mut self.host_internal,
+            Field::FileEvents => &mut self.file_events,
             _ => return None,
         })
     }
@@ -273,6 +276,11 @@ impl Draft {
         config.docker.manage_context = self.manage_context;
         config.docker.serve_default_pipe = self.default_pipe;
         config.docker.inject_host_docker_internal = self.host_internal;
+        config.mounts.file_events = if self.file_events {
+            FileEvents::Auto
+        } else {
+            FileEvents::Off
+        };
 
         let mut parsed = |field: Field, result: Result<(), String>| {
             if let Err(message) = result {
@@ -355,6 +363,22 @@ mod tests {
         );
         assert_eq!(config.resources.cpus, Some(1.5));
         assert_eq!(config.ui.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn the_file_events_switch_turns_the_bridge_off_and_on() {
+        let base = Config::default();
+        let mut draft = Draft::from_config(&base);
+        assert!(draft.file_events);
+        assert!(draft.edit(Edit::Toggle(Field::FileEvents, false)));
+        let off = draft.build(&base).unwrap();
+        assert_eq!(off.mounts.file_events, FileEvents::Off);
+        assert!(!Draft::from_config(&off).file_events);
+        draft.edit(Edit::Toggle(Field::FileEvents, true));
+        assert_eq!(
+            draft.build(&off).unwrap().mounts.file_events,
+            FileEvents::Auto,
+        );
     }
 
     #[test]

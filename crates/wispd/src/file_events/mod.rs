@@ -5,12 +5,18 @@
 //! Windows drives of created and running containers it asks the agent to keep their directories
 //! open (`watch_mounts`) and watches them with `ReadDirectoryChangesW`. Each change becomes a
 //! `file_events` request after a short coalescing delay. Without such containers nothing is
-//! watched and no timer runs.
+//! watched and no timer runs. The relay holds the start of such a container until its sources
+//! are pinned ([`gate`]).
 
 mod batch;
+mod gate;
 mod sources;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use tokio::{
@@ -32,6 +38,8 @@ use wisp_platform::{
 
 use crate::containers::{ContainerError, get_json};
 use batch::{Batch, Change, Roots, file_state};
+pub use gate::BindGate;
+use gate::Hold;
 use sources::{EVENTS_PATH, LIST_PATH, Listed, bind_roots};
 
 /// Coalesces the several notifications an editor's save produces into one request.
@@ -42,6 +50,9 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pinning a large source walks it over 9P.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// A container whose start was held keeps its sources pinned this long, even while it is still
+/// stopped; a restart stops it before it starts again.
+const STARTING_TTL: Duration = Duration::from_secs(10);
 
 type Notification = notify::Result<notify::Event>;
 
@@ -49,6 +60,7 @@ pub struct FileEventBridge<H> {
     engine: Arc<H>,
     config: watch::Receiver<Config>,
     host_paths: SharedHostPaths,
+    gate: BindGate,
 }
 
 impl<H: EngineHost> FileEventBridge<H> {
@@ -56,11 +68,13 @@ impl<H: EngineHost> FileEventBridge<H> {
         engine: Arc<H>,
         config: watch::Receiver<Config>,
         host_paths: SharedHostPaths,
+        gate: BindGate,
     ) -> Self {
         Self {
             engine,
             config,
             host_paths,
+            gate,
         }
     }
 
@@ -99,6 +113,8 @@ impl<H: EngineHost> FileEventBridge<H> {
             return;
         };
         let (sender, mut notifications) = mpsc::unbounded_channel::<Notification>();
+        let (holds, mut held) = mpsc::unbounded_channel::<Hold>();
+        self.gate.open_session(holds);
         let mut session = Session {
             control,
             transport,
@@ -106,6 +122,8 @@ impl<H: EngineHost> FileEventBridge<H> {
             watcher: None,
             roots: Roots::new(),
             batch: Batch::default(),
+            gate: self.gate.clone(),
+            starting: HashMap::new(),
         };
         let mut events: Option<BufReader<EngineStream>> = None;
         let mut reconnect_at = Some(Instant::now());
@@ -152,6 +170,18 @@ impl<H: EngineHost> FileEventBridge<H> {
                     let mount_root = self.host_paths.get().root().as_str().to_owned();
                     session.relist(&mount_root).await;
                 }
+                Some(hold) = held.recv() => {
+                    let mut done = Vec::new();
+                    session.hold(hold, &mut done);
+                    while let Ok(hold) = held.try_recv() {
+                        session.hold(hold, &mut done);
+                    }
+                    let mount_root = self.host_paths.get().root().as_str().to_owned();
+                    session.relist(&mount_root).await;
+                    for done in done {
+                        let _ = done.send(());
+                    }
+                }
                 Some(notification) = notifications.recv() => {
                     session.notified(notification);
                     if !session.batch.is_empty() {
@@ -164,6 +194,7 @@ impl<H: EngineHost> FileEventBridge<H> {
                 }
             }
         }
+        self.gate.close_session();
         session
             .close(self.engine.state() == EngineState::Running)
             .await;
@@ -216,21 +247,57 @@ struct Session {
     watcher: Option<RecommendedWatcher>,
     roots: Roots,
     batch: Batch,
+    gate: BindGate,
+    /// Containers whose start was held, as the client named them, until when they stay pinned.
+    starting: HashMap<String, Instant>,
 }
 
 impl Session {
+    fn hold(&mut self, hold: Hold, done: &mut Vec<tokio::sync::oneshot::Sender<()>>) {
+        self.starting
+            .insert(hold.container, Instant::now() + STARTING_TTL);
+        done.extend(hold.done);
+    }
+
     async fn relist(&mut self, mount_root: &str) {
         let listed = match self.transport.connect().await {
             Ok(stream) => get_json::<_, Vec<Listed>>(stream, LIST_PATH).await,
             Err(e) => Err(e.into()),
         };
-        let roots = match listed {
-            Ok(listed) => bind_roots(&listed, mount_root),
+        let listed = match listed {
+            Ok(listed) => listed,
             Err(e) => {
                 debug!(error = %e, "cannot list the containers' bind mounts");
                 return;
             }
         };
+        let sources: Vec<Vec<String>> = listed
+            .iter()
+            .map(|container| container.drive_sources(mount_root))
+            .collect();
+        self.gate
+            .listed(listed.iter().zip(&sources).map(|(container, sources)| {
+                (
+                    container.id.clone(),
+                    container.names.clone().unwrap_or_default(),
+                    sources.clone(),
+                )
+            }));
+        let now = Instant::now();
+        self.starting.retain(|_, until| *until > now);
+        let starting: HashSet<String> = self
+            .starting
+            .keys()
+            .filter_map(|container| self.gate.resolve(container))
+            .collect();
+        let roots = bind_roots(
+            listed
+                .iter()
+                .zip(&sources)
+                .filter(|(container, _)| container.is_active() || starting.contains(&container.id))
+                .flat_map(|(_, sources)| sources.iter().map(String::as_str)),
+            mount_root,
+        );
         if roots == self.roots {
             return;
         }
@@ -245,6 +312,7 @@ impl Session {
         .await
         {
             Ok(Ok(AgentReply::Mounts(report))) => {
+                self.gate.pinned(roots.values().cloned());
                 info!(
                     sources = count,
                     pinned = report.pinned,

@@ -31,6 +31,37 @@ impl ApiRoute {
     }
 }
 
+/// A `POST /containers/{id}/start` or `/restart`; `docker run` creates and then starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerStart {
+    /// The ID, ID prefix or name the client sent.
+    pub container: String,
+    pub restart: bool,
+}
+
+impl ContainerStart {
+    pub fn parse(method: &str, target: &str) -> Option<Self> {
+        if method != "POST" {
+            return None;
+        }
+        let raw = target.split_once('?').map_or(target, |(path, _)| path);
+        let path = percent_decode(raw)?;
+        let rest = strip_api_version(&path).strip_prefix("/containers/")?;
+        let (container, restart) = if let Some(container) = rest.strip_suffix("/start") {
+            (container, false)
+        } else {
+            (rest.strip_suffix("/restart")?, true)
+        };
+        if container.is_empty() || container.contains('/') {
+            return None;
+        }
+        Some(Self {
+            container: container.to_owned(),
+            restart,
+        })
+    }
+}
+
 /// `GET` or `HEAD /_ping`, the health probe clients and IDEs poll.
 pub fn is_ping(method: &str, target: &str) -> bool {
     (method == "GET" || method == "HEAD") && path_is(target, "/_ping")
@@ -143,6 +174,41 @@ mod tests {
         for (method, target, expected) in rows {
             assert_eq!(
                 ApiRoute::parse(method, target),
+                expected,
+                "{method} {target}",
+            );
+        }
+    }
+
+    #[test]
+    fn container_starts_name_their_container() {
+        let start = |container: &str, restart| {
+            Some(ContainerStart {
+                container: container.to_owned(),
+                restart,
+            })
+        };
+        for (method, target, expected) in [
+            ("POST", "/containers/abc/start", start("abc", false)),
+            (
+                "POST",
+                "/v1.52/containers/web-1/start?detachKeys=x",
+                start("web-1", false),
+            ),
+            (
+                "POST",
+                "/v1.52/containers/%61pp/restart?t=3",
+                start("app", true),
+            ),
+            ("GET", "/containers/abc/start", None),
+            ("POST", "/containers//start", None),
+            ("POST", "/containers/a/b/start", None),
+            ("POST", "/containers/abc/stop", None),
+            ("POST", "/exec/abc/start", None),
+            ("POST", "/containers/start", None),
+        ] {
+            assert_eq!(
+                ContainerStart::parse(method, target),
                 expected,
                 "{method} {target}",
             );

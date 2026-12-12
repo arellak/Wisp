@@ -108,6 +108,7 @@ pub fn field(key: SettingKey) -> Field {
         SettingKey::ManageContext => Field::ManageContext,
         SettingKey::DefaultPipe => Field::DefaultPipe,
         SettingKey::HostInternal => Field::HostInternal,
+        SettingKey::FileEvents => Field::FileEvents,
     }
 }
 
@@ -155,6 +156,7 @@ fn base_value(draft: &Draft, field: Field) -> SettingValue {
         Field::ManageContext => on(draft.manage_context),
         Field::DefaultPipe => on(draft.default_pipe),
         Field::HostInternal => on(draft.host_internal),
+        Field::FileEvents => on(draft.file_events),
         Field::Daemon => SettingValue::default(),
     }
 }
@@ -233,6 +235,7 @@ pub fn view(model: &SettingsModel) -> View {
         manage_context: value(Field::ManageContext),
         default_pipe: value(Field::DefaultPipe),
         host_internal: value(Field::HostInternal),
+        file_events: value(Field::FileEvents),
     };
     let rows = daemon_entries(model, &errors);
     let daemon_note = changes

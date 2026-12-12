@@ -662,3 +662,95 @@ async fn a_client_that_leaves_a_silent_stream_ends_it() {
     )
     .await;
 }
+
+struct HeldStarts {
+    asked: Mutex<Vec<ContainerStart>>,
+    release: watch::Receiver<bool>,
+}
+
+impl StartGate for HeldStarts {
+    fn hold(&self, start: &ContainerStart) -> Option<StartHold> {
+        self.asked.lock().unwrap().push(start.clone());
+        let mut release = self.release.clone();
+        Some(Box::pin(async move {
+            let _ = release.wait_for(|released| *released).await;
+        }))
+    }
+}
+
+fn gated() -> (
+    DuplexStream,
+    DuplexStream,
+    Arc<HeldStarts>,
+    watch::Sender<bool>,
+) {
+    let (client, relay_client) = duplex(1 << 20);
+    let (relay_upstream, dockerd) = duplex(1 << 20);
+    let (release, released) = watch::channel(false);
+    let gate = Arc::new(HeldStarts {
+        asked: Mutex::default(),
+        release: released,
+    });
+    let relay = Relay::new(
+        FakeUpstream(Mutex::new(Some(Box::new(relay_upstream)))),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    )
+    .with_start_gate(gate.clone());
+    tokio::spawn(async move { relay.serve(relay_client).await });
+    (client, dockerd, gate, release)
+}
+
+const START: &[u8] =
+    b"POST /v1.52/containers/web/start HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\n\r\n";
+
+#[tokio::test]
+async fn a_container_start_waits_for_its_gate() {
+    let (mut client, mut dockerd, gate, release) = gated();
+    client
+        .write_all(b"GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    dockerd
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+        .await
+        .unwrap();
+    read_message(&mut client).await;
+    assert!(
+        gate.asked.lock().unwrap().is_empty(),
+        "only starts are gated",
+    );
+
+    client.write_all(START).await.unwrap();
+    eventually("the gate was asked", || {
+        !gate.asked.lock().unwrap().is_empty()
+    })
+    .await;
+    let mut byte = [0u8; 1];
+    assert!(
+        timeout(Duration::from_millis(200), dockerd.read(&mut byte))
+            .await
+            .is_err(),
+        "dockerd saw the start before the gate opened (GH-74 TC-74-3)",
+    );
+    release.send_replace(true);
+    let (head, _) = read_message(&mut dockerd).await;
+    assert_eq!(head, START);
+    assert_eq!(
+        gate.asked.lock().unwrap().as_slice(),
+        [ContainerStart {
+            container: "web".to_owned(),
+            restart: false,
+        }],
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_goes_ahead_when_its_gate_stays_closed() {
+    let (mut client, mut dockerd, _gate, _release) = gated();
+    let sent = tokio::time::Instant::now();
+    client.write_all(START).await.unwrap();
+    let (head, _) = read_message(&mut dockerd).await;
+    assert_eq!(head, START);
+    assert!(sent.elapsed() >= START_HOLD_LIMIT);
+}

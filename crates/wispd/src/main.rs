@@ -45,7 +45,7 @@ use crate::{
     containers::{DockerContainers, RestartMemo},
     daemon::{Daemon, publish_engine_states, sync_daemon_settings},
     disk::{DiskApi, DiskService, TRIM_INTERVAL, spawn_maintenance},
-    file_events::FileEventBridge,
+    file_events::{BindGate, FileEventBridge},
     gui::{ExeLauncher, GuiControl, OpenGui, STARTUP_GRACE},
     idle::IdleMonitor,
     metrics::{DiskSampler, History, MetricsMonitor, WindowsHost},
@@ -345,8 +345,15 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         distro.clone(),
         host_paths.clone(),
     ));
+    let bind_gate = BindGate::default();
     let file_events = tokio::spawn(
-        FileEventBridge::new(engine.clone(), config.subscribe(), host_paths.clone()).run(),
+        FileEventBridge::new(
+            engine.clone(),
+            config.subscribe(),
+            host_paths.clone(),
+            bind_gate.clone(),
+        )
+        .run(),
     );
     let upstream = EngineUpstream::new(engine.clone(), {
         let config = config.subscribe();
@@ -364,13 +371,17 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
                 .map_or(HostGateway::Configured, |control| control.host_gateway())
         }
     });
-    let relay = Arc::new(Relay::new(
-        upstream,
-        Arc::new(RewriterChain::new(vec![
-            Arc::new(PathRewriter::new(host_paths)),
-            Arc::new(host_names),
-        ])),
-    ));
+    let relay = Arc::new(
+        Relay::new(
+            upstream,
+            Arc::new(RewriterChain::new(vec![
+                Arc::new(PathRewriter::new(host_paths.clone())),
+                Arc::new(bind_gate.create_rewriter(host_paths)),
+                Arc::new(host_names),
+            ])),
+        )
+        .with_start_gate(Arc::new(bind_gate)),
+    );
     let domains = tokio::spawn(domains::run(
         engine.clone(),
         distro,

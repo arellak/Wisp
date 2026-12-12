@@ -6,18 +6,19 @@ pub mod http;
 mod ping;
 mod upstream;
 
-use std::{future::Future, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf},
     sync::{mpsc, oneshot},
+    time::timeout,
 };
 use tracing::{debug, warn};
 use wisp_platform::engine::EngineStream;
 
 use crate::rewrite::{
-    ApiRoute, BodyRewrite, DockerErrorBody, RequestRewriter, is_event_stream, is_heavy, is_ping,
-    rewrite_body,
+    ApiRoute, BodyRewrite, ContainerStart, DockerErrorBody, RequestRewriter, is_event_stream,
+    is_heavy, is_ping, rewrite_body,
 };
 use http::{Framing, HttpError};
 
@@ -29,6 +30,18 @@ pub use upstream::{EngineUpstream, StartPolicy, UpstreamError};
 pub const COPY_BUFFER: usize = 256 * 1024;
 /// Request bodies the rewriter inspects are buffered up to this size.
 pub const MAX_REWRITE_BODY: usize = 16 * 1024 * 1024;
+
+/// How long a container start waits for its gate before it goes to dockerd anyway.
+pub const START_HOLD_LIMIT: Duration = Duration::from_secs(2);
+
+pub type StartHold = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Holds a container start until something it needs is ready, such as the file event watches
+/// on its bind sources (GH-74).
+pub trait StartGate: Send + Sync {
+    /// `None` lets the start through at once.
+    fn hold(&self, start: &ContainerStart) -> Option<StartHold>;
+}
 
 /// Whether dockerd can be reached now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +93,7 @@ pub struct Relay<U> {
     rewriter: Arc<dyn RequestRewriter>,
     activity: Arc<Activity>,
     pings: Arc<PingCache>,
+    gate: Option<Arc<dyn StartGate>>,
 }
 
 /// What the response side tells the request side after each response.
@@ -136,7 +150,14 @@ impl<U: Upstream> Relay<U> {
             rewriter,
             activity: Arc::default(),
             pings: Arc::default(),
+            gate: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_start_gate(mut self, gate: Arc<dyn StartGate>) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     pub fn activity(&self) -> Arc<Activity> {
@@ -213,6 +234,7 @@ impl<U: Upstream> Relay<U> {
             client_read,
             upstream_write,
             self.rewriter.clone(),
+            self.gate.clone(),
             exchanges,
             self.activity.clone(),
         );
@@ -318,11 +340,15 @@ async fn forward_requests<C: AsyncRead + Send>(
     client: &mut ClientReader<C>,
     mut upstream: WriteHalf<EngineStream>,
     rewriter: Arc<dyn RequestRewriter>,
+    gate: Option<Arc<dyn StartGate>>,
     exchanges: mpsc::Sender<Exchange>,
     activity: Arc<Activity>,
 ) -> Result<RequestsEnd, HttpError> {
     let (mut head, mut request) = first;
     loop {
+        if let Some(gate) = &gate {
+            hold_start(gate.as_ref(), &head).await;
+        }
         let (verdict, mut answer) = oneshot::channel();
         match prepare(&head, client, rewriter.as_ref()).await {
             Prepared::Local { response, close } => {
@@ -385,6 +411,25 @@ async fn forward_requests<C: AsyncRead + Send>(
         };
         head = next;
         request = tracked;
+    }
+}
+
+async fn hold_start(gate: &dyn StartGate, head: &[u8]) {
+    let Some(start) = http::parse_request(head)
+        .ok()
+        .and_then(|request| ContainerStart::parse(&request.method, &request.target))
+    else {
+        return;
+    };
+    let Some(hold) = gate.hold(&start) else {
+        return;
+    };
+    if timeout(START_HOLD_LIMIT, hold).await.is_err() {
+        warn!(
+            container = %start.container,
+            "starting a container before it is ready, after waiting {} s",
+            START_HOLD_LIMIT.as_secs(),
+        );
     }
 }
 

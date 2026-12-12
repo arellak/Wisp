@@ -169,7 +169,8 @@ WSL's drive mount gives a container no Linux file-change event when a Windows ed
 
 If hot reload still misses changes:
 
-- **Restart the dev server** after turning the bridge on, or when it started in a large project at the same moment as its container.
+- **Restart the dev server** after turning the bridge on. Dev servers that start later need nothing: Wisp holds the start of a container with Windows bind mounts until their directories are watched (at most 2 s).
+- The switch is under Settings > Docker > Windows bind mounts in the app, or `wisp config set mounts.file_events auto`.
 - Changes under `node_modules` and `.git` are not bridged.
 - Turn on polling in the container's environment, which also works with `mounts.file_events = "off"`:
   - `CHOKIDAR_USEPOLLING=true` for chokidar (webpack-dev-server, many Node tools);

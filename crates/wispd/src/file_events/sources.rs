@@ -1,4 +1,4 @@
-//! The bind sources on Windows drives of the containers that are created or running.
+//! The bind sources on Windows drives of dockerd's containers.
 
 use std::path::PathBuf;
 
@@ -6,16 +6,44 @@ use serde::Deserialize;
 
 use super::batch::Roots;
 
-/// `{"status":["created","running","restarting","paused"]}`, URL-encoded.
-pub const LIST_PATH: &str = "/containers/json?all=1&filters=%7B%22status%22%3A%5B%22created%22%2C%22running%22%2C%22restarting%22%2C%22paused%22%5D%7D";
-/// `{"type":["container"],"event":["create","start","die","destroy"]}`, URL-encoded.
-pub const EVENTS_PATH: &str = "/events?filters=%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22create%22%2C%22start%22%2C%22die%22%2C%22destroy%22%5D%7D";
+/// Stopped containers too, so a start can tell whether it has to wait for its sources.
+pub const LIST_PATH: &str = "/containers/json?all=1";
+/// `{"type":["container"],"event":["create","start","die","destroy","rename"]}`, URL-encoded.
+pub const EVENTS_PATH: &str = "/events?filters=%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22create%22%2C%22start%22%2C%22die%22%2C%22destroy%22%2C%22rename%22%5D%7D";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Listed {
     #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub names: Option<Vec<String>>,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
     mounts: Option<Vec<Mount>>,
+}
+
+impl Listed {
+    /// Created, running, restarting or paused: its processes may watch files now or soon.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "created" | "running" | "restarting" | "paused",
+        )
+    }
+
+    /// Its bind sources under the drive mount root, as guest paths.
+    pub fn drive_sources(&self, mount_root: &str) -> Vec<String> {
+        self.mounts
+            .iter()
+            .flatten()
+            .filter(|m| m.kind == "bind")
+            .filter_map(|m| m.source.as_deref())
+            .filter(|source| windows_path(source, mount_root).is_some())
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -27,16 +55,11 @@ struct Mount {
     source: Option<String>,
 }
 
-/// The outermost bind sources under the drive mount root; a source inside another one is
-/// covered by the outer watch.
-pub fn bind_roots(containers: &[Listed], mount_root: &str) -> Roots {
+/// The outermost of the given drive bind sources; a source inside another one is covered by
+/// the outer watch.
+pub fn bind_roots<'a>(sources: impl IntoIterator<Item = &'a str>, mount_root: &str) -> Roots {
     let mut roots = Roots::new();
-    for source in containers
-        .iter()
-        .flat_map(|c| c.mounts.iter().flatten())
-        .filter(|m| m.kind == "bind")
-        .filter_map(|m| m.source.as_deref())
-    {
+    for source in sources {
         if let Some(windows) = windows_path(source, mount_root) {
             roots.insert(windows, source.to_owned());
         }
@@ -101,18 +124,28 @@ mod tests {
     #[test]
     fn nested_and_foreign_sources_are_left_out() {
         let containers: Vec<Listed> = serde_json::from_value(serde_json::json!([
-            {"Mounts": [
+            {"Id": "a", "State": "running", "Mounts": [
                 {"Type": "bind", "Source": "/mnt/c/app"},
                 {"Type": "bind", "Source": "/mnt/c/app/src"},
                 {"Type": "volume", "Source": "/var/lib/docker/volumes/x/_data"},
                 {"Type": "bind", "Source": "/var/run/docker.sock"},
             ]},
-            {"Mounts": [{"Type": "bind", "Source": "/mnt/c/apples"}]},
+            {"Id": "b", "State": "created", "Mounts": [{"Type": "bind", "Source": "/mnt/c/apples"}]},
+            {"Id": "c", "State": "exited", "Mounts": [{"Type": "bind", "Source": "/mnt/d/old"}]},
             {"Mounts": null},
             {},
         ]))
         .unwrap();
-        let roots = bind_roots(&containers, "/mnt/");
+        assert_eq!(
+            containers[0].drive_sources("/mnt/"),
+            ["/mnt/c/app", "/mnt/c/app/src"],
+        );
+        let sources: Vec<String> = containers
+            .iter()
+            .filter(|c| c.is_active())
+            .flat_map(|c| c.drive_sources("/mnt/"))
+            .collect();
+        let roots = bind_roots(sources.iter().map(String::as_str), "/mnt/");
         assert_eq!(
             roots.into_iter().collect::<Vec<_>>(),
             [

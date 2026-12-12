@@ -75,7 +75,7 @@ Latency is from the Windows write returning to vite's `watcher.on('all')` line, 
 
 ### Limits
 
-- **Start race.** The directories must be held open before a watcher sets its watch. Holding 313 directories took longer than a node script that watched three directories within 2 ms of starting. It missed the directory that is pinned last, in 3 of 3 runs, while vite, which starts after about 400 ms, never missed one. A dev server that starts in a large tree before the pins are in place misses events in the late directories until it restarts. Holding `POST /containers/{id}/start` in the relay until the pins are in place would close this (remaining work on GH-74).
+- **Start race.** The directories must be held open before a watcher sets its watch. Holding 313 directories took longer than a node script that watched three directories within 2 ms of starting. It missed the directory that is pinned last, in 3 of 3 runs, while vite, which starts after about 400 ms, never missed one. The relay now holds `POST /containers/{id}/start` (also the start step of `docker run` and `docker compose up`) for a container with drive bind sources until `watch_mounts` has answered, for at most 2 s; then the start goes ahead with a warning. Other starts are not held. The live rerun of this case with the hold is still to be recorded.
 - **Turning the bridge on while a dev server runs** does not reach that server's existing watches. Restart it.
 - Changes under `node_modules` and `.git` are not bridged. Polling still works for those.
 - A directory that Windows deletes and re-creates keeps the watcher's old watch. On native Linux, a watcher would get `IN_DELETE_SELF` and watch it again.

@@ -15,7 +15,7 @@ pub use paths::{
     PathRewriter, rewrite_container_create, rewrite_mount, rewrite_service_spec,
     rewrite_volume_create, translate_bind,
 };
-pub use route::{ApiRoute, is_event_stream, is_heavy, is_ping};
+pub use route::{ApiRoute, ContainerStart, is_event_stream, is_heavy, is_ping};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {

@@ -1,0 +1,17 @@
+import { SettingKey, SettingsData } from "../globals/settings.slint";
+import { Card } from "card.slint";
+import { ToggleSetting } from "toggle-setting.slint";
+
+export component MountSettings inherits Card {
+    title: "Windows bind mounts";
+
+    ToggleSetting {
+        title: "File change events";
+        description: "Pass saves made in Windows folders to containers that bind-mount them, so dev servers reload without polling. Restart a running dev server after turning it on.";
+        checked: SettingsData.form.file-events.on;
+        note: SettingsData.form.file-events.note;
+        toggled(on) => {
+            SettingsData.toggled(SettingKey.file-events, on);
+        }
+    }
+}

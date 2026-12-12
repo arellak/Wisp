@@ -28,6 +28,7 @@ pub enum Field {
     ManageContext,
     DefaultPipe,
     HostInternal,
+    FileEvents,
     Daemon,
 }
 
@@ -44,7 +45,7 @@ pub enum Apply {
 }
 
 impl Field {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::StartAtLogin,
         Self::Theme,
         Self::Notifications,
@@ -66,6 +67,7 @@ impl Field {
         Self::ManageContext,
         Self::DefaultPipe,
         Self::HostInternal,
+        Self::FileEvents,
         Self::Daemon,
     ];
 
@@ -92,6 +94,7 @@ impl Field {
             Self::ManageContext => "Docker context",
             Self::DefaultPipe => "Default Docker pipe",
             Self::HostInternal => "host.docker.internal",
+            Self::FileEvents => "File change events",
             Self::Daemon => "daemon.json",
         }
     }
@@ -117,7 +120,8 @@ impl Field {
             | Self::SwapMax
             | Self::Cpus
             | Self::Reclaim
-            | Self::HostInternal => Apply::Live,
+            | Self::HostInternal
+            | Self::FileEvents => Apply::Live,
         }
     }
 
@@ -149,6 +153,7 @@ impl Field {
             Self::HostInternal => {
                 a.docker.inject_host_docker_internal != b.docker.inject_host_docker_internal
             }
+            Self::FileEvents => a.mounts.file_events != b.mounts.file_events,
             Self::Daemon => a.docker.daemon != b.docker.daemon,
         }
     }
@@ -188,6 +193,8 @@ impl Choices for ReclaimMode {
 
 #[cfg(test)]
 mod tests {
+    use wisp_core::config::FileEvents;
+
     use super::*;
 
     #[test]
@@ -215,6 +222,7 @@ mod tests {
         changed.docker.manage_context = false;
         changed.docker.serve_default_pipe = true;
         changed.docker.inject_host_docker_internal = false;
+        changed.mounts.file_events = FileEvents::Off;
         changed.docker.daemon.debug = Some(true);
         for field in Field::ALL {
             assert!(field.differs(&base, &changed), "{field:?}");
