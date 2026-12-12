@@ -1,7 +1,7 @@
 use crate::{
     services::{
         Command,
-        builds::{Buildx, Record, TIMEOUT},
+        builds::{Buildx, Record, TIMEOUT, builder_name, read_build_file},
         compose::TokioRunner,
     },
     state::LogModel,
@@ -17,17 +17,26 @@ use tokio::sync::{
 enum Request {
     Refresh,
     Inspect(String),
+    Builder(bool),
+    Export(String, std::path::PathBuf),
+    Open(std::path::PathBuf),
     Prune,
 }
 
 pub(crate) struct Job {
     app: slint::Weak<AppWindow>,
+    builder: String,
     request: Request,
 }
 
 enum Reply {
     Overview(Result<Vec<Record>, String>, Result<String, String>),
-    Details(String, String, String),
+    Display {
+        id: String,
+        title: String,
+        text: String,
+    },
+    Saved,
 }
 
 pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
@@ -39,17 +48,22 @@ pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
         if state.get_busy() || app.get_engine().phase != EnginePhase::Running {
             return;
         }
+        let keep_detail = matches!(request, Request::Export(..));
         if sender
             .send(Job {
                 app: app.as_weak(),
+                builder: state.get_builder().to_string(),
                 request,
             })
             .is_ok()
         {
             state.set_busy(true);
             state.set_note("Reading Buildx…".into());
-            state.set_lines(ModelRc::default());
-            state.set_selected("".into());
+            if !keep_detail {
+                state.set_lines(ModelRc::default());
+                state.set_selected("".into());
+                state.set_record_id("".into());
+            }
         } else {
             state.set_note("Build service unavailable.".into());
         }
@@ -59,6 +73,34 @@ pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
     state.on_refresh(move || refresh(Request::Refresh));
     let inspect = send.clone();
     state.on_inspect(move |id| inspect(Request::Inspect(id.to_string())));
+    let (weak, select) = (app.as_weak(), send.clone());
+    state.on_select_builder(move |name| {
+        let Some(app) = weak.upgrade() else { return };
+        let state = app.global::<BuildState>();
+        if state.get_busy() {
+            return;
+        }
+        match builder_name(&name) {
+            Ok(builder) => {
+                state.set_builder(builder.into());
+                state.set_rows(ModelRc::default());
+                state.set_cache("".into());
+                select(Request::Refresh);
+            }
+            Err(error) => state.set_note(error.into()),
+        }
+    });
+    let builder = send.clone();
+    state.on_show_builder(move |start| builder(Request::Builder(start)));
+    let trace = send.clone();
+    state.on_trace(move |id, path| {
+        let path = std::path::PathBuf::from(path.trim());
+        if id.is_empty() {
+            trace(Request::Open(path));
+        } else {
+            trace(Request::Export(id.to_string(), path));
+        }
+    });
     state.on_prune(move || send(Request::Prune));
     receiver
 }
@@ -68,7 +110,9 @@ fn show(app: &AppWindow, result: Result<Reply, String>) {
     state.set_busy(false);
     match result {
         Err(error) => state.set_note(error.into()),
-        Ok(Reply::Details(id, summary, text)) => {
+        Ok(Reply::Saved) => state.set_note("Trace saved.".into()),
+        Ok(Reply::Display { id, title, text }) => {
+            state.set_record_id(id.into());
             let model = Rc::new(LogModel::new(10_000));
             model.push_batch(
                 text.lines()
@@ -80,7 +124,7 @@ fn show(app: &AppWindow, result: Result<Reply, String>) {
                     .map(|line| line.chars().take(2000).collect()),
             );
             state.set_lines(ModelRc::from(model));
-            state.set_selected(format!("{id} · {summary}").into());
+            state.set_selected(title.into());
             state.set_note(
                 if text.is_empty() {
                     "No log available."
@@ -122,24 +166,58 @@ fn show(app: &AppWindow, result: Result<Reply, String>) {
 }
 
 pub(crate) async fn run(
-    client: Buildx<TokioRunner>,
+    mut client: Buildx<TokioRunner>,
     mut jobs: UnboundedReceiver<Job>,
     mut running: watch::Receiver<bool>,
     commands: UnboundedSender<Command>,
 ) {
-    while let Some(Job { app, request }) = jobs.recv().await {
+    while let Some(Job {
+        app,
+        request,
+        builder,
+    }) = jobs.recv().await
+    {
         let _ = running.borrow_and_update();
         let task = async {
+            client.select(&builder)?;
             match request {
+                Request::Builder(start) => {
+                    let description = client.inspect_builder(start).await?;
+                    return Ok(Reply::Display {
+                        id: String::new(),
+                        title: format!("Builder {builder}"),
+                        text: description,
+                    });
+                }
+                Request::Export(id, path) => {
+                    client.export_trace(&id, path).await?;
+                    return Ok(Reply::Saved);
+                }
+                Request::Open(path) => {
+                    let text = tokio::task::spawn_blocking(move || read_build_file(&path))
+                        .await
+                        .map_err(|_| "Could not open trace.")??;
+                    return Ok(Reply::Display {
+                        id: String::new(),
+                        title: "Local build data".into(),
+                        text,
+                    });
+                }
                 Request::Inspect(id) => {
                     let (summary, text) = client.details(&id).await?;
-                    return Ok(Reply::Details(id, summary, text));
+                    return Ok(Reply::Display {
+                        title: format!("{id} · {summary}"),
+                        id,
+                        text,
+                    });
                 }
                 Request::Prune => {
                     client.prune().await?;
-                    commands
-                        .send(Command::TrimDisk)
-                        .map_err(|_| "Cache pruned, but the disk trim could not be requested.")?;
+                    if builder == "default" {
+                        commands.send(Command::TrimDisk).map_err(
+                            |_| "Cache pruned, but the disk trim could not be requested.",
+                        )?;
+                    }
                 }
                 Request::Refresh => {}
             }

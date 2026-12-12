@@ -7,6 +7,11 @@ export struct BuildRow {
 }
 
 export global BuildState {
+    in property <string> builder: "default";
+    in property <string> record-id;
+    callback select-builder(string);
+    callback show-builder(bool);
+    callback trace(string, string);
     in property <[BuildRow]> rows;
     in property <[LogLine]> lines;
     in property <string> selected;
