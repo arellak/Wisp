@@ -14,6 +14,10 @@ pub enum VolumeRequest {
     Prune(VolumePrune),
     Sizes,
     Inspect(String),
+    Clone {
+        source: String,
+        target: String,
+    },
     Export {
         name: String,
         path: PathBuf,
@@ -91,6 +95,15 @@ pub async fn volume(
                 .await
                 .map_err(|error| error_message(&error));
             Some(ActionUpdate::VolumeDetail(name, detail))
+        }
+        VolumeRequest::Clone { source, target } => {
+            Some(match api.clone_volume(&source, &target).await {
+                Ok(bytes) => ActionUpdate::Succeeded {
+                    title: format!("Cloned {source}"),
+                    message: format!("{} copied to {target}", size(clamp(bytes))),
+                },
+                Err(error) => failed(format!("Could not clone {source} into {target}"), &error),
+            })
         }
         VolumeRequest::Export {
             name,

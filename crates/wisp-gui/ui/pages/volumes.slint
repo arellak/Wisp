@@ -12,9 +12,9 @@ import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
 import { VolumeCells } from "../components/volume-cells.slint";
 import { VolumeToolbar } from "../components/volume-toolbar.slint";
-import { ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
+import { CloneVolumeDialog, ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
 
-export enum VolumeDialog { none, create, remove, prune, details, export, import }
+export enum VolumeDialog { none, create, remove, prune, details, export, import, clone }
 
 export component VolumesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -192,11 +192,22 @@ export component VolumesPage inherits Rectangle {
         detail: VolumeState.detail;
         icon: Icons.volumes;
         show-explorer: true;
+        show-clone: true;
+        clone-volume => { root.dialog = VolumeDialog.clone; }
         exploring: VolumeState.exploring;
         explore => { VolumeState.explore(); }
         closed => {
             root.dialog = VolumeDialog.none;
         }
+    }
+    if root.dialog == VolumeDialog.clone: CloneVolumeDialog {
+        source: VolumeState.detail.key;
+        check(target) => { return VolumeState.check-clone(target); }
+        submit(target) => {
+            VolumeState.clone-volume(self.source, target);
+            root.dialog = VolumeDialog.none;
+        }
+        cancelled => { root.dialog = VolumeDialog.details; }
     }
     if root.dialog == VolumeDialog.export: ExportVolumeDialog {
         width: parent.width;

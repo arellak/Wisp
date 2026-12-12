@@ -82,6 +82,12 @@ pub trait DockerObjects {
 
     fn inspect_volume(&self, name: &str) -> impl Future<Output = Result<VolumeDetail, ApiError>>;
 
+    fn clone_volume(
+        &self,
+        source: &str,
+        target: &str,
+    ) -> impl Future<Output = Result<u64, ApiError>>;
+
     /// Writes the volume's files as a tar archive to `path`, replacing a file there only with
     /// `replace`; returns the bytes written.
     fn export_volume(

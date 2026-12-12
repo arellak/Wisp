@@ -11,6 +11,8 @@ pub enum ApiError {
     Docker(#[from] bollard::errors::Error),
     #[error("the Docker events stream ended")]
     StreamEnded,
+    #[error("The destination volume already exists or changed. Choose a new name.")]
+    VolumeConflict,
     #[error("cannot encode the engine's answer: {0}")]
     Json(#[from] serde_json::Error),
     #[error("cannot {action} {}: {source}", path.display())]

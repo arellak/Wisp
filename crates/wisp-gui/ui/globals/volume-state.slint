@@ -9,6 +9,8 @@ export global VolumeState {
     in property <bool> sizing;
     in property <bool> exploring;
     callback explore();
+    pure callback check-clone(target: string) -> string;
+    callback clone-volume(source: string, target: string);
     callback sort-requested(column: int);
     pure callback check(form: VolumeForm) -> string;
     pure callback suggest-export(volume: string) -> string;

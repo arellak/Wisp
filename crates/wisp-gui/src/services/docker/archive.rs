@@ -38,6 +38,18 @@ const HELPER_IMAGE: &str = "wisp-volume-helper:empty";
 /// A tar archive with no entries: `docker import` turns it into an empty image.
 const EMPTY_TAR: [u8; 1024] = [0; 1024];
 const CHUNK: usize = 256 * 1024;
+const CLONE_LABEL: &str = "dev.wisp.clone-id";
+
+fn check_target(
+    volume: &bollard::models::Volume,
+    target: &str,
+    marker: &str,
+) -> Result<(), ApiError> {
+    if volume.name != target || volume.labels.get(CLONE_LABEL).map(String::as_str) != Some(marker) {
+        return Err(ApiError::VolumeConflict);
+    }
+    Ok(())
+}
 
 fn exists(path: &Path) -> ApiError {
     file_error("replace", path)(std::io::Error::new(
@@ -83,6 +95,63 @@ pub struct VolumeArchive {
 impl VolumeArchive {
     pub fn new(docker: Docker) -> Self {
         Self { docker }
+    }
+
+    /// Docker's volume create can return an existing volume. Use the unique
+    /// read-only helper ID as a receipt and check it again after pinning the
+    /// destination with the second helper, before sending any bytes.
+    pub async fn clone_volume(&self, source: &str, target: &str) -> Result<u64, ApiError> {
+        if source == target || target.is_empty() {
+            return Err(ApiError::VolumeConflict);
+        }
+        self.docker.inspect_volume(source).await?;
+        let reader = self.helper(source, true).await?;
+        let result = self.copy_to_new(&reader.container, target).await;
+        self.release(reader).await;
+        result
+    }
+
+    async fn copy_to_new(&self, reader: &str, target: &str) -> Result<u64, ApiError> {
+        let created = self
+            .docker
+            .create_volume(bollard::models::VolumeCreateRequest {
+                name: Some(target.to_owned()),
+                driver: Some("local".to_owned()),
+                labels: Some([(CLONE_LABEL.to_owned(), reader.to_owned())].into()),
+                ..Default::default()
+            })
+            .await?;
+        check_target(&created, target, reader)?;
+        let writer = self.helper(target, false).await?;
+        let result = async {
+            check_target(&self.docker.inspect_volume(target).await?, target, reader)?;
+            let bytes = Arc::new(AtomicU64::new(0));
+            let count = bytes.clone();
+            let archive = self
+                .docker
+                .download_from_container(
+                    reader,
+                    Some(DownloadFromContainerOptions {
+                        path: format!("{MOUNT_DIR}/."),
+                    }),
+                )
+                .map_err(std::io::Error::other)
+                .inspect_ok(move |chunk| {
+                    count.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                });
+            let options = UploadToContainerOptions {
+                path: MOUNT_DIR.to_owned(),
+                no_overwrite_dir_non_dir: Some("true".to_owned()),
+                copy_uidgid: None,
+            };
+            self.docker
+                .upload_to_container(&writer.container, Some(options), body_try_stream(archive))
+                .await?;
+            Ok(bytes.load(Ordering::Relaxed))
+        }
+        .await;
+        self.release(writer).await;
+        result
     }
 
     /// Writes the volume to `path`. An existing file there is replaced only with `replace`.
@@ -324,6 +393,21 @@ impl VolumeArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_writes_only_to_the_destination_created_for_this_request() {
+        let mut volume = bollard::models::Volume {
+            name: "copy".to_owned(),
+            ..Default::default()
+        };
+        assert!(check_target(&volume, "copy", "request").is_err());
+        volume
+            .labels
+            .insert(CLONE_LABEL.to_owned(), "request".to_owned());
+        assert!(check_target(&volume, "copy", "request").is_ok());
+        assert!(check_target(&volume, "other", "request").is_err());
+        assert!(check_target(&volume, "copy", "another").is_err());
+    }
 
     #[test]
     fn exports_stage_in_a_new_file_next_to_the_target() {

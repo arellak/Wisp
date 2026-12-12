@@ -166,6 +166,11 @@ impl DockerObjects for FakeControl {
         })
     }
 
+    async fn clone_volume(&self, source: &str, target: &str) -> Result<u64, ApiError> {
+        self.call(format!("volume clone {source} {target}"))?;
+        Ok(10_240)
+    }
+
     async fn export_volume(&self, name: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
         self.call(format!("volume export {name} {} {replace}", path.display()))?;
         Ok(10_240)
@@ -665,6 +670,11 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                 path: archive,
             }))
             .await;
+            h.send(Request::Volume(VolumeRequest::Clone {
+                source: "data".into(),
+                target: "new-copy".into(),
+            }))
+            .await;
             h.send(Request::Volume(VolumeRequest::Prune(VolumePrune::All)))
                 .await;
             assert_eq!(
@@ -675,6 +685,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                     "volume inspect data",
                     r"volume export data C:\Users\me\Downloads\data.tar false",
                     r"volume import copy C:\Users\me\Downloads\data.tar",
+                    "volume clone data new-copy",
                     "volume prune All",
                 ],
             );
@@ -701,6 +712,10 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                     ActionUpdate::Succeeded {
                         title: "Imported into copy".to_owned(),
                         message: r"10.2kB from C:\Users\me\Downloads\data.tar".to_owned(),
+                    },
+                    ActionUpdate::Succeeded {
+                        title: "Cloned data".to_owned(),
+                        message: "10.2kB copied to new-copy".to_owned(),
                     },
                     ActionUpdate::Succeeded {
                         title: "Reclaimed 2.00MB".to_owned(),
