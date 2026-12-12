@@ -556,6 +556,25 @@ mod tests {
     }
 
     #[test]
+    fn release_review_covers_every_control_method() {
+        let review = include_str!("../../../docs/security.md");
+        let table = review.split_once("| Methods | Check |").unwrap().1;
+        let methods: Vec<_> = table
+            .lines()
+            .skip(2)
+            .map(str::trim_start)
+            .take_while(|line| line.starts_with('|'))
+            .filter_map(|line| line.split('|').nth(1))
+            .filter(|cell| cell.trim_start().starts_with('`'))
+            .flat_map(|cell| cell.split(','))
+            .map(|name| name.trim().trim_matches('`'))
+            .collect();
+        for name in Method::NAMES {
+            assert!(methods.contains(name), "missing release check for {name}");
+        }
+    }
+
+    #[test]
     fn method_names_match_wire_names() {
         let methods = all_methods();
         assert_eq!(methods.len(), Method::NAMES.len());
