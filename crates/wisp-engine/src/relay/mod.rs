@@ -3,6 +3,7 @@
 
 mod activity;
 pub mod http;
+mod origin;
 mod ping;
 mod upstream;
 
@@ -23,6 +24,7 @@ use crate::rewrite::{
 use http::{Framing, HttpError};
 
 pub use activity::{Activity, Quiesced, RequestKind, Tracked, Usage};
+pub use origin::{Origin, StartCause, StartRecord, identify};
 pub use ping::PingCache;
 pub use upstream::{EngineUpstream, StartPolicy, UpstreamError};
 
@@ -55,6 +57,14 @@ pub enum Availability {
 /// Opens a byte stream to dockerd, starting the engine first if needed.
 pub trait Upstream: Send + Sync + 'static {
     fn connect(&self) -> impl Future<Output = Result<EngineStream, UpstreamError>> + Send;
+
+    /// [`connect`](Self::connect) for a request that may start the engine.
+    fn connect_for(
+        &self,
+        _cause: &StartCause,
+    ) -> impl Future<Output = Result<EngineStream, UpstreamError>> + Send {
+        self.connect()
+    }
 
     fn availability(&self) -> Availability {
         Availability::Running
@@ -169,6 +179,14 @@ impl<U: Upstream> Relay<U> {
     where
         C: AsyncRead + AsyncWrite + Send + 'static,
     {
+        self.serve_from(client, Origin::default()).await;
+    }
+
+    /// [`serve`](Self::serve) for a client whose process is known.
+    pub async fn serve_from<C>(&self, client: C, origin: Origin)
+    where
+        C: AsyncRead + AsyncWrite + Send + 'static,
+    {
         let (client_read, mut client_write) = tokio::io::split(client);
         let mut client_read = BufReader::with_capacity(COPY_BUFFER, client_read);
         let mut head = match http::read_head(&mut client_read).await {
@@ -183,7 +201,7 @@ impl<U: Upstream> Relay<U> {
             }
         };
         while let Some(next) = self
-            .session(head, &mut client_read, &mut client_write)
+            .session(head, origin, &mut client_read, &mut client_write)
             .await
         {
             head = next;
@@ -195,6 +213,7 @@ impl<U: Upstream> Relay<U> {
     async fn session<C>(
         &self,
         mut head: Vec<u8>,
+        origin: Origin,
         client_read: &mut ClientReader<C>,
         client_write: &mut WriteHalf<C>,
     ) -> Option<Vec<u8>>
@@ -215,7 +234,7 @@ impl<U: Upstream> Relay<U> {
                 Ok(None) | Err(_) => return None,
             };
         }
-        let (upstream, request) = match self.open(&head, client_read).await {
+        let (upstream, request) = match self.open(&head, origin, client_read).await {
             Ok(Some(opened)) => opened,
             Ok(None) => return None,
             Err(e) => {
@@ -282,6 +301,7 @@ impl<U: Upstream> Relay<U> {
     async fn open<C: AsyncRead>(
         &self,
         head: &[u8],
+        origin: Origin,
         client: &mut ClientReader<C>,
     ) -> Result<Option<(EngineStream, Tracked)>, UpstreamError> {
         let kind = request_kind(head);
@@ -290,7 +310,8 @@ impl<U: Upstream> Relay<U> {
                 || self.upstream.availability() == Availability::Unavailable
             {
                 let request = self.activity.enter(kind).await;
-                return Ok(Some((self.upstream.connect().await?, request)));
+                let cause = StartCause::of(origin, head);
+                return Ok(Some((self.upstream.connect_for(&cause).await?, request)));
             }
             if self.upstream.availability() == Availability::OnDemand {
                 debug!("holding an events request until the engine runs");

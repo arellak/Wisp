@@ -10,6 +10,7 @@ use wisp_agent_proto::{
     daemon::{self, ApplyMode, DaemonSettings},
 };
 use wisp_core::{Config, EngineState, ErrorCode, resources::EngineStats};
+use wisp_engine::relay::StartRecord;
 use wisp_ipc::{
     EngineVersions, ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo,
 };
@@ -33,6 +34,7 @@ pub struct Daemon<H> {
     gui: Arc<dyn OpenGui>,
     metrics: Arc<History>,
     updates: Option<Arc<dyn UpdateApi>>,
+    lazy_starts: Arc<StartRecord>,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -54,7 +56,13 @@ impl<H: EngineHost> Daemon<H> {
             gui,
             metrics: Arc::default(),
             updates: None,
+            lazy_starts: Arc::default(),
         }
+    }
+
+    pub fn with_lazy_starts(mut self, lazy_starts: Arc<StartRecord>) -> Self {
+        self.lazy_starts = lazy_starts;
+        self
     }
 
     pub fn with_updates(mut self, updates: Arc<dyn UpdateApi>) -> Self {
@@ -145,7 +153,10 @@ impl<H: EngineHost> Daemon<H> {
         let stats = request_stats(control.as_ref())
             .await
             .map_err(|e| ErrorPayload::from_error(&e))?;
-        Ok(self.resources.engine_stats(&stats))
+        Ok(EngineStats {
+            lazy_start: self.lazy_starts.last(),
+            ..self.resources.engine_stats(&stats)
+        })
     }
 
     /// Asks wisp-agent, which read dockerd's `/version` when dockerd started. Going through
@@ -342,6 +353,13 @@ mod tests {
                             dockerd: Some("29.1.3".to_owned()),
                             containerd: Some("v2.2.1".to_owned()),
                         },
+                    }));
+                }
+                if matches!(request, Request::Stats) {
+                    return Ok(AgentReply::Stats(wisp_agent_proto::Stats {
+                        memory: Default::default(),
+                        cpu: Default::default(),
+                        disk: None,
                     }));
                 }
                 self.0.lock().unwrap().push(request);
@@ -638,6 +656,43 @@ mod tests {
         let (daemon, _) = daemon(&dir, StubEngine::new(false));
         let err = daemon.handle(Method::GetStats).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineNotRunning);
+    }
+
+    #[tokio::test]
+    async fn stats_name_the_client_that_started_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        engine.state.send_replace(EngineState::Running);
+        let record = Arc::new(StartRecord::default());
+        let (daemon, _) = daemon(&dir, engine.clone());
+        let daemon = daemon.with_lazy_starts(record.clone());
+        let Reply::Stats(stats) = daemon.handle(Method::GetStats).await.unwrap() else {
+            panic!("not stats");
+        };
+        assert_eq!(stats.lazy_start, None);
+        let start = wisp_core::state::LazyStart {
+            at: 1,
+            client: wisp_core::state::ApiClient {
+                pid: Some(7),
+                exe: Some("docker.exe".to_owned()),
+                parent: Some("pwsh.exe".to_owned()),
+            },
+            request: "GET /containers/json".to_owned(),
+        };
+        let kept = tokio::spawn({
+            let record = record.clone();
+            let start = start.clone();
+            let states = engine.subscribe();
+            async move { record.keep_while_running(start, states).await }
+        });
+        record.subscribe().wait_for(Option::is_some).await.unwrap();
+        let Reply::Stats(stats) = daemon.handle(Method::GetStats).await.unwrap() else {
+            panic!("not stats");
+        };
+        assert_eq!(stats.lazy_start, Some(start));
+        engine.state.send_replace(EngineState::Stopped);
+        kept.await.unwrap();
+        assert_eq!(record.last(), None);
     }
 
     #[tokio::test]

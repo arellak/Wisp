@@ -11,14 +11,20 @@ use tokio::{
     sync::watch,
     time::Instant,
 };
-use tracing::info;
-use wisp_core::EngineState;
+use tracing::{debug, info};
+use wisp_core::{
+    EngineState,
+    state::{ApiClient, LazyStart},
+};
 use wisp_platform::{
     EngineHost, HostError,
     engine::{EngineStream, TransportError},
 };
 
-use super::{Availability, Upstream};
+use super::{
+    Availability, StartCause, StartRecord, Upstream,
+    origin::{identify, unix_now},
+};
 
 /// Whether a client may start the engine (`engine.lazy_start`) and how long it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +72,7 @@ pub struct EngineUpstream<H> {
     engine: Arc<H>,
     policy: PolicySource,
     start: Mutex<Option<watch::Receiver<StartOutcome>>>,
+    record: Arc<StartRecord>,
 }
 
 impl<H: EngineHost> EngineUpstream<H> {
@@ -74,18 +81,33 @@ impl<H: EngineHost> EngineUpstream<H> {
             engine,
             policy: Arc::new(policy),
             start: Mutex::new(None),
+            record: Arc::default(),
         }
+    }
+
+    /// The client that started the running engine, if one did.
+    pub fn starts(&self) -> Arc<StartRecord> {
+        self.record.clone()
     }
 
     /// Joins the start in progress or begins one, then also returns when it began. The start
     /// runs in its own task, so a client that gives up does not cancel it for the others.
-    fn join_start(&self) -> (watch::Receiver<StartOutcome>, Option<Instant>) {
+    fn join_start(&self, cause: &StartCause) -> (watch::Receiver<StartOutcome>, Option<Instant>) {
         let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(running) = start.as_ref().filter(|done| done.borrow().is_none()) {
             return (running.clone(), None);
         }
-        info!("a Docker API client is starting the engine");
         let (outcome, done) = watch::channel(None);
+        if self.engine.state() == EngineState::Starting {
+            debug!("a Docker API client waits for the engine start in progress");
+        } else {
+            tokio::spawn(attribute(
+                cause.clone(),
+                done.clone(),
+                self.engine.subscribe(),
+                self.record.clone(),
+            ));
+        }
         let engine = self.engine.clone();
         tokio::spawn(async move {
             let result = engine.start().await.map_err(Arc::new);
@@ -96,8 +118,12 @@ impl<H: EngineHost> EngineUpstream<H> {
     }
 
     /// Returns when the start began if this call began it.
-    async fn start(&self, deadline: Duration) -> Result<Option<Instant>, UpstreamError> {
-        let (mut done, began) = self.join_start();
+    async fn start(
+        &self,
+        deadline: Duration,
+        cause: &StartCause,
+    ) -> Result<Option<Instant>, UpstreamError> {
+        let (mut done, began) = self.join_start(cause);
         match tokio::time::timeout(deadline, done.wait_for(Option::is_some)).await {
             Ok(Ok(outcome)) => match outcome.as_ref() {
                 Some(Ok(())) => Ok(began),
@@ -110,8 +136,46 @@ impl<H: EngineHost> EngineUpstream<H> {
     }
 }
 
+/// Names the client and the request in the log while the engine starts, off the runtime so the
+/// start does not wait for it, and keeps them once the engine runs.
+async fn attribute(
+    cause: StartCause,
+    mut done: watch::Receiver<StartOutcome>,
+    states: watch::Receiver<EngineState>,
+    record: Arc<StartRecord>,
+) {
+    let at = unix_now();
+    let origin = cause.origin;
+    let client = match origin.pid {
+        Some(pid) => tokio::task::spawn_blocking(move || identify(origin))
+            .await
+            .unwrap_or_else(|_| ApiClient {
+                pid: Some(pid),
+                ..ApiClient::default()
+            }),
+        None => ApiClient::default(),
+    };
+    let start = LazyStart {
+        at,
+        client,
+        request: cause.request,
+    };
+    info!("the engine is starting, {start}");
+    let started = done
+        .wait_for(Option::is_some)
+        .await
+        .is_ok_and(|outcome| matches!(*outcome, Some(Ok(()))));
+    if started {
+        record.keep_while_running(start, states).await;
+    }
+}
+
 impl<H: EngineHost> Upstream for EngineUpstream<H> {
     async fn connect(&self) -> Result<EngineStream, UpstreamError> {
+        self.connect_for(&StartCause::default()).await
+    }
+
+    async fn connect_for(&self, cause: &StartCause) -> Result<EngineStream, UpstreamError> {
         if let Some(transport) = self.engine.transport() {
             return Ok(transport.connect().await?);
         }
@@ -124,7 +188,7 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
         } else {
             policy.start_timeout
         };
-        let began = self.start(deadline).await?;
+        let began = self.start(deadline, cause).await?;
         let transport = self
             .engine
             .transport()
@@ -413,6 +477,54 @@ mod tests {
         running.await.unwrap();
         assert!(upstream.connect_running().await.unwrap().is_some());
         assert_eq!(engine.starts.load(Ordering::SeqCst), 1);
+    }
+
+    fn cause() -> StartCause {
+        StartCause {
+            origin: crate::relay::Origin::default(),
+            request: "GET /containers/json".to_owned(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lazy_start_is_kept_while_the_engine_runs() {
+        let engine = SlowEngine::new(Outcome::Up);
+        let upstream = EngineUpstream::new(engine.clone(), || policy(true));
+        upstream.connect_for(&cause()).await.unwrap();
+        let mut last = upstream.starts().subscribe();
+        let start = last
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(
+            start.to_string(),
+            "started by unknown client: GET /containers/json",
+        );
+        upstream.connect_for(&cause()).await.unwrap();
+        assert_eq!(upstream.starts().last(), Some(start), "a running engine");
+        engine.state.send_replace(EngineState::Stopping);
+        last.wait_for(Option::is_none).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joining_another_start_is_not_a_lazy_start() {
+        let engine = SlowEngine::new(Outcome::Up);
+        engine.state.send_replace(EngineState::Starting);
+        let upstream = EngineUpstream::new(engine.clone(), || policy(true));
+        upstream.connect_for(&cause()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(upstream.starts().last(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_lazy_start_is_not_kept() {
+        let engine = SlowEngine::new(Outcome::Fail);
+        let upstream = EngineUpstream::new(engine.clone(), || policy(true));
+        upstream.connect_for(&cause()).await.err().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(upstream.starts().last(), None);
     }
 
     #[tokio::test(start_paused = true)]

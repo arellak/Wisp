@@ -56,11 +56,11 @@ Every message is one frame: a `u32` little-endian length, then that many bytes o
 The client's first message is `hello`. The server answers `hello_ack`, or an `error` and closes the connection.
 
 ```json
-{"type":"hello","protocol_version":{"major":1,"minor":7},"client":{"name":"wisp-cli","version":"0.1.0"}}
-{"type":"hello_ack","protocol_version":{"major":1,"minor":7},"server":{"name":"wispd","version":"0.1.0"}}
+{"type":"hello","protocol_version":{"major":1,"minor":8},"client":{"name":"wisp-cli","version":"0.1.0"}}
+{"type":"hello_ack","protocol_version":{"major":1,"minor":8},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.7. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.8. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -114,7 +114,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `set_config` | `Config` | `"ok"`; validated, then written atomically to `config.toml` |
 | `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
 | `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":7}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":8}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
@@ -134,13 +134,16 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 {"memory_current":314572800,"memory_max":4294967296,"memory_file":104857600,"vm_memory":8323072000,
  "oom_kills":0,"cpu_usage_usec":81234000,"cpu_throttled_usec":0,
  "last_reclaim":{"at":1765459200,"memory_before":1288490188,"memory_after":209715200,
-                 "vm_working_set_before":1610612736,"vm_working_set_after":536870912}}
+                 "vm_working_set_before":1610612736,"vm_working_set_after":536870912},
+ "lazy_start":{"at":1765459100,"client":{"pid":4321,"exe":"docker.exe","parent":"pwsh.exe"},
+               "request":"GET /containers/json"}}
 ```
 
 - `memory_current` covers the engine, all containers, builds and their page cache; `memory_max` is absent without a limit; `memory_file` is the page cache in it.
 - `vm_memory` is the VM's `MemTotal`. On WSL the VM is shared with the user's other distros.
 - `oom_kills` counts processes killed at the limit since the engine started.
 - `last_reclaim` is the last memory reclaim (#39); the `vm_working_set_*` values are the `vmmemWSL` working set, which includes other distros.
+- `lazy_start` is the Docker API request that started this engine run (`engine.lazy_start`, #171), absent when the engine was started any other way (since 1.8). `at` is when the start began, in Unix seconds. `client` is the process behind the pipe connection: `pid` when Windows reported it, `exe` when the process list had it, and `parent`, the program that ran it, only for the docker CLI, compose, buildx and `wisp.exe`. `request` is the method and path without the API version and the query.
 
 The optional `transport` field reports the active connection (`hvsocket` or `stdio`) selected by wispd, including automatic fallback. The other fields of `EngineVersions` describe what wisp-agent read from dockerd's `/version` when dockerd started: `{"agent": "0.1.0", "dockerd": "29.1.3", "containerd": "v2.2.1"}`; `dockerd` and `containerd` are missing when the agent could not read them. wispd asks the agent over its control channel, not through the Docker API relay, so reading it is not engine use and does not keep an idle engine running; `wisp status` uses it for that reason. A wispd older than 1.1 answers `unknown_method`.
 

@@ -17,7 +17,11 @@ use tokio::{
     task::JoinHandle,
 };
 use tracing::{info, warn};
-use wisp_core::{Config, EngineState, resources::OomEvent};
+use wisp_core::{
+    Config, EngineState,
+    resources::OomEvent,
+    state::{ApiClient, LazyStart},
+};
 use wisp_ipc::{Event, GuiPage, ShowGui, UpdatePhase, UpdateState};
 use wisp_platform::{
     EngineHost,
@@ -61,12 +65,13 @@ pub type Confirm = fn(&str, &str) -> bool;
 pub fn model(
     state: &EngineState,
     memory: Option<EngineMemory>,
+    started_by: Option<&ApiClient>,
     icon_size: u32,
     paused: bool,
 ) -> TrayModel {
     TrayModel {
         icon: icon::render(IconKind::from(state), icon_size),
-        tooltip: view::tooltip(state, memory),
+        tooltip: view::tooltip(state, memory, started_by),
         menu: view::menu(state, paused),
     }
 }
@@ -78,6 +83,7 @@ pub struct TraySources {
     pub pause: IdlePause,
     pub idle_stops: watch::Receiver<u64>,
     pub memory: watch::Receiver<Option<EngineMemory>>,
+    pub lazy_start: watch::Receiver<Option<LazyStart>>,
     /// The `oom` topic of the IPC event bus.
     pub oom: broadcast::Receiver<Event>,
     pub update: watch::Receiver<UpdateState>,
@@ -96,6 +102,7 @@ pub struct TrayController<H, S> {
     cli: Option<ContainerCli>,
     pause: IdlePause,
     memory: Option<EngineMemory>,
+    started_by: Option<ApiClient>,
     update: UpdatePhase,
 }
 
@@ -123,6 +130,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             cli: None,
             pause: IdlePause::default(),
             memory: None,
+            started_by: None,
             update: UpdatePhase::Idle,
         }
     }
@@ -131,6 +139,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         let mut model = model(
             &self.state,
             self.memory,
+            self.started_by.as_ref(),
             self.shell.icon_size(),
             self.pause.deadline().is_some(),
         );
@@ -164,6 +173,14 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
         self.memory = memory;
         self.redraw();
+    }
+
+    pub fn on_lazy_start(&mut self, start: Option<&LazyStart>) {
+        let started_by = start.map(|start| start.client.clone());
+        if started_by != self.started_by {
+            self.started_by = started_by;
+            self.redraw();
+        }
     }
 
     pub fn on_update(&mut self, phase: UpdatePhase) {
@@ -287,6 +304,11 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         self.running = sources.running.borrow_and_update().clone();
         self.pause = sources.pause;
         self.memory = *sources.memory.borrow_and_update();
+        self.started_by = sources
+            .lazy_start
+            .borrow_and_update()
+            .as_ref()
+            .map(|start| start.client.clone());
         self.update = sources.update.borrow_and_update().phase.clone();
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
@@ -334,6 +356,10 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                 Ok(()) = sources.memory.changed() => {
                     let memory = *sources.memory.borrow_and_update();
                     self.on_memory(memory);
+                }
+                Ok(()) = sources.lazy_start.changed() => {
+                    let start = sources.lazy_start.borrow_and_update().clone();
+                    self.on_lazy_start(start.as_ref());
                 }
                 received = sources.oom.recv() => match received {
                     Ok(Event::Oom(event)) => self.on_oom(&event),
@@ -527,12 +553,12 @@ mod tests {
 
     #[test]
     fn the_model_follows_the_state() {
-        let running = model(&EngineState::Running, None, 20, false);
+        let running = model(&EngineState::Running, None, None, 20, false);
         assert_eq!(running.icon, icon::render(IconKind::Running, 20));
         assert_eq!(running.tooltip, "Wisp: Engine running");
         assert_eq!(running.menu, view::menu(&EngineState::Running, false));
         assert_ne!(
-            model(&EngineState::Stopped, None, 20, false).icon,
+            model(&EngineState::Stopped, None, None, 20, false).icon,
             running.icon,
         );
     }
@@ -705,6 +731,7 @@ mod tests {
         let (events, receiver) = mpsc::unbounded_channel();
         let (idle, idle_stops) = watch::channel(0u64);
         let (memory, memory_updates) = watch::channel(None);
+        let (lazy_start, lazy_starts) = watch::channel(None);
         let bus = wisp_ipc::EventBus::new();
         let sources = TraySources {
             cli: None,
@@ -712,6 +739,7 @@ mod tests {
             pause: IdlePause::default(),
             idle_stops,
             memory: memory_updates,
+            lazy_start: lazy_starts,
             oom: bus.subscribe(wisp_ipc::Topic::Oom),
             update: watch::channel(UpdateState {
                 current: "0.1.0".to_owned(),
@@ -740,6 +768,21 @@ mod tests {
         eventually(|| {
             tooltips(&h.shell).last().map(String::as_str)
                 == Some("Wisp: Engine running, 300MiB of 1GiB memory")
+        })
+        .await;
+
+        lazy_start.send_replace(Some(LazyStart {
+            at: 1,
+            client: ApiClient {
+                pid: Some(7),
+                exe: Some("Code.exe".to_owned()),
+                parent: None,
+            },
+            request: "GET /containers/json".to_owned(),
+        }));
+        eventually(|| {
+            tooltips(&h.shell).last().map(String::as_str)
+                == Some("Wisp: Engine running, 300MiB of 1GiB memory, started by Code.exe")
         })
         .await;
 

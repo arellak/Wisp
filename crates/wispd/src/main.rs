@@ -359,6 +359,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         let config = config.subscribe();
         move || docker::start_policy(&config.borrow())
     });
+    let lazy_starts = upstream.starts();
     let host_names = HostNamesRewriter::new({
         let config = config.subscribe();
         move || config.borrow().docker.inject_host_docker_internal
@@ -466,6 +467,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             pause,
             idle_stops,
             memory: resource_state.engine_memory(),
+            lazy_start: lazy_starts.subscribe(),
             oom: events.subscribe(Topic::Oom),
             update: updates.subscribe(),
         },
@@ -485,6 +487,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     )
     .with_disk(disk)
     .with_metrics(history)
+    .with_lazy_starts(lazy_starts)
     .with_updates(Arc::new(updates) as Arc<dyn UpdateApi>);
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {

@@ -1,4 +1,4 @@
-use wisp_core::{ByteSize, EngineState};
+use wisp_core::{ByteSize, EngineState, state::ApiClient};
 use wisp_ipc::UpdatePhase;
 use wisp_platform::tray::{CommandId, MenuEntry};
 
@@ -109,13 +109,21 @@ pub fn status(state: &EngineState) -> String {
     }
 }
 
-pub fn tooltip(state: &EngineState, memory: Option<EngineMemory>) -> String {
-    match (state, memory) {
-        (EngineState::Running, Some(memory)) => {
-            format!("Wisp: {}, {}", status(state), memory_text(memory))
+pub fn tooltip(
+    state: &EngineState,
+    memory: Option<EngineMemory>,
+    started_by: Option<&ApiClient>,
+) -> String {
+    let mut text = format!("Wisp: {}", status(state));
+    if *state == EngineState::Running {
+        if let Some(memory) = memory {
+            text.push_str(&format!(", {}", memory_text(memory)));
         }
-        _ => format!("Wisp: {}", status(state)),
+        if let Some(client) = started_by {
+            text.push_str(&format!(", started by {client}"));
+        }
     }
+    text
 }
 
 fn memory_text(memory: EngineMemory) -> String {
@@ -194,6 +202,14 @@ mod tests {
         }
     }
 
+    fn docker() -> ApiClient {
+        ApiClient {
+            pid: Some(7),
+            exe: Some("docker.exe".to_owned()),
+            parent: Some("pwsh.exe".to_owned()),
+        }
+    }
+
     fn all_states() -> [EngineState; 6] {
         [
             EngineState::NotInstalled,
@@ -267,13 +283,16 @@ mod tests {
                 .collect();
             assert_eq!(defaults, [Action::Open]);
         }
-        assert_eq!(tooltip(&EngineState::Running, None), "Wisp: Engine running");
+        assert_eq!(
+            tooltip(&EngineState::Running, None, None),
+            "Wisp: Engine running",
+        );
         let memory = EngineMemory {
             current: 412 << 20,
             max: Some(4 << 30),
         };
         assert_eq!(
-            tooltip(&EngineState::Running, Some(memory)),
+            tooltip(&EngineState::Running, Some(memory), None),
             "Wisp: Engine running, 412MiB of 4GiB memory",
         );
         assert_eq!(
@@ -283,13 +302,22 @@ mod tests {
                     max: None,
                     ..memory
                 }),
+                None,
             ),
             "Wisp: Engine running, 412MiB memory",
         );
         assert_eq!(
-            tooltip(&EngineState::Stopping, Some(memory)),
+            tooltip(&EngineState::Stopping, Some(memory), Some(&docker())),
             "Wisp: Engine stopping…",
-            "memory is shown only while the engine runs",
+            "memory and the client are shown only while the engine runs",
+        );
+        assert_eq!(
+            tooltip(&EngineState::Running, Some(memory), Some(&docker())),
+            "Wisp: Engine running, 412MiB of 4GiB memory, started by docker.exe (pwsh.exe)",
+        );
+        assert_eq!(
+            tooltip(&EngineState::Running, None, Some(&ApiClient::default())),
+            "Wisp: Engine running, started by unknown client",
         );
         assert_eq!(
             status(&failed()),

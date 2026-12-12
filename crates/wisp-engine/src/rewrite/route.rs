@@ -93,6 +93,22 @@ pub fn is_heavy(method: &str, target: &str) -> bool {
     )
 }
 
+/// Paths longer than this are cut in a [`request_summary`].
+const SUMMARY_PATH_CHARS: usize = 120;
+
+/// `GET /containers/json` for `GET /v1.47/containers/json?all=1`: without the query, whose
+/// values can be filters or credentials, and with a bounded path.
+pub fn request_summary(method: &str, target: &str) -> String {
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    let path = strip_api_version(path);
+    let mut summary = format!("{method} ");
+    summary.extend(path.chars().take(SUMMARY_PATH_CHARS));
+    if path.chars().nth(SUMMARY_PATH_CHARS).is_some() {
+        summary.push('…');
+    }
+    summary
+}
+
 fn path_is(target: &str, expected: &str) -> bool {
     let raw = target.split_once('?').map_or(target, |(path, _)| path);
     percent_decode(raw).is_some_and(|path| strip_api_version(&path) == expected)
@@ -135,6 +151,23 @@ fn percent_decode(path: &str) -> Option<Cow<'_, str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_summaries_leave_out_version_and_query() {
+        assert_eq!(
+            request_summary("GET", "/v1.47/containers/json?all=1&filters=%7B%7D"),
+            "GET /containers/json",
+        );
+        assert_eq!(request_summary("POST", "/build"), "POST /build");
+        assert_eq!(request_summary("GET", "/vendor/x"), "GET /vendor/x");
+        let long = format!("/containers/{}/json", "a".repeat(200));
+        let summary = request_summary("GET", &long);
+        assert_eq!(
+            summary.chars().count(),
+            "GET ".len() + SUMMARY_PATH_CHARS + 1,
+        );
+        assert!(summary.ends_with('…'), "{summary}");
+    }
 
     #[test]
     fn matches_versioned_and_unversioned_paths() {

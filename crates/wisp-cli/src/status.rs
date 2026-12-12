@@ -1,8 +1,11 @@
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use serde::Serialize;
 use wisp_core::{
     ByteSize, Config, EngineState, ErrorCode, HasErrorCode,
     config::{EngineTransport, ReclaimMode, SizeLimit},
     resources::EngineStats,
+    state::LazyStart,
 };
 use wisp_core::{disk::DiskReport, metrics::MetricsSample};
 use wisp_ipc::{Client, ClientError, EngineVersions};
@@ -271,6 +274,12 @@ pub fn render(report: &StatusReport, painter: Painter) -> String {
         }
         table.row("engine", text);
     }
+    if let (Some(EngineState::Running), Some(start)) = (
+        &report.engine,
+        report.usage.as_ref().and_then(|u| u.lazy_start.as_ref()),
+    ) {
+        table.row("started", started_line(start, unix_now()));
+    }
     if let Some(docker) = &report.docker {
         table.row("docker", docker.summary());
     } else if let Some(error) = &report.docker_error {
@@ -308,6 +317,24 @@ pub fn render(report: &StatusReport, painter: Painter) -> String {
     }
     table.row("wisp", report.cli_version.clone());
     table.render(painter)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// `by docker.exe (pwsh.exe) 2m ago, GET /containers/json`
+fn started_line(start: &LazyStart, now: u64) -> String {
+    let age = now.saturating_sub(start.at);
+    let age = if age >= 60 { age / 60 * 60 } else { age };
+    format!(
+        "by {} {} ago, {}",
+        start.client,
+        wisp_core::duration::format(Duration::from_secs(age)),
+        start.request,
+    )
 }
 
 fn usage_line(usage: &EngineStats, painter: Painter) -> String {
@@ -383,6 +410,7 @@ mod tests {
                 cpu_usage_usec: 1_500_000,
                 cpu_throttled_usec: 0,
                 last_reclaim: None,
+                lazy_start: None,
             }),
         }
     }
@@ -402,6 +430,64 @@ mod tests {
              idle stop  after 5m\n\
              wisp       0.1.0\n",
         );
+    }
+
+    fn lazy_start(at: u64) -> LazyStart {
+        LazyStart {
+            at,
+            client: wisp_core::state::ApiClient {
+                pid: Some(4321),
+                exe: Some("docker.exe".to_owned()),
+                parent: Some("pwsh.exe".to_owned()),
+            },
+            request: "GET /containers/json".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_started_line_names_client_age_and_request() {
+        let start = lazy_start(1_000);
+        assert_eq!(
+            started_line(&start, 1_000),
+            "by docker.exe (pwsh.exe) 0s ago, GET /containers/json",
+        );
+        assert_eq!(
+            started_line(&start, 1_042),
+            "by docker.exe (pwsh.exe) 42s ago, GET /containers/json",
+        );
+        assert_eq!(
+            started_line(&start, 1_000 + 3_725),
+            "by docker.exe (pwsh.exe) 1h2m ago, GET /containers/json",
+        );
+        assert_eq!(
+            started_line(&start, 10),
+            "by docker.exe (pwsh.exe) 0s ago, GET /containers/json",
+            "a clock that went back",
+        );
+    }
+
+    #[test]
+    fn a_lazily_started_engine_names_its_client() {
+        let mut report = running();
+        if let Some(usage) = report.usage.as_mut() {
+            usage.lazy_start = Some(lazy_start(unix_now()));
+        }
+        let text = render(&report, Painter::plain());
+        let started = text
+            .lines()
+            .skip_while(|line| !line.starts_with("engine "))
+            .nth(1)
+            .unwrap_or_default();
+        assert!(
+            started.starts_with("started    by docker.exe (pwsh.exe) ")
+                && started.ends_with(" ago, GET /containers/json"),
+            "{text}",
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["usage"]["lazy_start"]["client"]["exe"], "docker.exe");
+        assert!(!render(&running(), Painter::plain()).contains("started"));
+        report.engine = Some(EngineState::Stopping);
+        assert!(!render(&report, Painter::plain()).contains("started"));
     }
 
     #[test]

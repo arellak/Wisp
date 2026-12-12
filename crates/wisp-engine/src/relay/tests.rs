@@ -754,3 +754,56 @@ async fn a_start_goes_ahead_when_its_gate_stays_closed() {
     assert_eq!(head, START);
     assert!(sent.elapsed() >= START_HOLD_LIMIT);
 }
+
+struct CauseUpstream {
+    causes: Mutex<Vec<StartCause>>,
+    stream: Mutex<Option<EngineStream>>,
+}
+
+impl Upstream for CauseUpstream {
+    async fn connect(&self) -> Result<EngineStream, UpstreamError> {
+        self.stream
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or(UpstreamError::Stopped)
+    }
+
+    async fn connect_for(&self, cause: &StartCause) -> Result<EngineStream, UpstreamError> {
+        self.causes.lock().unwrap().push(cause.clone());
+        self.connect().await
+    }
+}
+
+#[tokio::test]
+async fn the_upstream_learns_who_sent_the_request() {
+    let (mut client, relay_client) = duplex(1 << 20);
+    let (relay_upstream, mut dockerd) = duplex(1 << 20);
+    let relay = Arc::new(Relay::new(
+        CauseUpstream {
+            causes: Mutex::default(),
+            stream: Mutex::new(Some(Box::new(relay_upstream))),
+        },
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    ));
+    tokio::spawn({
+        let relay = relay.clone();
+        async move {
+            relay
+                .serve_from(relay_client, Origin { pid: Some(4321) })
+                .await;
+        }
+    });
+    client
+        .write_all(b"GET /v1.47/containers/json?all=1 HTTP/1.1\r\nHost: docker\r\n\r\n")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    assert_eq!(
+        *relay.upstream.causes.lock().unwrap(),
+        [StartCause {
+            origin: Origin { pid: Some(4321) },
+            request: "GET /containers/json".to_owned(),
+        }],
+    );
+}

@@ -140,6 +140,7 @@ impl ResourceState {
             cpu_usage_usec: stats.cpu.usage_usec,
             cpu_throttled_usec: stats.cpu.throttled_usec,
             last_reclaim: known.last_reclaim,
+            lazy_start: None,
         }
     }
 }

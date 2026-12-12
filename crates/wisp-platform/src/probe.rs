@@ -45,6 +45,12 @@ pub fn processes() -> io::Result<Vec<ProcessEntry>> {
     imp::processes()
 }
 
+/// The process id of the client connected to an instance of a pipe this process serves.
+#[cfg(windows)]
+pub fn pipe_client_pid(pipe: &impl std::os::windows::io::AsRawHandle) -> io::Result<u32> {
+    imp::pipe_client_pid(pipe.as_raw_handle())
+}
+
 #[cfg(windows)]
 mod imp {
     #![allow(unsafe_code)]
@@ -52,7 +58,10 @@ mod imp {
     use std::{
         fs::OpenOptions,
         io,
-        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        os::windows::{
+            fs::OpenOptionsExt,
+            io::{AsRawHandle, RawHandle},
+        },
     };
 
     use windows::Win32::{
@@ -62,7 +71,7 @@ mod imp {
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
-            Pipes::GetNamedPipeServerProcessId,
+            Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
         },
     };
 
@@ -94,6 +103,12 @@ mod imp {
         let mut pid = 0;
         unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &raw mut pid) }?;
         Ok(PipeState::Served { pid })
+    }
+
+    pub fn pipe_client_pid(pipe: RawHandle) -> io::Result<u32> {
+        let mut pid = 0;
+        unsafe { GetNamedPipeClientProcessId(HANDLE(pipe), &raw mut pid) }?;
+        Ok(pid)
     }
 
     struct Snapshot(HANDLE);
@@ -186,6 +201,21 @@ mod tests {
                 pid: std::process::id(),
             },
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_served_pipe_names_its_client_process() {
+        let address = format!(r"\\.\pipe\wisp-test-probe-client-{}", std::process::id());
+        let server = tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&address)
+            .unwrap();
+        let _client = tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(&address)
+            .unwrap();
+        server.connect().await.unwrap();
+        assert_eq!(pipe_client_pid(&server).unwrap(), std::process::id());
     }
 
     #[cfg(windows)]

@@ -30,7 +30,7 @@ const SCOPE_AGENT: &str = "set -eu; mv /usr/local/bin/wisp-agent /usr/local/bin/
 
 /// Log lines that mark a phase, in start order.
 const MARKS: [(&str, &str); 13] = [
-    ("lazy start", "a Docker API client is starting the engine"),
+    ("lazy start", "the engine is starting, started by"),
     ("handshake", "wisp-agent connected"),
     ("containerd spawn", "started containerd"),
     ("dockerd spawn", "started dockerd"),

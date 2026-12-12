@@ -13,11 +13,13 @@ use crate::update::{DowngradeUpdate, InstallUpdate, UpdateState};
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 7 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 8 };
 /// The first version whose `disk_compact` takes [`CompactParams`].
 pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
 /// The first version with the update methods and the `update` topic.
 pub const UPDATE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 7 };
+/// The first version whose `EngineStats` names the client that started the engine.
+pub const LAZY_START_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 8 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -639,6 +641,15 @@ mod tests {
                     cpu_usage_usec: 10,
                     cpu_throttled_usec: 2,
                     last_reclaim: None,
+                    lazy_start: Some(wisp_core::state::LazyStart {
+                        at: 1_765_459_200,
+                        client: wisp_core::state::ApiClient {
+                            pid: Some(4321),
+                            exe: Some("docker.exe".to_owned()),
+                            parent: Some("pwsh.exe".to_owned()),
+                        },
+                        request: "GET /containers/json".to_owned(),
+                    }),
                 }))),
             }),
             ServerMessage::Event(Event::Oom(OomEvent {
@@ -702,6 +713,35 @@ mod tests {
                 message,
             );
         }
+    }
+
+    #[test]
+    fn stats_carry_the_lazy_start_only_when_there_is_one() {
+        let older = br#"{"type":"response","id":1,"result":{"stats":{"memory_current":1,
+            "memory_file":0,"oom_kills":0,"cpu_usage_usec":0,"cpu_throttled_usec":0}}}"#;
+        let ServerMessage::Response(Response {
+            outcome: Outcome::Result(Reply::Stats(stats)),
+            ..
+        }) = decode_server_message(older).unwrap()
+        else {
+            panic!("not stats");
+        };
+        assert_eq!(stats.lazy_start, None);
+        let json = serde_json::to_value(Reply::Stats(stats.clone())).unwrap();
+        assert!(json["stats"].get("lazy_start").is_none(), "{json}");
+        let started = br#"{"type":"response","id":1,"result":{"stats":{"memory_current":1,
+            "memory_file":0,"oom_kills":0,"cpu_usage_usec":0,"cpu_throttled_usec":0,
+            "lazy_start":{"at":5,"client":{"pid":9,"exe":"Code.exe"},"request":"GET /info"}}}}"#;
+        let ServerMessage::Response(Response {
+            outcome: Outcome::Result(Reply::Stats(stats)),
+            ..
+        }) = decode_server_message(started).unwrap()
+        else {
+            panic!("not stats");
+        };
+        let start = stats.lazy_start.unwrap();
+        assert_eq!(start.to_string(), "started by Code.exe: GET /info");
+        assert_eq!(start.client.pid, Some(9));
     }
 
     #[test]
@@ -824,7 +864,8 @@ mod tests {
 
     #[test]
     fn the_newest_feature_is_as_new_as_the_protocol() {
-        assert_eq!(UPDATE_VERSION, PROTOCOL_VERSION);
+        assert_eq!(LAZY_START_VERSION, PROTOCOL_VERSION);
+        assert!(UPDATE_VERSION < LAZY_START_VERSION);
         assert_eq!(Topic::Update.since(), UPDATE_VERSION);
         assert_eq!(
             Topic::Metrics.since(),

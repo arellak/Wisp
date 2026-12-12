@@ -5,7 +5,10 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wisp_agent_proto::Limits;
 
-use crate::size::{ByteSize, ParseSizeError};
+use crate::{
+    size::{ByteSize, ParseSizeError},
+    state::LazyStart,
+};
 
 /// The smallest `memory_max`: the idle engine alone takes about 130–180 MiB (ADR-012), and
 /// pulls and builds need room on top.
@@ -208,6 +211,9 @@ pub struct EngineStats {
     pub cpu_throttled_usec: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reclaim: Option<ReclaimRecord>,
+    /// The request that started this engine run, when a Docker API client started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lazy_start: Option<LazyStart>,
 }
 
 /// One reclaim run (GH-39).

@@ -63,8 +63,17 @@ pub async fn serve_pipe<U: wisp_engine::relay::Upstream>(
     loop {
         match listener.accept().await {
             Ok(client) => {
+                let pid = wisp_platform::probe::pipe_client_pid(&client)
+                    .inspect_err(
+                        |e| tracing::debug!(error = %e, "cannot read a Docker API client's pid"),
+                    )
+                    .ok();
                 let relay = relay.clone();
-                tokio::spawn(async move { relay.serve(client).await });
+                tokio::spawn(async move {
+                    relay
+                        .serve_from(client, wisp_engine::relay::Origin { pid })
+                        .await;
+                });
             }
             Err(e) => {
                 warn!(error = %e, "cannot accept a Docker API client");
