@@ -39,6 +39,7 @@ pub enum CheckId {
     BindMounts,
     PublishedPorts,
     HostGateway,
+    WindowsFirewall,
     Disk,
     DockerContext,
     DefaultPipe,
@@ -64,6 +65,7 @@ impl CheckId {
             Self::BindMounts => "Windows bind mounts",
             Self::PublishedPorts => "Published ports",
             Self::HostGateway => "Host gateway settings",
+            Self::WindowsFirewall => "Windows Firewall",
             Self::Disk => "Engine disk",
             Self::DockerContext => "docker context",
             Self::DefaultPipe => "docker_engine pipe",
@@ -140,6 +142,7 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
     checks.push(bind_mounts(facts));
     checks.push(published_ports(facts));
     checks.push(host_gateway(facts));
+    checks.push(windows_firewall(facts));
     checks.push(disk(facts));
     checks.push(match &facts.wsl_settings {
         Ok(values) => Check::ok(CheckId::WslSettings, &values.summary),
@@ -149,6 +152,42 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
         ),
     });
     checks
+}
+
+fn windows_firewall(facts: &Facts) -> Check {
+    use wisp_platform::firewall::InboundPolicy;
+
+    let id = CheckId::WindowsFirewall;
+    let Some(profiles) = &facts.firewall else {
+        return Check::skipped(id, "Cannot read Windows Firewall policy");
+    };
+    if profiles.is_empty() {
+        return Check::skipped(id, "No active firewall profiles");
+    }
+    let summary = profiles
+        .iter()
+        .map(|profile| {
+            let policy = match profile.inbound {
+                InboundPolicy::Disabled => "firewall disabled",
+                InboundPolicy::BlockAll => "blocks all inbound connections",
+                InboundPolicy::BlockByDefault => "blocks inbound by default",
+                InboundPolicy::AllowByDefault => "allows inbound by default",
+            };
+            format!("{}: {policy}", profile.name)
+        })
+        .collect::<Vec<_>>()
+        .join(". ");
+    if profiles
+        .iter()
+        .any(|p| p.inbound == InboundPolicy::BlockAll)
+    {
+        Check::warn(id, summary).hint(
+            "Check which profile applies to the WSL interface. Blocking all inbound connections overrides allow rules on that profile. Review the policy with your administrator.",
+        )
+    } else {
+        Check::ok(id, summary)
+            .hint("Individual port rules and Hyper-V firewall policy are separate.")
+    }
 }
 
 fn disk(facts: &Facts) -> Check {

@@ -59,6 +59,10 @@ pub fn healthy() -> Facts {
             server: Some("wispd.exe".to_owned()),
         },
         published_ports: Some(Default::default()),
+        firewall: Some(vec![wisp_platform::firewall::FirewallProfile {
+            name: "Private",
+            inbound: wisp_platform::firewall::InboundPolicy::BlockByDefault,
+        }]),
         disk: Ok(wisp_core::disk::DiskReport {
             host: Some(wisp_core::disk::HostDrive {
                 path: PathBuf::from(r"C:\"),
