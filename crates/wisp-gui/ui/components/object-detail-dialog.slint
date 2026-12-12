@@ -14,6 +14,9 @@ export component ObjectDetailDialog inherits Dialog {
     in property <string> icon;
     in property <length> key-width: 200px;
     callback closed();
+    in property <bool> show-explorer;
+    in property <bool> exploring;
+    callback explore();
 
     property <int> tab;
     property <bool> ready: !root.detail.loading && root.detail.error == "";
@@ -54,6 +57,11 @@ export component ObjectDetailDialog inherits Dialog {
         }
     }
     DialogButtons {
+        if root.show-explorer: Button {
+            text: root.exploring ? "Preparing snapshot…" : "Open in Explorer (read-only)";
+            enabled: root.ready && !root.exploring;
+            clicked => { root.explore(); }
+        }
         Button {
             text: "Close";
             clicked => {

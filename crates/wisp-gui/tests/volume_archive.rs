@@ -43,6 +43,7 @@ struct FakeContainer {
 
 #[derive(Debug, Default)]
 struct State {
+    mount_read_only: Vec<bool>,
     images: Vec<FakeImage>,
     volumes: Vec<FakeVolume>,
     containers: Vec<FakeContainer>,
@@ -296,6 +297,7 @@ fn create_container(state: &mut State, body: &Bytes) -> Response<Full<Bytes>> {
     };
     let host = &request["HostConfig"];
     let mounts = host["Mounts"].as_array().cloned().unwrap_or_default();
+    state.mount_read_only.push(mounts[0]["ReadOnly"] == true);
     let tmpfs: Vec<String> = host["Tmpfs"]
         .as_object()
         .map(|map| map.keys().cloned().collect())
@@ -374,6 +376,43 @@ async fn tc1_a_helper_image_with_volumes_leaves_no_anonymous_volume() {
         assert_eq!(state.anonymous_volumes(), Vec::<String>::new());
         let names: Vec<&str> = state.volumes.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(names, ["data", "copy"]);
+    });
+}
+
+#[tokio::test]
+async fn explorer_uses_a_read_only_mount_and_releases_the_helper_even_on_failure() {
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(5);
+    header.set_cksum();
+    tar.append_data(&mut header, "db/message", &b"hello"[..])
+        .unwrap();
+    let bytes = tar.into_inner().unwrap();
+    let engine = FakeEngine::start(State {
+        images: vec![image('a', 100, &[])],
+        volumes: vec![FakeVolume {
+            tar: bytes.clone(),
+            ..data_volume()
+        }],
+        ..State::default()
+    })
+    .await;
+    let view = engine.archive().snapshot("data").await.unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(view.path()).unwrap()).unwrap();
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name("db/message").unwrap(), &mut body).unwrap();
+    assert_eq!(body, b"hello");
+    engine.with(|state| {
+        assert!(state.containers.is_empty());
+        assert_eq!(state.volumes[0].tar, bytes);
+        state.volumes[0].tar.truncate(514);
+    });
+    assert!(engine.archive().snapshot("data").await.is_err());
+    engine.with(|state| {
+        assert!(state.containers.is_empty());
+        assert_eq!(state.mount_read_only, [true, true]);
+        assert!(state.anonymous_volumes().is_empty());
     });
 }
 

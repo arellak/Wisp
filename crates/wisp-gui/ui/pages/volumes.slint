@@ -192,6 +192,9 @@ export component VolumesPage inherits Rectangle {
         height: parent.height;
         detail: VolumeState.detail;
         icon: Icons.volumes;
+        show-explorer: true;
+        exploring: VolumeState.exploring;
+        explore => { VolumeState.explore(); }
         closed => {
             root.dialog = VolumeDialog.none;
         }

@@ -6498,6 +6498,7 @@ dependencies = [
  "wisp-migrate",
  "wisp-platform",
  "wisp-volume-helper",
+ "zip",
 ]
 
 [[package]]

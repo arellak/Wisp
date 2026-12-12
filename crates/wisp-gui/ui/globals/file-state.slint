@@ -14,6 +14,7 @@ export global FileState {
     in property <bool> busy;
     in-out property <string> source;
     callback browse(string);
+    callback explore();
     callback download(string);
     callback upload();
 }

@@ -1,4 +1,6 @@
 //! Container archives work without a running process or utilities in the image.
+pub mod explorer;
+
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File},
@@ -29,12 +31,14 @@ pub struct Item {
 
 pub enum Action {
     Browse,
+    Explore,
     Download { directory: PathBuf },
     Upload(PathBuf),
 }
 
 pub enum Response {
     List(Vec<Item>),
+    Snapshot(explorer::Snapshot),
     Saved(PathBuf),
     Uploaded,
 }
@@ -80,7 +84,7 @@ impl Files {
             return Ok(Response::Uploaded);
         }
         let (response, modes) = tokio::task::spawn_blocking(move || {
-            let path = if matches!(action, Action::Browse) {
+            let path = if matches!(action, Action::Browse | Action::Explore) {
                 format!("{}/.", path.trim_end_matches('/'))
             } else {
                 path
@@ -160,6 +164,9 @@ fn component(name: &str) -> io::Result<()> {
 }
 
 fn read_archive(reader: impl Read, action: Action) -> io::Result<(Response, Modes)> {
+    if matches!(action, Action::Explore) {
+        return Ok((Response::Snapshot(explorer::build(reader)?), Modes::new()));
+    }
     let folder = if let Action::Download { directory } = action {
         fs::create_dir_all(&directory)?;
         Some(
