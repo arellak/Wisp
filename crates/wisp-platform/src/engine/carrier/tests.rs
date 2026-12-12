@@ -481,21 +481,22 @@ fn settings_follow_the_config() {
 }
 
 #[tokio::test]
-async fn the_host_gateway_comes_from_the_hello_only_when_asked_for() {
-    for (enabled, expected) in [
-        (true, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))),
-        (false, None),
-    ] {
+async fn unresolved_gateway_requests_network_updates_only_when_enabled() {
+    for enabled in [true, false] {
         let settings = AgentSettings {
             host_gateway: enabled,
             ..stdio_settings()
         };
-        let (_link, mut agent) = start(settings, hello(1)).await;
+        let AgentMessage::Hello(mut greeting) = hello(1) else {
+            unreachable!()
+        };
+        greeting.network = Some(GuestNetwork::default());
+        let (_link, mut agent) = start(settings, AgentMessage::Hello(greeting)).await;
         let HostMessage::Config(config) = agent.message().await else {
             panic!("expected config");
         };
-        assert_eq!(config.engine.host_gateway, expected);
-        assert!(!config.watch_network, "NAT or disabled host gateway");
+        assert_eq!(config.engine.host_gateway, None);
+        assert_eq!(config.watch_network, enabled);
     }
 }
 
@@ -527,6 +528,34 @@ async fn network_events_reach_an_existing_control_handle() {
         .await;
     timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
     assert_eq!(control.host_gateway(), HostGateway::Unavailable);
+}
+
+#[test]
+fn gateway_discovery_retries_without_ever_publishing_an_unverified_router() {
+    let AgentMessage::Hello(hello) = hello(1) else {
+        unreachable!()
+    };
+    let network = hello.network.as_ref().unwrap();
+    let router = network.default_gateway.unwrap();
+    let shared = network.addresses[0];
+    let mut engine = EngineSettings::default();
+    let updates = GatewayUpdates::new(&hello, &engine).unwrap();
+    let rx = updates.latest.subscribe();
+    assert_eq!(*rx.borrow(), HostGateway::Unavailable);
+    updates.update(network, |_| false);
+    assert_eq!(*rx.borrow(), HostGateway::Unavailable);
+    updates.update(network, |ip| ip == shared);
+    assert_eq!(*rx.borrow(), HostGateway::Updated(shared));
+    updates.update(network, |_| false);
+    assert_eq!(*rx.borrow(), HostGateway::Unavailable);
+    let delayed_nat = GatewayUpdates::new(&hello, &engine).unwrap();
+    delayed_nat.update(network, |ip| ip == router);
+    assert_eq!(*delayed_nat.latest.borrow(), HostGateway::Updated(router));
+    engine.host_gateway = Some(router.into());
+    assert!(GatewayUpdates::new(&hello, &engine).is_none());
+    engine.host_gateway = None;
+    engine.daemon = engine.daemon.with_host_gateway(Some(shared.into()));
+    assert!(GatewayUpdates::new(&hello, &engine).is_none());
 }
 
 #[test]

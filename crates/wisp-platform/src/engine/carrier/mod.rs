@@ -69,7 +69,7 @@ impl AgentSettings {
         if let Some(resources) = &self.resources {
             engine.limits = resources.limits(hello.mem_total)?;
         }
-        if self.host_gateway {
+        if self.host_gateway && !engine.daemon.has_host_gateway() {
             engine.host_gateway = host_gateway(hello);
         }
         Ok(engine)
@@ -94,11 +94,7 @@ fn host_gateway(hello: &AgentHello) -> Option<IpAddr> {
             Some(IpAddr::V4(address))
         }
         None => {
-            warn!(
-                network = ?hello.network,
-                "cannot find the Windows host's address; host.docker.internal resolves to the \
-                 engine VM",
-            );
+            warn!("No Windows host address verified during engine startup.");
             None
         }
     }
@@ -156,7 +152,7 @@ struct Started {
 }
 
 struct GatewayUpdates {
-    initial: std::net::Ipv4Addr,
+    initial: Option<std::net::Ipv4Addr>,
     latest: watch::Sender<HostGateway>,
 }
 
@@ -169,18 +165,18 @@ impl GatewayUpdates {
         {
             return None;
         }
-        let IpAddr::V4(initial) = engine.host_gateway? else {
-            return None;
+        let (initial, state) = match engine.host_gateway {
+            Some(IpAddr::V4(ip)) if hello.network.as_ref()?.addresses.contains(&ip) => {
+                (Some(ip), HostGateway::Configured)
+            }
+            // A confirmed NAT gateway is stable for the lifetime of the WSL VM.
+            Some(_) => return None,
+            None => (None, HostGateway::Unavailable),
         };
-        hello
-            .network
-            .as_ref()?
-            .addresses
-            .contains(&initial)
-            .then(|| Self {
-                initial,
-                latest: watch::Sender::new(HostGateway::Configured),
-            })
+        Some(Self {
+            initial,
+            latest: watch::Sender::new(state),
+        })
     }
 
     fn update(
@@ -188,13 +184,18 @@ impl GatewayUpdates {
         network: &wisp_agent_proto::GuestNetwork,
         binds: impl Fn(std::net::Ipv4Addr) -> bool,
     ) {
-        let next = match network::shared_address(network, binds) {
-            Some(ip) if ip == self.initial => HostGateway::Configured,
+        let address = if self.initial.is_some() {
+            network::shared_address(network, binds)
+        } else {
+            network::host_address(network, binds).map(|host| host.address)
+        };
+        let next = match address {
+            Some(ip) if Some(ip) == self.initial => HostGateway::Configured,
             Some(ip) => HostGateway::Updated(ip),
             None => HostGateway::Unavailable,
         };
         if *self.latest.borrow() != next {
-            info!(?next, "mirrored host address changed");
+            info!(?next, "Windows host address changed");
             self.latest.send_replace(next);
         }
     }

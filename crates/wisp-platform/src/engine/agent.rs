@@ -75,9 +75,9 @@ pub type RequestFuture<'a> = Pin<Box<dyn Future<Output = Result<Reply, AgentErro
 pub enum HostGateway {
     /// Let dockerd expand its configured host-gateway address.
     Configured,
-    /// The guest and host now share a different address.
+    /// Use a verified Windows address that dockerd did not receive at startup.
     Updated(std::net::Ipv4Addr),
-    /// The shared address disappeared and no replacement has been verified.
+    /// No Windows address has been verified for the current network.
     Unavailable,
 }
 
