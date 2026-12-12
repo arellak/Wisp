@@ -10,8 +10,19 @@
 - [Autostart](#autostart)
 - [Tools that ignore docker contexts](#tools-that-ignore-docker-contexts)
 - [Does Wisp need administrator rights?](#does-wisp-need-administrator-rights)
+- [Which programs can control Wisp?](#which-programs-can-control-wisp)
 
 All settings below are keys of `%APPDATA%\Wisp\config.toml`. Change them with `wisp config set <key> <value>` or `wisp config edit`. The full reference is [config.md](../config.md).
+
+## Which programs can control Wisp?
+
+Windows programs running with your account's permissions can control Wisp, change
+settings and use the Docker engine. This includes editor extensions. Containers
+can access files you make available through mounts. Check the images, commands
+and folders in a Compose project before starting it. Run software you do not
+trust in a separate account or isolated environment. Wisp restricts its named
+pipes to your account. See the [security review](../security.md) for the scope of
+that boundary.
 
 ## Memory and idle behaviour
 

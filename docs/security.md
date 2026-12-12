@@ -1,8 +1,9 @@
 # Security review for a public Windows release
 
 [GH-77](https://github.com/arellak/Wisp/issues/77) tracks this review. **Release review pending.**
-This inventory covers the WSL backend at `793d7dd`. Source references identify controls to
-check again against the release candidate. They do not certify a binary or a test run.
+This review covers the Windows WSL backend through `295b899` and IPC 1.10.
+The [development checks](#development-review-on-12-december-2026) below are separate
+from certification of the installer that will ship.
 
 ## Who can do what
 
@@ -14,9 +15,38 @@ check again against the release candidate. They do not certify a binary or a tes
 | An untrusted image or project | Treat image metadata, logs, archives, build inputs and container output as untrusted. Review host mounts, privileged options and Docker socket access before running a project. Other WSL distributions share VM resources. |
 | A compromised distribution channel | Protect the installer, bundled CLI, engine image and update metadata. A checksum distributed with the artifact can detect corruption but cannot establish who published both. |
 
-The intended boundary is the Windows account. The [process model](adr/003-process-model.md)
-uses an unelevated daemon and a root agent inside the guest. The release owner still needs
-to accept the same-account authority above or narrow it before public distribution.
+The release owner [accepted the signed-in account boundary](https://github.com/arellak/Wisp/issues/77#issuecomment-7660006636)
+on 12 December 2026 for the per-user Windows app. The [process model](adr/003-process-model.md)
+uses an unelevated daemon and a root agent inside the guest. All processes with the
+user's authority share that trust, including editors and plugins. Keep untrusted tools
+in a separate account or isolated environment. Revisit this decision for any privileged
+service, remote listener or multi-user deployment.
+
+## Development review on 12 December 2026
+
+Codex reviewed the control paths and supporting evidence on Windows 11 x64. Keep the
+release on hold until the candidate checks below are recorded.
+
+| ID | Priority | Finding and disposition |
+|---|---|---|
+| 1 | Release blocker | The [public key](../release/update-key.pub) is a placeholder. [Packaging](../xtask/src/package/mod.rs#L73-L79) refuses it for production. Generate the offline key, embed its public half and verify the actual signed release and rollback. |
+| 2 | Release blocker | A second Windows account, the final packaged programs and the migration and lifecycle scenarios below still need candidate evidence. The owner accepted same-account authority only. |
+| 3 | Review coverage | The previous inventory omitted the explicit telemetry preference write. All 22 [methods](../crates/wisp-ipc/src/protocol.rs#L143-L166) now have entries below. The [daemon dispatch](../crates/wispd/src/daemon.rs#L216-L270) separates ordinary and explicit writes. The [write path](../crates/wispd/src/daemon.rs#L110-L131) serializes changes, preserves a prior opt-out on ordinary writes and validates before saving. |
+| 4 | Deployment | [Reporting](../crates/wispd/src/telemetry.rs#L229-L280) uses a compile-time HTTPS destination, disables redirects and checks consent again before sending. The [receiver](../telemetry/receiver.py#L79-L145) validates a bounded report and stores counters. Confirm opt-out, retention and logging at every layer on the chosen service before enabling a release. |
+
+We ran 70 focused tests from previously compiled local binaries. The engine control
+and data handshake suites passed 11 tests, IPC framing, version and collision checks
+passed 8, diagnostic bundles and redaction passed 17, migration settings passed 2,
+update verification passed 30 and core secret handling passed 2. These binaries predate
+the new telemetry method. The client calls in [GUI](../crates/wisp-gui/src/services/ipc.rs#L630),
+[CLI](../crates/wisp-cli/src/config.rs#L209) and [config edit](../crates/wisp-cli/src/edit.rs#L112)
+and the daemon test `only_an_explicit_action_can_change_reporting` were reviewed in source.
+
+`cargo deny --offline --locked check` passed using the local advisory cache. Repeat with
+fresh data on the candidate. The existing x64 development MSI matched its checksum and
+CycloneDX application digest. All 11 staged file hashes matched the inventory. This
+compares the staging directory and existing artifacts only. Repeat against a fresh
+administrative extraction of the final MSI.
 
 ## Evidence and remaining checks
 
@@ -69,8 +99,10 @@ build records before signing.
 
    | Methods | Check |
    | --- | --- |
-   | `get_state`, `get_version`, `get_engine_versions`, `get_stats`, `get_metrics`, `disk_usage`, subscriptions | Bound responses and streams, release resources on disconnect, exclude secrets. |
+   | `get_state`, `get_version`, `get_engine_versions`, `get_stats`, `get_metrics`, `disk_usage` | Bound responses, report unavailable state accurately and exclude secrets. |
+   | Subscriptions for `engine_state`, `log`, `oom`, `show_gui`, `metrics`, `update` | Check topic version compatibility, disconnect cleanup, stream bounds and redaction. |
    | `get_config`, `set_config` | Verify validation before persistence and safe errors on rejected changes. Review sensitive fields returned to clients. |
+   | `set_config_with_telemetry` | Opt out through the installer, CLI and GUI. Check that ordinary settings writes preserve the choice and a pending sample is discarded. Confirm explicit re-enabling and persistence across restart. |
    | `start_engine`, `stop_engine`, `restart_engine`, `shutdown` | Verify allowed transitions, overlapping requests and failure recovery. |
    | `reset_engine`, `purge_engine`, `disk_trim`, `disk_compact` | Check ownership and lifecycle guards on disposable data only. Require the exact confirmation for reset and purge. |
    | `show_gui` | Verify the page selection and bundled executable path. |
