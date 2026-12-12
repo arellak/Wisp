@@ -8,11 +8,9 @@ pub(super) fn read(path: &Path, id: &str) -> Result<String, &'static str> {
     if !path.is_absolute() {
         return Err("Enter the full path to a local JSON file.");
     }
-    #[cfg(windows)]
-    if !matches!(
-        path.components().next(),
-        Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)),
-    ) {
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+        && !matches!(prefix.kind(), std::path::Prefix::Disk(_))
+    {
         return Err("Choose a JSON file on a local drive.");
     }
     let error = "Cannot read this file. Check its location and permissions.";
@@ -53,9 +51,9 @@ fn summarize(bytes: &[u8], id: &str) -> Result<String, &'static str> {
             continue;
         };
         for finding in entries.as_array().ok_or(INVALID)? {
-            if !finding["VulnerabilityID"]
+            if finding["VulnerabilityID"]
                 .as_str()
-                .is_some_and(|v| !v.trim().is_empty())
+                .is_none_or(|v| v.trim().is_empty())
             {
                 return Err(INVALID);
             }
