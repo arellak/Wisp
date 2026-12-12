@@ -5,10 +5,12 @@ import { Button } from "button.slint";
 import { Card } from "card.slint";
 import { Icons } from "icon.slint";
 import { Spinner } from "spinner.slint";
+import { RebootNotice } from "update-banner.slint";
 
 export component UpdateCard inherits Card {
     title: "Updates";
 
+    if UpdateState.view.reboot-notice != "": RebootNotice { }
     HorizontalLayout {
         spacing: Theme.space-m;
         alignment: start;

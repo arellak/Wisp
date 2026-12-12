@@ -2,6 +2,13 @@ import { StatusTone } from "../theme.slint";
 import { UpdateConfirm, UpdateStage, UpdateState } from "../globals/update-state.slint";
 import { ConnectionBanner } from "connection-banner.slint";
 import { Icons } from "icon.slint";
+import { Notice } from "notice.slint";
+
+export component RebootNotice inherits Notice {
+    text: UpdateState.view.reboot-notice;
+    tone: StatusTone.warning;
+    accessible-live-region: AccessibleLiveness.polite;
+}
 
 export component UpdateBanner inherits ConnectionBanner {
     title: UpdateState.view.title;

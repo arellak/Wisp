@@ -32,18 +32,32 @@ pub fn view(state: Option<&Wire>, now: i64) -> UpdateView {
         };
     };
     let current = format!("Wisp {}", state.current);
+    let current_status = if state.reboot_required.is_some() {
+        "running"
+    } else {
+        "installed"
+    };
+    let reboot_notice = state.reboot_required.as_deref().map_or_else(String::new, |version| {
+        format!(
+            "Restart Windows to finish the update. Wisp {version} is installed. Some files were in use and are replaced when Windows restarts.",
+        )
+    });
     let (stage, version, title, message, notes) = match &state.phase {
         UpdatePhase::Disabled { reason } => (
             UpdateStage::Disabled,
             String::new(),
-            format!("{current} is installed"),
+            format!("{current} is {current_status}"),
             format!("Automatic updates are off: {reason}."),
             String::new(),
         ),
         UpdatePhase::Idle => (
             UpdateStage::Idle,
             String::new(),
-            format!("{current} is up to date"),
+            if state.reboot_required.is_some() {
+                format!("{current} is running")
+            } else {
+                format!("{current} is up to date")
+            },
             "Wisp checks GitHub Releases once a day.".to_owned(),
             String::new(),
         ),
@@ -51,7 +65,7 @@ pub fn view(state: Option<&Wire>, now: i64) -> UpdateView {
             UpdateStage::Checking,
             String::new(),
             "Checking for updates…".to_owned(),
-            format!("{current} is installed."),
+            format!("{current} is {current_status}."),
             String::new(),
         ),
         UpdatePhase::Downloading { version } => (
@@ -110,6 +124,7 @@ pub fn view(state: Option<&Wire>, now: i64) -> UpdateView {
         version: version.into(),
         title: title.into(),
         message: message.into(),
+        reboot_notice: reboot_notice.into(),
         notes: notes.into(),
         checked: checked(state, now).into(),
         can_check,
@@ -173,6 +188,56 @@ mod tests {
             phase,
             reboot_required: None,
         }
+    }
+
+    #[test]
+    fn restart_notice_tracks_snapshots_independently_of_the_update_phase() {
+        let mut wire: Wire = serde_json::from_str(
+            r#"{"current":"0.1.0","phase":{"status":"idle"},"reboot_required":"0.2.0"}"#,
+        )
+        .unwrap();
+        let idle = view(Some(&wire), 0);
+        assert_eq!(idle.stage, UpdateStage::Idle);
+        assert_eq!(idle.title, "Wisp 0.1.0 is running");
+        assert_eq!(
+            idle.reboot_notice,
+            "Restart Windows to finish the update. Wisp 0.2.0 is installed. Some files were in use and are replaced when Windows restarts.",
+        );
+        assert!(idle.can_check);
+
+        wire.phase = UpdatePhase::Checking;
+        let checking = view(Some(&wire), 0);
+        assert_eq!(checking.reboot_notice, idle.reboot_notice);
+        assert_eq!(checking.stage, UpdateStage::Checking);
+        assert_eq!(checking.message, "Wisp 0.1.0 is running.");
+        assert!(!checking.can_check);
+
+        wire.phase = UpdatePhase::Available(UpdateOffer {
+            version: "0.3.0".to_owned(),
+            notes: "Faster starts".to_owned(),
+            size: 48_200_000,
+            min_distro_version: "0.3.0".to_owned(),
+        });
+        let offer = view(Some(&wire), 0);
+        assert_eq!(offer.reboot_notice, idle.reboot_notice);
+        assert_eq!(offer.stage, UpdateStage::Available);
+        assert_eq!(offer.version, "0.3.0");
+
+        wire.phase = UpdatePhase::RollbackOffered(RollbackOffer {
+            version: "0.0.9".to_owned(),
+            message: "The engine did not start".to_owned(),
+        });
+        let rollback = view(Some(&wire), 0);
+        assert_eq!(rollback.reboot_notice, idle.reboot_notice);
+        assert_eq!(rollback.stage, UpdateStage::Rollback);
+        assert_eq!(rollback.version, "0.0.9");
+
+        let cleared: Wire =
+            serde_json::from_str(r#"{"current":"0.2.0","phase":{"status":"idle"}}"#).unwrap();
+        let updated = view(Some(&cleared), 0);
+        assert!(updated.reboot_notice.is_empty());
+        assert_eq!(updated.title, "Wisp 0.2.0 is up to date");
+        assert!(view(None, 0).reboot_notice.is_empty());
     }
 
     #[test]
