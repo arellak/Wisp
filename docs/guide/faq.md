@@ -8,6 +8,7 @@
 - [Firewall backend](#firewall-backend)
 - [.wslconfig](#wslconfig)
 - [Autostart](#autostart)
+- [Buildx builders](#buildx-builders)
 - [Tools that ignore docker contexts](#tools-that-ignore-docker-contexts)
 - [Does Wisp need administrator rights?](#does-wisp-need-administrator-rights)
 
@@ -288,6 +289,24 @@ wisp autostart status   # also shows if Windows turned the entry off
 ```
 
 The entry is the value `Wisp` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no administrator rights are needed. At login, wispd starts in the tray without a window, and the engine starts on the first docker command. *Settings > Apps > Startup* and Task Manager's *Startup apps* can turn the entry off; Wisp respects that and never changes it back.
+
+## Buildx builders
+
+Open **Builds → Manage builders** with the engine running. Enter a name such as
+`wisp-dev` and choose **Create**. The name must begin with `wisp-`, contain only
+lowercase letters, digits and dashes, and be at most 48 characters long.
+Wisp registers a single `docker-container` builder on its own Docker pipe.
+Your global Buildx selection stays the same.
+
+Run `docker buildx build --builder wisp-dev .` in a project directory.
+The first build may download BuildKit. Use `docker buildx ls` to see builder names.
+
+Enter the same name to **Stop** it or **Remove** it. Finish any active builds first.
+Stopping allows the next build to restart the builder. Removal requires typing
+the name again and keeps the BuildKit state volume for reuse under the same name.
+Choose another builder in Buildx first if this one is selected or set as a default.
+Wisp checks the local Buildx configuration before stopping or removing a builder.
+If the node, driver or endpoint differs, manage it directly with Buildx.
 
 ## Tools that ignore docker contexts
 

@@ -1,0 +1,68 @@
+import { ButtonKind } from "../types.slint";
+import { BuildState } from "../globals/build-state.slint";
+import { Button } from "button.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component ManageBuilderDialog inherits Rectangle {
+    callback closed();
+    property <string> name: "wisp-";
+    property <bool> confirm;
+    property <bool> removing;
+
+    if !root.confirm: Dialog {
+        title: "Manage Wisp builders";
+        description: "Use a name starting with wisp- and lowercase letters, digits or dashes. New builders use this Wisp engine. The first build may download BuildKit.";
+        card-width: 520px;
+        cancelled => { root.closed(); }
+        TextField {
+            label: "Builder name";
+            text <=> root.name;
+            mono: true;
+            init => { self.focus(); }
+        }
+        DialogButtons {
+            Button { text: "Cancel"; clicked => { root.closed(); } }
+            Button {
+                text: "Stop…";
+                enabled: !BuildState.busy && root.name != "wisp-";
+                clicked => {
+                    root.removing = false;
+                    root.confirm = true;
+                }
+            }
+            Button {
+                text: "Remove…";
+                enabled: !BuildState.busy && root.name != "wisp-";
+                clicked => {
+                    root.removing = true;
+                    root.confirm = true;
+                }
+            }
+            Button {
+                text: "Create";
+                kind: ButtonKind.primary;
+                enabled: !BuildState.busy && root.name != "wisp-";
+                clicked => {
+                    BuildState.create-builder(root.name);
+                    root.closed();
+                }
+            }
+        }
+    }
+    if root.confirm: ConfirmDialog {
+        title: root.removing ? "Remove builder?" : "Stop builder?";
+        message: "This can interrupt running builds on " + root.name + ". "
+            + (root.removing ? "The builder will be removed. Its BuildKit cache will remain on disk." : "The next build can restart it.");
+        confirm-text: root.removing ? "Remove" : "Stop";
+        confirm-kind: ButtonKind.danger;
+        required-phrase: root.removing ? root.name : "";
+        cancelled => { root.confirm = false; }
+        confirmed => {
+            if root.removing { BuildState.remove-builder(root.name); }
+            else { BuildState.stop-builder(root.name); }
+            root.closed();
+        }
+    }
+}

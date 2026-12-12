@@ -1,3 +1,4 @@
+use crate::services::builds::BuilderAction;
 use crate::{
     services::{
         Command,
@@ -15,6 +16,7 @@ use tokio::sync::{
 };
 
 enum Request {
+    Manage(BuilderAction, String),
     Refresh,
     Inspect(String),
     Prune,
@@ -26,6 +28,7 @@ pub(crate) struct Job {
 }
 
 enum Reply {
+    Managed(String),
     Overview(Result<Vec<Record>, String>, Result<String, String>),
     Details(String, String, String),
 }
@@ -57,6 +60,16 @@ pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
     let state = app.global::<BuildState>();
     let refresh = send.clone();
     state.on_refresh(move || refresh(Request::Refresh));
+    let create = send.clone();
+    state.on_create_builder(move |name| {
+        create(Request::Manage(BuilderAction::Create, name.to_string()))
+    });
+    let stop = send.clone();
+    state.on_stop_builder(move |name| stop(Request::Manage(BuilderAction::Stop, name.to_string())));
+    let remove = send.clone();
+    state.on_remove_builder(move |name| {
+        remove(Request::Manage(BuilderAction::Remove, name.to_string()))
+    });
     let inspect = send.clone();
     state.on_inspect(move |id| inspect(Request::Inspect(id.to_string())));
     state.on_prune(move || send(Request::Prune));
@@ -67,6 +80,11 @@ fn show(app: &AppWindow, result: Result<Reply, String>) {
     let state = app.global::<BuildState>();
     state.set_busy(false);
     match result {
+        Ok(Reply::Managed(message)) => {
+            state.set_rows(ModelRc::default());
+            state.set_cache("Refresh to update".into());
+            state.set_note(message.into());
+        }
         Err(error) => state.set_note(error.into()),
         Ok(Reply::Details(id, summary, text)) => {
             let model = Rc::new(LogModel::new(10_000));
@@ -142,6 +160,9 @@ pub(crate) async fn run(
                         .map_err(|_| "Cache pruned, but the disk trim could not be requested.")?;
                 }
                 Request::Refresh => {}
+                Request::Manage(action, name) => {
+                    return client.manage(action, &name).await.map(Reply::Managed);
+                }
             }
             Ok(Reply::Overview(
                 client.history().await,

@@ -10,6 +10,9 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use wisp_core::Paths;
 
+mod lifecycle;
+pub use lifecycle::BuilderAction;
+
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_RECORDS: usize = 100;
 
@@ -108,9 +111,13 @@ impl<R: ProcessRunner> Buildx<R> {
                 .map(|arg| (*arg).into())
                 .collect(),
         };
+        self.execute(&line, logs).await
+    }
+
+    async fn execute(&self, line: &CommandLine, logs: bool) -> Result<String, String> {
         let mut events = self
             .runner
-            .spawn(&line)
+            .spawn(line)
             .map_err(|e| format!("Cannot start bundled Buildx: {e}"))?;
         let mut output = Vec::new();
         let mut errors = Vec::new();
