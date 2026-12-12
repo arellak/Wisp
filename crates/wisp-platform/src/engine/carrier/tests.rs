@@ -13,6 +13,52 @@ use super::*;
 
 const LIMIT: Duration = Duration::from_secs(5);
 
+#[test]
+fn buildkit_health_errors_identify_the_session_without_logging_private_fields() {
+    use wisp_agent_proto::LogSource;
+
+    let redial = "Unavailable: connection error: desc = \"transport: Error while dialing: only one connection allowed\"";
+    let mut line = LogLine {
+        source: LogSource::Dockerd,
+        level: LogLevel::Error,
+        message: "healthcheck failed fatally".into(),
+        fields: [
+            (
+                "error".into(),
+                format!("session healthcheck failed fatally: {redial}"),
+            ),
+            ("span".into(), "private build command".into()),
+        ]
+        .into(),
+    };
+    assert_eq!(
+        log_message(&line),
+        "BuildKit session healthcheck failed fatally (single-use connection cannot be reopened)",
+    );
+    line.source = LogSource::Containerd;
+    assert_eq!(log_message(&line), line.message);
+    line.source = LogSource::Dockerd;
+    line.fields.insert("error".into(), "unrelated".into());
+    assert_eq!(log_message(&line), line.message);
+    line.fields.insert(
+        "error".into(),
+        "session healthcheck failed fatally: private details".into(),
+    );
+    assert_eq!(
+        log_message(&line),
+        "BuildKit session healthcheck failed fatally",
+    );
+    line.fields.insert("error".into(), redial.into());
+    line.level = LogLevel::Warn;
+    line.message = "healthcheck failed".into();
+    assert_eq!(
+        log_message(&line),
+        "BuildKit session healthcheck failed (single-use connection cannot be reopened)",
+    );
+    line.fields.clear();
+    assert_eq!(log_message(&line), line.message);
+}
+
 struct FakeAgent {
     outbox: Outbox,
     inbox: Inbox,

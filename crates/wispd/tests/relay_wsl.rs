@@ -601,6 +601,36 @@ fn check_transfer(docker: &Docker, transport: EngineTransport, integration: bool
     );
 }
 
+async fn check_dockerd_continuity(distro: &wisp_platform::wsl::DistroName, work: impl FnOnce()) {
+    // A successful API request alone can hide a supervisor restart. Compare
+    // dockerd's PID and process start ticks (fields 1 and 22) around the workload.
+    let identity = async || {
+        let stamp = wisp_platform::wsl::cli::exec(
+            distro,
+            "/bin/sh",
+            &[
+                "-ec",
+                r#"pid=$(cat /var/run/docker.pid); cut -d ' ' -f1,22 "/proc/$pid/stat""#,
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stamp.split_whitespace().count(),
+            2,
+            "missing dockerd identity",
+        );
+        stamp
+    };
+    let before = identity().await;
+    tokio::task::block_in_place(work);
+    assert_eq!(
+        identity().await,
+        before,
+        "dockerd restarted during the workload",
+    );
+}
+
 fn mapped_host(hosts: &str, name: &str) -> std::net::Ipv4Addr {
     hosts
         .lines()
@@ -1031,11 +1061,14 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             binds_and_streams(&docker, EngineTransport::Hvsocket, true);
             exec_and_compose(&docker);
             check_build_aliases(&docker, EngineTransport::Hvsocket);
-            if std::env::var("WISP_TEST_OFFLINE_TRANSFER").as_deref() == Ok("1") {
+        });
+        if !interactive && std::env::var("WISP_TEST_OFFLINE_TRANSFER").as_deref() == Ok("1") {
+            check_dockerd_continuity(&test_distro, || {
                 build_big_image(&docker, true);
                 check_transfer(&docker, EngineTransport::Hvsocket, true);
-            }
-        });
+            })
+            .await;
+        }
         client.shutdown().await.unwrap();
         return;
     }
@@ -1076,13 +1109,17 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         return;
     }
     let docker_ref = &docker;
-    tokio::task::block_in_place(|| build_big_image(docker_ref, integration));
     if integration {
-        tokio::task::block_in_place(|| suite(docker_ref, EngineTransport::Hvsocket, true));
+        check_dockerd_continuity(&test_distro, || {
+            build_big_image(docker_ref, true);
+            suite(docker_ref, EngineTransport::Hvsocket, true);
+        })
+        .await;
         client.shutdown().await.unwrap();
         integration_run::complete();
         return;
     }
+    tokio::task::block_in_place(|| build_big_image(docker_ref, false));
 
     let debug = || {
         tokio::task::block_in_place(|| docker_ref.run(&["info", "--format", "{{.Debug}}"]))
