@@ -881,3 +881,286 @@ async fn an_earlier_copy_without_its_data_is_replaced_with_overwrite() {
         },
     );
 }
+
+/// GH-177: an `--overwrite` that cannot remove a completed copy leaves it completed, so the
+/// next ordinary run keeps it instead of taking it for an unfinished one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_overwrite_keeps_the_completed_copy() {
+    let mut source = source_state();
+    source.images = vec![FakeImage::new('1', &["alpine:3"], 10)];
+    source.volumes = vec![pgdata()];
+    let source = FakeEngine::start(source).await;
+    let target = FakeEngine::start(target_state()).await;
+    let run = Run::new();
+    let plan = run.plan(&source, &target, &volumes_only()).await;
+    let report = run.execute(&source, &target, &plan).await;
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    let completed = run.state().volumes["pgdata"].clone();
+    assert_eq!(completed.status, ItemStatus::Done);
+    let marker = FakeFile::file(0o600, 0, b"target only\n");
+    target.with(|s| {
+        let volume = s.volumes.iter_mut().find(|v| v.name == "pgdata").unwrap();
+        volume.files.insert("marker".to_owned(), marker.clone());
+        s.containers.push(FakeContainer {
+            id: "d".repeat(64),
+            name: "holder".to_owned(),
+            image: "alpine:3".to_owned(),
+            labels: Default::default(),
+            mounts: vec![support::FakeMount {
+                volume: "pgdata".to_owned(),
+                target: "/data".to_owned(),
+                read_only: false,
+                named: true,
+            }],
+            running: false,
+            spec: json!({}),
+        });
+    });
+
+    let overwrite = Selection {
+        overwrite: true,
+        ..volumes_only()
+    };
+    let plan = run.plan(&source, &target, &overwrite).await;
+    assert_eq!(
+        plan.volumes[0].action,
+        VolumeAction::Replace { resume: false },
+    );
+    let report = run.execute(&source, &target, &plan).await;
+    let Outcome::Failed { error } = &report.items[0].outcome else {
+        panic!("{report:#?}");
+    };
+    assert!(error.contains("remove volume pgdata"), "{error}");
+    assert_eq!(run.state().volumes["pgdata"], completed);
+
+    target.with(|s| s.containers.clear());
+    let removals_before = target.with(|s| {
+        s.requests
+            .iter()
+            .filter(|r| r.starts_with("DELETE /volumes/"))
+            .count()
+    });
+    let retry = run.plan(&source, &target, &volumes_only()).await;
+    assert_eq!(
+        retry.volumes[0].action,
+        VolumeAction::Skip {
+            reason: VolumeSkip::AlreadyMigrated,
+        },
+    );
+    let report = run.execute(&source, &target, &retry).await;
+    assert!(report.items.is_empty(), "{report:#?}");
+    assert_eq!(
+        target.with(|s| {
+            s.requests
+                .iter()
+                .filter(|r| r.starts_with("DELETE /volumes/"))
+                .count()
+        }),
+        removals_before,
+        "the completed copy is not removed again",
+    );
+    assert_eq!(
+        target.with(|s| s.volume("pgdata").unwrap().files.get("marker").cloned()),
+        Some(marker),
+    );
+    assert_eq!(run.state().volumes["pgdata"], completed);
+}
+
+/// GH-196: a target that takes the data but never sends it back for the checksum fails the
+/// volume within the stall timeout, and a retry copies it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_stops_sending_the_read_back_fails_the_volume() {
+    let mut source = source_state();
+    source.images = vec![FakeImage::new('1', &["alpine:3"], 10)];
+    source.volumes = vec![pgdata()];
+    let source = FakeEngine::start(source).await;
+    let mut target = target_state();
+    target.stall = vec!["/archive".to_owned()];
+    let target = FakeEngine::start(target).await;
+    let mut run = Run::new();
+    run.stall_timeout = Duration::from_millis(300);
+
+    let plan = run.plan(&source, &target, &volumes_only()).await;
+    let started = Instant::now();
+    let report = tokio::time::timeout(Duration::from_secs(5), run.execute(&source, &target, &plan))
+        .await
+        .expect("the read-back did not hang the run");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let Outcome::Failed { error } = &report.items[0].outcome else {
+        panic!("{report:#?}");
+    };
+    assert!(
+        error.contains("sent nothing") && error.contains("verifying volume pgdata"),
+        "{error}",
+    );
+    assert!(
+        target.with(|s| s.requests.iter().any(|r| r.starts_with("PUT /containers/"))),
+        "the data was written before the read-back",
+    );
+    assert_eq!(run.state().volumes["pgdata"].status, ItemStatus::Failed);
+    assert!(
+        target.with(|s| s.containers.is_empty()),
+        "the helpers are removed",
+    );
+    assert!(source.with(|s| s.containers.is_empty()));
+
+    target.with(|s| s.stall.clear());
+    let retry = run.plan(&source, &target, &volumes_only()).await;
+    assert_eq!(
+        retry.volumes[0].action,
+        VolumeAction::Replace { resume: true },
+    );
+    let report = run.execute(&source, &target, &retry).await;
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    assert_eq!(run.state().volumes["pgdata"].status, ItemStatus::Done);
+    assert_eq!(
+        target.with(|s| s.volume("pgdata").unwrap().files.clone()),
+        pgdata().files,
+    );
+}
+
+fn demo(image_id: &str) -> FakeContainer {
+    FakeContainer {
+        id: "7".repeat(64),
+        name: "demo".to_owned(),
+        image: image_id.to_owned(),
+        labels: Default::default(),
+        mounts: Vec::new(),
+        running: false,
+        spec: json!({"Image": "sample:v1", "HostConfig": {"NetworkMode": "bridge"}}),
+    }
+}
+
+fn only_demo() -> Selection {
+    Selection {
+        containers: Scope::Only(BTreeSet::from(["demo".to_owned()])),
+        ..Selection::default()
+    }
+}
+
+fn demo_skip(report: &Report) -> Option<ContainerSkip> {
+    report.items.iter().find_map(|item| match &item.outcome {
+        Outcome::Skipped {
+            reason: SkipReason::Container(reason),
+        } if item.name == "demo" => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+/// GH-178: a container is never created from another image that carries its tag on Wisp.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_container_is_not_recreated_from_another_image_under_its_tag() {
+    let a = FakeImage::new('a', &["sample:v1"], 10);
+    let b = FakeImage::new('b', &["sample:v1"], 20);
+    let mut source = source_state();
+    source.images = vec![a.clone()];
+    source.containers = vec![demo(&a.id)];
+    let source = FakeEngine::start(source).await;
+    let mut target = target_state();
+    target.images = vec![b.clone()];
+    let target = FakeEngine::start(target).await;
+    let run = Run::new();
+
+    let plan = run.plan(&source, &target, &only_demo()).await;
+    assert!(matches!(
+        plan.images[0].action,
+        ImageAction::Skip {
+            reason: ImageSkip::TagTaken { .. },
+        },
+    ));
+    let report = run.execute(&source, &target, &plan).await;
+    assert_eq!(
+        demo_skip(&report),
+        Some(ContainerSkip::ImageConflict {
+            image: "sample:v1".to_owned(),
+            id: "a".repeat(12),
+        }),
+        "{report:#?}",
+    );
+    assert!(target.with(|s| s.containers.is_empty()));
+    assert!(
+        run.state_file
+            .load()
+            .unwrap()
+            .is_none_or(|state| state.containers.is_empty()),
+        "nothing is recorded as recreated",
+    );
+    assert_eq!(
+        target.with(|s| s.image("sample:v1").unwrap().id.clone()),
+        b.id,
+    );
+
+    let mut untagged = a.clone();
+    untagged.tags.clear();
+    target.with(|s| s.images.push(untagged));
+    let plan = run.plan(&source, &target, &only_demo()).await;
+    let report = run.execute(&source, &target, &plan).await;
+    assert!(
+        outcomes(&report).contains(&(
+            "demo".to_owned(),
+            Outcome::Created {
+                name: "demo".to_owned(),
+            },
+        )),
+        "{report:#?}",
+    );
+    let copy = target.with(|s| s.containers.iter().find(|c| c.name == "demo").cloned());
+    let copy = copy.unwrap();
+    assert_eq!(copy.image, a.id, "created from the very image");
+    assert_eq!(copy.spec["Image"], json!(a.id));
+    assert_eq!(
+        target.with(|s| s.image("sample:v1").unwrap().id.clone()),
+        b.id,
+    );
+}
+
+/// GH-178: the source moved the tag to a newer image after the container was created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_container_whose_source_tag_moved_is_not_recreated_from_the_new_image() {
+    let old = FakeImage::new('a', &[], 10);
+    let new = FakeImage::new('c', &["sample:v1"], 30);
+    let mut source = source_state();
+    source.images = vec![old.clone(), new.clone()];
+    source.containers = vec![demo(&old.id)];
+    let source = FakeEngine::start(source).await;
+    let target = FakeEngine::start(target_state()).await;
+    let run = Run::new();
+
+    let plan = run.plan(&source, &target, &only_demo()).await;
+    let report = run.execute(&source, &target, &plan).await;
+    assert_eq!(report.images.items, 1, "{report:#?}");
+    assert_eq!(
+        target.with(|s| s.image("sample:v1").unwrap().id.clone()),
+        new.id,
+    );
+    assert_eq!(
+        demo_skip(&report),
+        Some(ContainerSkip::ImageConflict {
+            image: "sample:v1".to_owned(),
+            id: "a".repeat(12),
+        }),
+        "{report:#?}",
+    );
+    assert!(target.with(|s| s.containers.is_empty()));
+    assert!(
+        run.state_file
+            .load()
+            .unwrap()
+            .is_none_or(|state| state.containers.is_empty()),
+        "nothing is recorded as recreated",
+    );
+
+    let with_old = Selection {
+        images: Scope::Only(BTreeSet::from([old.id.clone()])),
+        ..only_demo()
+    };
+    let plan = run.plan(&source, &target, &with_old).await;
+    let report = run.execute(&source, &target, &plan).await;
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    let copy = target.with(|s| s.containers.iter().find(|c| c.name == "demo").cloned());
+    assert_eq!(copy.unwrap().image, old.id);
+    assert_eq!(
+        run.state().containers["7".repeat(64).as_str()].status,
+        ItemStatus::Done,
+    );
+}

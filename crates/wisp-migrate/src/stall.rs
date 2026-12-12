@@ -1,5 +1,6 @@
 //! A source that stops sending, such as a Docker Desktop whose backend died mid-copy, keeps
-//! its stream open forever. The copy loops ask a [`Watchdog`] on every tick instead.
+//! its stream open forever. The copy loops ask a [`Watchdog`] on every tick instead, and the
+//! read-back of a copy waits for each chunk with [`next_within`].
 
 use std::{
     sync::{
@@ -12,7 +13,7 @@ use std::{
 use futures_util::{Stream, StreamExt};
 use tokio::time::Instant;
 
-/// How long a source stream may send nothing before its item fails.
+/// How long a stream may send nothing before its item fails.
 pub const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) struct Watchdog {
@@ -65,6 +66,14 @@ impl Watchdog {
     }
 }
 
+/// The stream's next item, or `Err` when it sent nothing for `limit`.
+pub(crate) async fn next_within<S: Stream + Unpin>(
+    stream: &mut S,
+    limit: Duration,
+) -> Result<Option<S::Item>, tokio::time::error::Elapsed> {
+    tokio::time::timeout(limit, stream.next()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +97,18 @@ mod tests {
         assert_eq!(stream.collect::<Vec<_>>().await, [1, 2]);
         tokio::time::advance(Duration::from_secs(5)).await;
         assert!(!watchdog.stalled(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_stops_after_its_first_chunk_times_out() {
+        let limit = Duration::from_secs(1);
+        let mut silent = futures_util::stream::pending::<u8>();
+        assert!(next_within(&mut silent, limit).await.is_err());
+        let mut stopped = futures_util::stream::iter([1]).chain(futures_util::stream::pending());
+        assert_eq!(next_within(&mut stopped, limit).await, Ok(Some(1)));
+        assert!(next_within(&mut stopped, limit).await.is_err());
+        let mut finished = futures_util::stream::iter([1]);
+        next_within(&mut finished, limit).await.unwrap();
+        assert_eq!(next_within(&mut finished, limit).await, Ok(None));
     }
 }
