@@ -21,7 +21,15 @@ The automated tests use a Windows loopback listener and Docker API fixtures. The
 | `[::]` | Pending | Pending | Pending | Pending |
 | `[::1]` | Pending | Pending | Pending | Pending |
 
-### Proposed integration procedure
+### Run the disposable matrix
+
+Use a dedicated Windows host already configured for the desired mode. This run starts a WSL engine, pulls `python:3-alpine` and briefly publishes random ports, including wildcard bindings. Use a private test network. Do not change networking mode on a shared VM.
+
+With the matching `WISP_TEST_DISTRO_TARBALL` and the CLI bundle in `dist`, set `WISP_TEST_PORT_MATRIX` to `nat` or `mirrored` for the actual host mode. Leave the login, reset and host HTTP scenarios unset. Run `cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture`. The mode is a label supplied by the tester. The fixture never edits WSL settings.
+
+The test checks the service inside the container before attempting a Windows loopback exchange. Each service only echoes its own per-run marker. The test removes each container and collects failures across the eight cases before returning. It skips the large image transfer suite. Record the results above only after running the corresponding mode.
+
+### Integration procedure
 
 1. Use a disposable `wisp-test-*` distro, unique pipes and temporary `WISP_HOME`. Record the Windows build, WSL version and active networking mode. Use hosts already configured for each mode.
 2. In the test engine, publish a TCP or UDP echo service at the address in the row with a dynamically allocated host port. Record the actual mapping from the engine. Check that the service answers from inside its container first.
