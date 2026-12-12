@@ -40,7 +40,7 @@ impl Policy {
             return Ok(());
         };
         Err(ConfigError::Invalid(format!(
-            "{key} is disabled by machine policy"
+            "{key} is disabled by machine policy",
         )))
     }
 
@@ -85,7 +85,7 @@ mod tests {
                 ..policy
             }
             .check_wsl()
-            .is_err()
+            .is_err(),
         );
     }
 }
