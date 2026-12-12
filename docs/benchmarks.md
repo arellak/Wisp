@@ -1,8 +1,10 @@
 # Benchmarks: Wisp vs Docker Desktop
 
-Measured with `cargo xtask bench` ([#42](https://github.com/arellak/Wisp/issues/42)) against the budgets of [ADR-009](adr/009-resource-budget.md). MiB is 2^20 bytes; ADR-009's "MB" budgets are compared as written (1 MB = 10^6 bytes), so 200 MB is 190.7 MiB.
+The original comparison uses `cargo xtask bench` ([#42](https://github.com/arellak/Wisp/issues/42)) and the budgets in [ADR-009](adr/009-resource-budget.md). MiB is 2^20 bytes. The budgets use decimal MB (1 MB = 10^6 bytes), so 200 MB is 190.7 MiB.
 
-Status (2026-12-12): Wisp is measured, three runs per scenario. The engine-running row was measured again after the start-up reclaim of [#157](https://github.com/arellak/Wisp/issues/157) (`--scenario engine-idle`); the other rows are from the first run ([#42](https://github.com/arellak/Wisp/issues/42)). Docker Desktop was measured later the same day, after the owner restarted it, with `cargo xtask bench --target docker-desktop` (three runs; see [Docker Desktop](#docker-desktop)). Both products ran on the same machine, but not at the same time. The warm start was split into phases and measured before and after [#158](https://github.com/arellak/Wisp/issues/158)'s changes with the warm-start test, not the benchmark ([Warm start phases](#warm-start-phases)).
+On 2026-12-12 we measured three runs per scenario on the same PC, with Wisp and [Docker Desktop](#docker-desktop) measured in separate sessions. We repeated the engine-idle measurement after [#157](https://github.com/arellak/Wisp/issues/157). After [#158](https://github.com/arellak/Wisp/issues/158), the benchmark warm start improved from 2.94 s to 2.80 s. A separate [warm start test](#warm-start-phases) breaks down the startup phases on an empty engine.
+
+The [running commands](#commands-with-the-engine-running), [startup experiments](#startup-experiments-with-the-installed-msi) and [isolated WSL memory](#wsl-memory-with-no-other-distribution) sections report additional measurements from the installed MSI. Each section gives its own sample count.
 
 ## Results against the ADR-009 budgets
 
@@ -15,7 +17,7 @@ Medians of three runs. ✅ means within budget and ❌ means the target was miss
 | GUI window open / closed | ≤ 60 MB / 0 MB | `wisp-gui.exe` 11.2 MiB (11.7 MB), 0.02 % CPU; after it exits, 0 | ✅ | not measured |
 | `wisp` CLI | short-lived, ≤ 10 MB | `wisp status --json`: peak working set 8.1 MiB (8.5 MB), private working set at most 0.9 MiB | ✅ | N/A (Wisp CLI) |
 | Cold start (VM not running) → `docker ps` | ≤ 4 s | 5.55 s (runs: 5.55, 5.60, 4.78 s; measured by hand after `wsl --shutdown` with the owner's approval, see [Caveats](#caveats)), [#168](https://github.com/arellak/Wisp/issues/168) | ❌ | not measured: the benchmark never restarts Docker Desktop |
-| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.94 s with the benchmark (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s). An empty engine in its own network namespace: 2.19 s before [#158](https://github.com/arellak/Wisp/issues/158)'s changes, 2.09 s after ([Warm start phases](#warm-start-phases)); 2.02 s with iptables and 1.53 s with the opt-in nftables firewall backend ([#191](https://github.com/arellak/Wisp/issues/191), [Warm start per firewall backend](#warm-start-per-firewall-backend)) | ❌ | not measured (the benchmark leaves Docker Desktop running) |
+| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.80 s with the benchmark after [#158](https://github.com/arellak/Wisp/issues/158)'s changes (runs: 2.83, 2.80, 2.78 s, measured 2026-12-12); 2.94 s before them (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s). An empty engine in its own network namespace: 2.19 s before [#158](https://github.com/arellak/Wisp/issues/158)'s changes, 2.09 s after ([Warm start phases](#warm-start-phases)); 2.02 s with iptables and 1.53 s with the opt-in nftables firewall backend ([#191](https://github.com/arellak/Wisp/issues/191), [Warm start per firewall backend](#warm-start-per-firewall-backend)) | ❌ | not measured (the benchmark leaves Docker Desktop running) |
 | Idle shutdown after the last container stops | default 5 min | the distro stopped 303 s after the last API call in all three runs | ✅ | N/A (the tested version kept its engine running) |
 
 The first start, which imports the distro from the bundled tarball, took 8.0 s.
@@ -100,7 +102,7 @@ Measured for [#191](https://github.com/arellak/Wisp/issues/191) on 2026-12-12 wi
 
 The nftables backend saves about 0.47 s of dockerd's setup and about 0.5 s of the warm start, which brings the median close to the 1.5 s budget. The default stays iptables; the backend is an opt-in in *Settings > Docker* ([config.md](config.md#firewall-backend)).
 
-The benchmark's warm start (2.94 s) ran dockerd in the network namespace that all WSL distros share and with the benchmark's images, networks and build cache. It was not repeated, because it changes the shared namespace's firewall rules. The changes above shorten the engine part there as well.
+The benchmark's warm start ran dockerd in the network namespace that all WSL distros share and with the benchmark's images, networks and build cache. Repeated after the changes above, its median went from 2.94 s to 2.80 s (iptables backend, the default).
 
 ## Commands with the engine running
 
