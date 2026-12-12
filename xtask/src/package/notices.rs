@@ -221,6 +221,38 @@ mod tests {
     }
 
     #[test]
+    fn sbom_covers_notices_and_hashes_the_staged_bytes() {
+        use super::super::{sbom, stage};
+        use crate::arch::Arch;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("bin");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("wisp.exe");
+        std::fs::write(&path, "abc").unwrap();
+        let files = stage::scan(temp.path()).unwrap();
+        let mut input = notices();
+        input.crates[0].version = "1.0.0+build".to_owned();
+        let digest = "f".repeat(64);
+        let bom = sbom::render(&input, Arch::Arm64, &digest, &files).unwrap();
+        let app = &bom["metadata"]["component"];
+        assert_eq!(app["hashes"][0]["content"], digest);
+        assert_eq!(app["properties"][0]["value"], Arch::Arm64.windows());
+        let items = bom["components"].as_array().unwrap();
+        assert_eq!(items.len(), 7);
+        assert_eq!(items[0]["name"], "Docker CLI");
+        assert_eq!(items[1]["name"], "busybox");
+        assert_eq!(items[2]["purl"], "pkg:cargo/a@1.0.0%2Bbuild");
+        assert_eq!(items[6]["name"], "bin/wisp.exe");
+        assert_eq!(
+            items[6]["hashes"][0]["content"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        );
+        assert!(!bom.to_string().contains("MIT text"));
+        std::fs::remove_file(path).unwrap();
+        assert!(sbom::render(&input, Arch::X64, &digest, &files).is_err());
+    }
+
+    #[test]
     fn lists_every_component_and_section() {
         let out = render(&notices());
         assert!(out.starts_with("# Third-party notices for Wisp 0.1.0\n"));
