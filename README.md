@@ -22,6 +22,14 @@ The [release security review](https://github.com/arellak/Wisp/issues/77) is stil
 - [Troubleshooting](docs/guide/troubleshooting.md): every `wisp doctor` check and the diagnostics bundle
 - [Configuration reference](docs/config.md)
 
+## Wisp vs Docker Desktop
+
+These are medians of three runs on one Windows 11 PC on 12 December 2026. Host memory excludes the WSL VM. At idle, Wisp had stopped its engine and Docker Desktop was still running its engine. The two products used different engine versions.
+
+[![Windows benchmarks for Wisp and Docker Desktop 4.26.1. Idle host memory was 6.5 MiB vs 235.7 MiB (97.2% less). Compose host memory was 13.8 MiB vs 260 MiB (94.7% less). Building a large image took 95.2 s vs 103 s (7.6% less time).](website/benchmark-comparison.svg)](website/benchmark-comparison.svg)
+
+[Full results and test procedure](docs/benchmarks.md#docker-desktop) · [Measurement caveats](docs/benchmarks.md#caveats)
+
 ## Performance targets
 
 | State | Target |
