@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "../../../tests/integration/offline.rs"]
+mod offline;
 #[path = "detail_engine/terminal.rs"]
 mod terminal;
 
@@ -129,16 +131,22 @@ async fn engine(pipe: &str, distro: &str, tarball: &std::ffi::OsStr) -> (Guard, 
     (guard, client)
 }
 
-async fn start_container(docker: &Docker, name: &str, image: &str, command: &str) -> String {
-    let mut pull = docker.create_image(
-        Some(
-            CreateImageOptionsBuilder::default()
-                .from_image(image)
-                .build(),
+async fn start_container(
+    docker: &Docker,
+    name: &str,
+    image: &str,
+    command: &str,
+    rootfs: Option<Vec<u8>>,
+) -> String {
+    let options = CreateImageOptionsBuilder::default();
+    let (options, body) = match rootfs {
+        Some(data) => (
+            options.from_src("-").repo(image).build(),
+            Some(bollard::body_full(data.into())),
         ),
-        None,
-        None,
-    );
+        None => (options.from_image(image).build(), None),
+    };
+    let mut pull = docker.create_image(Some(options), body, None);
     while let Some(progress) = pull.next().await {
         progress.unwrap();
     }
@@ -186,7 +194,7 @@ fn following_a_chatty_container_keeps_memory_bounded() {
         bollard::API_DEFAULT_VERSION,
     )
     .unwrap();
-    let id = runtime.block_on(start_container(&docker, "chatty", IMAGE, CHATTY));
+    let id = runtime.block_on(start_container(&docker, "chatty", IMAGE, CHATTY, None));
 
     let window = headless(1180, 720);
     let recorded = Recorded::default();

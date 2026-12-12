@@ -6,7 +6,7 @@
 
 #[path = "../../../tests/integration/run.rs"]
 mod integration_run;
-#[path = "relay_wsl/offline.rs"]
+#[path = "../../../tests/integration/offline.rs"]
 mod offline;
 #[path = "relay_wsl/ports.rs"]
 mod ports;
@@ -238,22 +238,7 @@ fn check_bind_forms(docker: &Docker, source: &Path) {
     docker.run(&["volume", "rm", &named]);
 }
 
-fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
-    let started = Instant::now();
-    let version = docker.run(&[
-        "version",
-        "--format",
-        "{{.Server.Version}} {{.Server.APIVersion}}",
-    ]);
-    eprintln!(
-        "[{transport:?}] docker version: {} ({:?})",
-        version.trim(),
-        started.elapsed(),
-    );
-
-    let hello = docker.run(&["run", "--rm", "hello-world"]);
-    assert!(hello.contains("Hello from Docker!"), "{hello}");
-
+fn binds_and_streams(docker: &Docker, transport: EngineTransport, integration: bool) {
     let parent = tempfile::tempdir().unwrap();
     let shared = tempfile::Builder::new()
         .prefix("Wisp bind ü ")
@@ -329,6 +314,63 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         "the relay still works after a cancelled logs -f"
     );
     docker.run(&["rm", "-f", &name]);
+}
+
+fn exec_and_compose(docker: &Docker) {
+    let sleeper = format!("wisp-test-exec-{}", std::process::id());
+    docker.run(&["run", "-d", "--name", &sleeper, "alpine", "sleep", "300"]);
+    let echoed = docker.run_with_input(&["exec", "-i", &sleeper, "cat"], Some(b"exec\n"));
+    assert_eq!(echoed, "exec\n");
+    let tty = docker.run(&["run", "--rm", "-t", "alpine", "echo", "tty"]);
+    assert_eq!(tty, "tty\r\n");
+    docker.run(&["rm", "-f", &sleeper]);
+
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("compose.yaml");
+    std::fs::write(project.path().join("fixture.txt"), "from compose").unwrap();
+    std::fs::write(
+        &file,
+        "services:\n  web:\n    image: alpine\n    command: sleep 300\n    volumes:\n      - ./fixture.txt:/fixture.txt:ro\n",
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let name = format!("wisp-test-compose-{}", std::process::id());
+    docker.run(&["compose", "-p", &name, "-f", file, "up", "-d"]);
+    let services = docker.run(&["compose", "-p", &name, "-f", file, "ps", "--services"]);
+    assert_eq!(services.trim(), "web");
+    let contents = docker.run(&[
+        "compose",
+        "-p",
+        &name,
+        "-f",
+        file,
+        "exec",
+        "-T",
+        "web",
+        "cat",
+        "/fixture.txt",
+    ]);
+    assert_eq!(contents.trim(), "from compose");
+    docker.run(&["compose", "-p", &name, "-f", file, "down", "-t", "1"]);
+}
+
+fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
+    let started = Instant::now();
+    let version = docker.run(&[
+        "version",
+        "--format",
+        "{{.Server.Version}} {{.Server.APIVersion}}",
+    ]);
+    eprintln!(
+        "[{transport:?}] docker version: {} ({:?})",
+        version.trim(),
+        started.elapsed(),
+    );
+
+    let hello = docker.run(&["run", "--rm", "hello-world"]);
+    assert!(hello.contains("Hello from Docker!"), "{hello}");
+
+    binds_and_streams(docker, transport, integration);
 
     let context = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -388,41 +430,7 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         .unwrap();
     assert!(size >= 500e6, "expected at least 500 MB, got {size} bytes");
 
-    let sleeper = format!("wisp-test-exec-{}", std::process::id());
-    docker.run(&["run", "-d", "--name", &sleeper, "alpine", "sleep", "300"]);
-    let echoed = docker.run_with_input(&["exec", "-i", &sleeper, "cat"], Some(b"exec\n"));
-    assert_eq!(echoed, "exec\n");
-    let tty = docker.run(&["run", "--rm", "-t", "alpine", "echo", "tty"]);
-    assert_eq!(tty, "tty\r\n");
-    docker.run(&["rm", "-f", &sleeper]);
-
-    let project = tempfile::tempdir().unwrap();
-    let file = project.path().join("compose.yaml");
-    std::fs::write(project.path().join("fixture.txt"), "from compose").unwrap();
-    std::fs::write(
-        &file,
-        "services:\n  web:\n    image: alpine\n    command: sleep 300\n    volumes:\n      - ./fixture.txt:/fixture.txt:ro\n",
-    )
-    .unwrap();
-    let file = file.to_str().unwrap();
-    let name = format!("wisp-test-compose-{}", std::process::id());
-    docker.run(&["compose", "-p", &name, "-f", file, "up", "-d"]);
-    let services = docker.run(&["compose", "-p", &name, "-f", file, "ps", "--services"]);
-    assert_eq!(services.trim(), "web");
-    let contents = docker.run(&[
-        "compose",
-        "-p",
-        &name,
-        "-f",
-        file,
-        "exec",
-        "-T",
-        "web",
-        "cat",
-        "/fixture.txt",
-    ]);
-    assert_eq!(contents.trim(), "from compose");
-    docker.run(&["compose", "-p", &name, "-f", file, "down", "-t", "1"]);
+    exec_and_compose(docker);
 
     let archive = tempfile::tempdir().unwrap();
     let tar = archive.path().join("big.tar");
@@ -530,9 +538,11 @@ async fn check_reset(client: &Client, docker: &Docker, distro: &str) {
     let volume = "wisp-test-before-reset";
     let container = "wisp-test-reset-container";
     tokio::task::block_in_place(|| {
+        let mut out = tar::Builder::new(Vec::new());
+        offline::append(&mut out, "marker", b"before reset");
         docker.run_with_input(
             &["import", "-", "wisp-test-reset:local"],
-            Some(&offline::image()),
+            Some(&out.into_inner().unwrap()),
         );
     });
     run(&["volume", "create", volume]);
@@ -598,7 +608,7 @@ async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::Name
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, dist/bin/docker.exe and network access"]
+#[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, dist/bin/docker.exe and network access or an offline fixture"]
 async fn docker_cli_through_the_relay_on_both_transports() {
     let Some(tarball) = std::env::var_os(TARBALL_ENV) else {
         eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
@@ -609,7 +619,14 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let login = !integration && std::env::var("WISP_TEST_LOGIN").as_deref() == Ok("1");
     let reset = !integration && std::env::var("WISP_TEST_RESET").as_deref() == Ok("1");
     let home = tempfile::tempdir().unwrap();
-    let tarball = if login || reset {
+    let rootfs = offline::rootfs();
+    if rootfs.is_some() {
+        assert!(
+            !integration && !login && !reset,
+            "select one relay scenario"
+        );
+    }
+    let tarball = if login || reset || rootfs.is_some() {
         assert!(!(login && reset), "select one lifecycle test at a time");
         assert!(std::env::var_os("WISP_TEST_PORT_MATRIX").is_none());
         assert!(std::env::var_os("WISP_TEST_HOST_HTTP_PORT").is_none());
@@ -714,6 +731,15 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
 
     let docker = Docker::new(&pipe);
+    if let Some(data) = rootfs {
+        tokio::task::block_in_place(|| {
+            docker.run_with_input(&["import", "-", "alpine:latest"], Some(&data));
+            binds_and_streams(&docker, EngineTransport::Hvsocket, true);
+            exec_and_compose(&docker);
+        });
+        client.shutdown().await.unwrap();
+        return;
+    }
     if integration {
         let listing = tokio::task::block_in_place(|| {
             docker.run(&["run", "--rm", "alpine", "cat", "/etc/hosts"])
