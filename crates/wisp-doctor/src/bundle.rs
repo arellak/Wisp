@@ -176,6 +176,25 @@ environment values are replaced with <redacted>, the home directory with %USERPR
 the user name with <user>, the computer's name with <hostname> and the registries of\n\
 credential helpers with <registry-N>. Read the files before you share them.\n";
 
+fn log_entry_name(name: &str, index: usize) -> String {
+    use wisp_core::logging::LogApp;
+
+    let known = [LogApp::Daemon, LogApp::Cli, LogApp::Gui, LogApp::Agent];
+    if let Some((app, suffix)) = name.split_once('.')
+        && known.iter().any(|kind| kind.file_prefix() == app)
+        && (suffix == "log"
+            || suffix
+                .strip_suffix(".log")
+                .or_else(|| suffix.strip_prefix("log."))
+                .is_some_and(|date| {
+                    date.len() == 10 && date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+                }))
+    {
+        return format!("logs/{name}");
+    }
+    format!("logs/other-{index}.log")
+}
+
 /// The files of the bundle, redacted.
 pub fn entries(collected: &Collected, redactor: &Redactor) -> Vec<Entry> {
     let mut entries = vec![
@@ -209,8 +228,8 @@ pub fn entries(collected: &Collected, redactor: &Redactor) -> Vec<Entry> {
     if let Some(disk) = &collected.disk {
         entries.push(Entry::json("disk.json", disk, redactor));
     }
-    for (name, text) in &collected.logs {
-        entries.push(Entry::new(format!("logs/{name}"), redactor.text(text)));
+    for (index, (name, text)) in collected.logs.iter().enumerate() {
+        entries.push(Entry::new(log_entry_name(name, index), redactor.text(text)));
     }
     if !collected.problems.is_empty() {
         let text = collected.problems.join("\n") + "\n";
@@ -435,20 +454,31 @@ pub async fn collect(target: &Target, now: SystemTime) -> Collected {
 pub async fn create(target: &Target) -> Result<Bundle, BundleError> {
     let now = SystemTime::now();
     let collected = collect(target, now).await;
-    let entries = entries(&collected, &Redactor::from_env());
     let path = target.paths.diag_dir().join(file_name(now));
-    let written = entries.clone();
     let destination = path.clone();
-    tokio::task::spawn_blocking(move || write_zip(&destination, &written))
+    tokio::task::spawn_blocking(move || export(destination, &collected, &Redactor::from_env()))
         .await
         .map_err(|e| BundleError::Io {
-            path: path.clone(),
+            path,
             source: io::Error::other(e),
-        })??;
+        })?
+}
+
+fn export(
+    path: PathBuf,
+    collected: &Collected,
+    redactor: &Redactor,
+) -> Result<Bundle, BundleError> {
+    let entries = entries(collected, redactor);
+    write_zip(&path, &entries)?;
     Ok(Bundle {
         path,
         entries: entries.into_iter().map(|entry| entry.name).collect(),
-        problems: collected.problems,
+        problems: collected
+            .problems
+            .iter()
+            .map(|p| redactor.text(p))
+            .collect(),
     })
 }
 
@@ -603,6 +633,48 @@ mod tests {
         assert!(all.contains("\"Name\": \"<hostname>\""), "{all}");
         assert!(all.contains("built-on=<hostname>"), "{all}");
         assert!(all.contains("\"engine_pipe\""), "the doctor results: {all}");
+    }
+
+    #[test]
+    fn diagnostic_metadata_hides_log_names_and_collection_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bundle.zip");
+        let redactor = Redactor::new(Some(r"C:\Users\Alice".to_owned()));
+        let mut data = collected();
+        for name in [
+            "token=sample-canary.log",
+            "Alice.log",
+            "wispd.2026-12-11.log",
+        ] {
+            data.logs.push((name.to_owned(), "safe line".to_owned()));
+        }
+        data.problems
+            .push(r"C:\Users\Alice password=sample-problem".to_owned());
+        let bundle = export(path.clone(), &data, &redactor).unwrap();
+        assert_eq!(bundle.path, path);
+        let mut zip = ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        let names = zip
+            .file_names()
+            .map(|n| n.unwrap().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(names, bundle.entries);
+        for name in [
+            "logs/other-1.log",
+            "logs/other-2.log",
+            "logs/wispd.2026-12-11.log",
+        ] {
+            assert!(names.iter().any(|entry| entry == name));
+        }
+        let mut problems = String::new();
+        zip.by_name("problems.txt")
+            .unwrap()
+            .read_to_string(&mut problems)
+            .unwrap();
+        assert_eq!(problems, bundle.problems.join("\n") + "\n");
+        let summary = serde_json::to_string(&bundle).unwrap();
+        for secret in ["sample-canary", "sample-problem", "Alice"] {
+            assert!(!summary.contains(secret));
+        }
     }
 
     #[test]
