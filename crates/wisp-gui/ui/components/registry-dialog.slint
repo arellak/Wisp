@@ -1,0 +1,114 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { RegistryState } from "../globals/registry-state.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component RegistryDialog inherits Dialog {
+    callback closed();
+    property <string> pending;
+    property <string> token;
+    title: "Registries";
+    description: "Save a Docker login in Windows Credential Manager for use by the Docker CLI.";
+    card-width: 580px;
+    init => { RegistryState.refresh(); }
+    cancelled => { root.closed(); }
+
+    function submit() {
+        if RegistryState.busy || root.token == "" { return; }
+        RegistryState.login(host.text, user.text, root.token);
+        root.token = "";
+    }
+
+    Rectangle {
+        height: 112px;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-m;
+        if RegistryState.rows.length == 0: Text {
+            text: RegistryState.busy ? "Checking logins…" : "No registries listed";
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            horizontal-alignment: center;
+        }
+        ListView {
+            for entry in RegistryState.rows: HorizontalLayout {
+                padding-left: Theme.space-s;
+                padding-right: Theme.space-s;
+                spacing: Theme.space-s;
+                height: 36px;
+                alignment: stretch;
+                Text {
+                    horizontal-stretch: 1;
+                    text: entry.name;
+                    overflow: elide;
+                    color: Theme.fg;
+                    font-family: Theme.mono-family;
+                    font-size: Theme.mono-size;
+                    vertical-alignment: center;
+                }
+                if !entry.managed: Text {
+                    text: "Managed by Docker";
+                    color: Theme.fg-muted;
+                    font-size: Theme.font-size-s;
+                    vertical-alignment: center;
+                }
+                if entry.managed: Button {
+                    text: root.pending == entry.name ? "Confirm logout" : "Log out";
+                    kind: root.pending == entry.name ? ButtonKind.danger : ButtonKind.ghost;
+                    enabled: !RegistryState.busy;
+                    clicked => {
+                        if root.pending == entry.name {
+                            RegistryState.logout(entry.name);
+                            root.pending = "";
+                        } else {
+                            root.pending = entry.name;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        host := TextField {
+            label: "Registry";
+            placeholder: "registry.example.com";
+            text: "docker.io";
+        }
+        user := TextField { label: "Username"; }
+    }
+    if !RegistryState.busy: TextField {
+        label: "Password or access token";
+        text <=> root.token;
+        password: true;
+        accepted(value) => { root.submit(); }
+    }
+    if RegistryState.note != "": Text {
+        text: RegistryState.note;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    DialogButtons {
+        Button {
+            text: "Refresh";
+            kind: ButtonKind.ghost;
+            enabled: !RegistryState.busy;
+            clicked => { root.pending = ""; root.token = ""; RegistryState.refresh(); }
+        }
+        Button {
+            text: "Close";
+            clicked => { root.closed(); }
+        }
+        Button {
+            text: "Log in";
+            kind: ButtonKind.primary;
+            enabled: !RegistryState.busy && host.text != "" && user.text != "" && root.token != "";
+            clicked => { root.submit(); }
+        }
+    }
+}

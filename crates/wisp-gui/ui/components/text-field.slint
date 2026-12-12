@@ -7,6 +7,7 @@ export component TextField inherits VerticalLayout {
     in property <string> hint;
     in property <string> error;
     in property <bool> multiline;
+    in property <bool> password;
     in property <bool> mono;
     in property <int> lines: 3;
     in-out property <string> text;
@@ -32,7 +33,7 @@ export component TextField inherits VerticalLayout {
         clip: true;
         accessible-role: AccessibleRole.text-input;
         accessible-label: root.accessible-name != "" ? root.accessible-name : root.label != "" ? root.label : root.placeholder;
-        accessible-value: root.text;
+        accessible-value: root.password ? "" : root.text;
         accessible-placeholder-text: root.placeholder;
         accessible-action-set-value(value) => {
             root.text = value;
@@ -61,6 +62,7 @@ export component TextField inherits VerticalLayout {
             font-family: root.mono ? Theme.mono-family : Theme.font-family;
             vertical-alignment: root.multiline ? top : center;
             single-line: !root.multiline;
+            input-type: root.password ? InputType.password : InputType.text;
             wrap: root.multiline ? word-wrap : no-wrap;
             accessible-role: AccessibleRole.none;
             edited => {

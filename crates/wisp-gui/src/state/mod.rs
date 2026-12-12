@@ -15,6 +15,7 @@ pub mod networks;
 pub mod object_detail;
 pub mod pull;
 pub mod reference;
+pub(crate) mod registry;
 pub mod resources;
 pub mod run_form;
 pub mod settings;

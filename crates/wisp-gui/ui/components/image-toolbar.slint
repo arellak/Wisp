@@ -10,6 +10,7 @@ export component ImageToolbar inherits Toolbar {
     in property <ListFilter> filter;
     in property <EngineStatus> engine;
     callback pull();
+    callback registries();
     callback run();
     callback tag();
     callback details();
@@ -73,6 +74,11 @@ export component ImageToolbar inherits Toolbar {
         clicked => {
             root.remove();
         }
+    }
+    Button {
+        text: "Registries";
+        kind: ButtonKind.ghost;
+        clicked => { root.registries(); }
     }
     ToolbarSpacer { }
     Checkbox {

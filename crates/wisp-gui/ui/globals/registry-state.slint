@@ -1,0 +1,13 @@
+export struct RegistryRow {
+    name: string,
+    managed: bool,
+}
+
+export global RegistryState {
+    in property <[RegistryRow]> rows;
+    in property <bool> busy;
+    in property <string> note;
+    callback refresh();
+    callback login(string, string, string);
+    callback logout(string);
+}
