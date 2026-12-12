@@ -4,12 +4,71 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="wisp.svg">
+  <link rel="describedby" href="llms.txt" type="text/plain">
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
   <link rel="stylesheet" href="preview.css">
   <script src="preview.js" defer></script>
-  <title>Wisp · Lightweight Linux containers on Windows</title>
+  <title>Wisp – Lightweight Docker Desktop Alternative for Windows</title>
   <meta name="description" content="Run Linux containers on Windows with Wisp, an open-source Docker Desktop alternative built with Rust and WSL 2. Explore the app and build from source.">
+  <link rel="canonical" href="https://wisp-stack.org/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wisp">
+  <meta property="og:url" content="https://wisp-stack.org/">
+  <meta property="og:title" content="Wisp – Lightweight Docker Desktop Alternative for Windows">
+  <meta property="og:description" content="Run Linux containers on Windows with Wisp, an open-source Docker Desktop alternative built with Rust and WSL 2. Explore the app and build from source.">
+  <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wisp – Lightweight Docker Desktop Alternative for Windows">
+  <meta name="twitter:description" content="Run Linux containers on Windows with Wisp, an open-source Docker Desktop alternative built with Rust and WSL 2. Explore the app and build from source.">
+  <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta name="twitter:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://wisp-stack.org/#website",
+        "name": "Wisp",
+        "url": "https://wisp-stack.org/",
+        "inLanguage": "en",
+        "about": {
+          "@id": "https://wisp-stack.org/#software"
+        }
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://wisp-stack.org/#software",
+        "name": "Wisp",
+        "url": "https://wisp-stack.org/",
+        "description": "Wisp is an open-source Docker Desktop alternative in development for Windows x64. It runs Linux containers on demand in a dedicated WSL 2 distribution.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Windows 10 22H2 or Windows 11 (x64)",
+        "softwareRequirements": "WSL 2.0.0 or later and hardware virtualization",
+        "author": {
+          "@type": "Person",
+          "name": "arellak",
+          "url": "https://github.com/arellak"
+        },
+        "license": "https://github.com/arellak/Wisp/blob/main/LICENSE",
+        "usageInfo": "https://github.com/arellak/Wisp/blob/main/NOTICE",
+        "sameAs": "https://github.com/arellak/Wisp",
+        "image": "https://wisp-stack.org/wisp-social.png",
+        "featureList": [
+          "Linux containers with Moby",
+          "Docker CLI, Compose and Buildx",
+          "Automatic idle shutdown",
+          "Native Windows app"
+        ]
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -18,6 +77,7 @@
       <a class="brand" href="index.html"><img src="wisp.svg" width="36" height="36" alt="">Wisp</a>
       <a href="#features" class="extra">Features</a>
       <a href="docs.html">Docs</a>
+      <a href="wisp-vs-docker-desktop.html" class="extra">Compare</a>
       <a href="#faq" class="extra">FAQ</a>
       <button class="theme" type="button" aria-label="Switch to light mode" hidden></button>
       <a class="github" href="https://github.com/arellak/Wisp" aria-label="Wisp on GitHub">
@@ -30,14 +90,14 @@
     <section class="hero" aria-labelledby="heading">
       <div class="intro">
         <a class="eyebrow" href="docs.html#status">In development <span>·</span> Windows x64 <span>·</span> WSL 2</a>
-        <h1 id="heading">Containers on Windows,<br><em>light by design.</em></h1>
-        <p>Wisp is an open-source alternative to Docker Desktop. Run Linux containers on demand with the Docker CLI, Compose and a native Windows app.</p>
+        <h1 id="heading">A lightweight <span>Docker Desktop</span> <br><em>alternative for Windows.</em></h1>
+        <p>Wisp runs Linux containers on demand in WSL 2. Use the Docker CLI, Compose and Buildx, or manage containers in the open-source Windows app.</p>
         <div class="actions">
           <a class="btn primary" href="docs.html#start">Get started <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           <a class="btn" href="docs.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 4v15c3-1 7-1 10 1 3-2 7-2 10-1V4c-3 0-7 0-10 2v14"/></svg>Read the docs</a>
         </div>
       </div>
-      <div class="stage">
+      <div class="stage" id="demo">
         <svg class="waves" viewBox="0 0 1600 700" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <linearGradient id="wave-ink" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -46,10 +106,10 @@
             </linearGradient>
           </defs>
         </svg>
-        <section id="preview" aria-label="Interactive Wisp app preview" hidden>
+        <section id="preview" aria-label="Interactive Wisp preview with simulated data" data-nosnippet hidden>
           <div class="window-head">
             <img src="wisp.svg" width="21" height="21" alt="">Wisp
-            <span>Interactive preview</span>
+            <span>Simulated dashboard</span>
             <svg viewBox="0 0 100 16" width="100" height="16" stroke="currentColor" fill="none" aria-hidden="true"><path d="M1 8h11M45 3h10v10H45zM89 3l10 10M99 3 89 13"/></svg>
           </div>
           <div class="window-body">
@@ -60,7 +120,7 @@
         </section>
         <noscript><p>Enable JavaScript for the interactive app preview, or <a href="docs.html#desktop">explore the desktop guide</a>.</p></noscript>
       </div>
-      <p class="caption">Sample data only. Try the sidebar or stop the engine in this preview.</p>
+      <p class="caption">Try the sidebar or stop the simulated engine. For real memory and startup figures, see the <a href="benchmarks.html">Wisp benchmarks</a>.</p>
     </section>
 
     <section class="block split wrap" id="features" aria-labelledby="workflow">
@@ -70,7 +130,7 @@
         <p>Run a Compose project from PowerShell. Watch its containers in Wisp. Close the window and the project keeps running.</p>
         <a href="docs.html#desktop">Explore the desktop app <span aria-hidden="true">→</span></a>
       </div>
-      <div class="terminal">
+      <div class="terminal" data-nosnippet>
         <div>PowerShell <span>Example</span></div>
         <pre><code><b>PS&gt;</b> wisp start
 <b>PS&gt;</b> docker --context wisp compose up -d
@@ -91,7 +151,7 @@ shop-web-1   web      Up 3 seconds
         <article>
           <h3>6.5 MiB</h3>
           <p>Memory used by the tray daemon with the engine stopped on our test PC. Your results may vary.</p>
-          <a href="docs.html#performance">See measurements →</a>
+          <a href="benchmarks.html">See measurements →</a>
         </article>
         <article>
           <h3>5 min</h3>
@@ -105,6 +165,20 @@ shop-web-1   web      Up 3 seconds
         </article>
       </div>
     </section>
+    <section class="block split wrap" id="guides" aria-labelledby="guide-title">
+      <div>
+        <p class="kicker">Windows guides</p>
+        <h2 id="guide-title">Trying Wisp?</h2>
+        <p>Start with a test container. You can try Wisp without changing which engine your other Docker commands use.</p>
+      </div>
+      <nav class="guides" aria-label="Wisp guides">
+        <a href="docker-without-desktop.html">Run Docker without Docker Desktop</a>
+        <a href="wisp-vs-docker-desktop.html">Compare Wisp and Docker Desktop</a>
+        <a href="benchmarks.html">Check memory use and startup time</a>
+        <a href="compose-and-buildx.html">Run a Compose project and build an image</a>
+        <a href="migrate-from-docker-desktop.html">Plan a migration from Docker Desktop</a>
+      </nav>
+    </section>
     <section class="block split wrap" id="faq" aria-labelledby="questions">
       <div>
         <p class="kicker">FAQ</p>
@@ -113,6 +187,10 @@ shop-web-1   web      Up 3 seconds
       </div>
       <div>
         <details open>
+          <summary>What is Wisp?</summary>
+          <p>Wisp is an independent, open-source alternative to Docker Desktop for Windows x64. It runs the Moby engine in its own WSL 2 distribution. A small Rust tray daemon starts the engine on demand and can stop it after five idle minutes.</p>
+        </details>
+        <details>
           <summary>Is Wisp ready for production?</summary>
           <p>Wisp is a work in progress with no stable release yet. Use a disposable environment at your own discretion and risk. Back up important data first. <a href="docs.html#start">Build from source</a>.</p>
         </details>
@@ -125,8 +203,8 @@ shop-web-1   web      Up 3 seconds
           <p>No. Wisp runs Moby inside WSL 2 and bundles the Docker CLI, Compose and Buildx. You can also <a href="docs.html#migrate">test it alongside Docker Desktop</a>.</p>
         </details>
         <details>
-          <summary>Is Wisp open source?</summary>
-          <p>Yes. Wisp uses the GNU GPL version 3 or later with an <a href="https://github.com/arellak/Wisp/blob/main/NOTICE">attribution requirement</a>. Wisp is independent of Docker, Inc.</p>
+          <summary>Is Wisp free and open source?</summary>
+          <p>Yes. Wisp is free to use and its source is available under the GNU GPL version 3 or later with an <a href="https://github.com/arellak/Wisp/blob/main/NOTICE">attribution requirement</a>. Wisp is independent of Docker, Inc.</p>
         </details>
       </div>
     </section>

@@ -1,25 +1,36 @@
 # Wisp website
 
-Open [index.html](index.html) directly in a modern browser. [docs.html](docs.html) is the searchable user guide. No build, package installation, backend or API credentials are required.
+Open [index.html](index.html) directly in a modern browser. [docs.html](docs.html) is the searchable user guide. The homepage also links to individual guides for the first container, comparison, benchmarks, Compose and migration. No build, package installation, backend or API credentials are required.
 
-For a static host, publish this directory together, preserving the filenames. All asset and page links are relative, including links between the homepage and guide. Hosting in a subdirectory works. GitHub links leave the site when clicked.
+## Static hosting
+
+Publish the contents of this directory at the root of `https://wisp-stack.org/`, preserving the filenames. The host should serve `index.html` at `/` and return the actual HTML files at their `.html` paths. Serve missing files with HTTP 404. The README is only for maintainers.
+
+- Use HTTPS and choose the apex domain as the preferred host. Where available, configure the static host to redirect HTTP, `www` and an explicit `/index.html` to their canonical URLs. Preserve the other page paths. Internal links stay relative for offline use and subdirectory previews.
+- Serve [robots.txt](robots.txt), [sitemap.xml](sitemap.xml) and [llms.txt](llms.txt) at the domain root. The robots policy allows public crawling, including search and AI crawlers. It sets no separate training restrictions. The optional Markdown index in `llms.txt` describes the project and points to sources.
+- Once DNS and TLS are working, check that the host allows public requests for each sitemap URL and [the share image](wisp-social.png). Check for unintended `X-Robots-Tag` headers or bot challenges. Submit the sitemap to verified search consoles and check representative URLs. Local tests cannot establish indexing.
 
 ## How it works
 
 - `site.css` and `site.js` define the shared appearance, navigation styles and color mode. The site stores only the theme preference in browser storage when available. Browsers can isolate storage between local files.
 - `preview.css` and `preview.js` draw the homepage illustration and interactive app preview. All state is fictional and resets on reload. The controls never connect to Wisp, Docker or WSL.
-- `docs.html` holds the entire guide. `docs.css` and `docs.js` add responsive navigation, in-page topic search and clipboard controls where supported. The text and topic links also work without scripts.
+- `docs.html` holds the complete reference. The focused guides share `docs.css` and `docs.js` for responsive navigation, in-page topic search and clipboard controls where supported. The text and topic links also work without scripts.
 - `wisp.svg` is the app mark from `crates/wisp-gui/ui/assets/`. The sidebar paths follow `crates/wisp-gui/ui/components/icon.slint`.
 
 ## Updating the site
 
-Keep the shared navigation and footer in both HTML pages aligned. Add a link under `#topics` for each new documentation section, using its unique ID. Search indexes the linked sections automatically. When release status or commands change, check the repository README, `docs/guide/`, `docs/install.md`, `docs/config.md`, `docs/benchmarks.md` and `crates/wisp-cli/src/cli.rs` before updating examples.
+Keep navigation and footers aligned across all HTML pages. Add a link under `#topics` for each new documentation section, using its unique ID. Search indexes the linked sections automatically. Preserve existing fragment IDs for incoming links.
+
+Give each new guide its own title, description, canonical URL, Open Graph and Twitter card tags and JSON-LD. Use the same HTTPS URL in the sitemap, `llms.txt` and page metadata. Link the guide from the homepage and reference. The 1200 × 630 PNG social card uses the site wordmark, heading and wave decoration. Keep simulated dashboard numbers inside the `data-nosnippet` section.
+
+When release status, commands or benchmarks change, check the repository README, `docs/guide/`, `docs/install.md`, `docs/config.md`, `docs/benchmarks.md` and `crates/wisp-cli/src/cli.rs`. Update the site copy, metadata and `llms.txt` together. Keep measurement dates, test conditions and links to the original results.
 
 ## Smoke test
 
-1. Open both pages offline. Check that the local icon and styles load and no external requests are attempted.
+1. Open every page offline. Check that the local icon and styles load and no external requests are attempted.
 2. Visit all sidebar pages. Stop and start one sample container and the simulated engine. Check that status and counts agree. Reload to reset the sample.
 3. Switch themes, follow both homepage actions and navigate with the keyboard. In the guide search for `idle_timeout`, press Enter to open a matching section and clear the search. Check a command copy control where available.
 4. Repeat at a narrow width, with reduced motion and with scripts disabled. The guide and links should remain readable.
+5. Check every local link and fragment, unique titles and descriptions, and one H1 per page. Parse the XML sitemap and each JSON-LD block. Verify the set of canonical URLs matches all HTML pages, using the root URL for the homepage.
 
 Based on Wisp by arellak (https://github.com/arellak/Wisp). See the repository LICENSE and NOTICE for distribution terms.

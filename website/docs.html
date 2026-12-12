@@ -4,12 +4,59 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="wisp.svg">
+  <link rel="describedby" href="llms.txt" type="text/plain">
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
   <link rel="stylesheet" href="docs.css">
   <script src="docs.js" defer></script>
-  <title>Wisp docs · Getting started and reference</title>
-  <meta name="description" content="Build Wisp, start your first container, manage Docker contexts, tune WSL resources and troubleshoot common problems on Windows.">
+  <title>Wisp Docs – Windows Setup, Docker CLI and WSL 2 Reference</title>
+  <meta name="description" content="Build Wisp from source, run Linux containers, configure Docker contexts, manage WSL 2 resources and troubleshoot common problems on Windows.">
+  <link rel="canonical" href="https://wisp-stack.org/docs.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Wisp">
+  <meta property="og:url" content="https://wisp-stack.org/docs.html">
+  <meta property="og:title" content="Wisp Docs – Windows Setup, Docker CLI and WSL 2 Reference">
+  <meta property="og:description" content="Build Wisp from source, run Linux containers, configure Docker contexts, manage WSL 2 resources and troubleshoot common problems on Windows.">
+  <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wisp Docs – Windows Setup, Docker CLI and WSL 2 Reference">
+  <meta name="twitter:description" content="Build Wisp from source, run Linux containers, configure Docker contexts, manage WSL 2 resources and troubleshoot common problems on Windows.">
+  <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta name="twitter:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://wisp-stack.org/docs.html#article",
+        "url": "https://wisp-stack.org/docs.html",
+        "headline": "Wisp Docs – Windows Setup, Docker CLI and WSL 2 Reference",
+        "description": "Build Wisp from source, run Linux containers, configure Docker contexts, manage WSL 2 resources and troubleshoot common problems on Windows.",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@id": "https://wisp-stack.org/#website"
+        },
+        "about": {
+          "@type": "SoftwareApplication",
+          "@id": "https://wisp-stack.org/#software",
+          "name": "Wisp",
+          "url": "https://wisp-stack.org/"
+        },
+        "image": "https://wisp-stack.org/wisp-social.png",
+        "author": {
+          "@type": "Person",
+          "name": "arellak",
+          "url": "https://github.com/arellak"
+        }
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -18,6 +65,7 @@
       <a class="brand" href="index.html"><img src="wisp.svg" width="36" height="36" alt="">Wisp</a>
       <a href="index.html#features" class="extra">Features</a>
       <a href="docs.html" aria-current="page">Docs</a>
+      <a href="wisp-vs-docker-desktop.html" class="extra">Compare</a>
       <a href="index.html#faq" class="extra">FAQ</a>
       <button class="theme" type="button" aria-label="Switch to light mode" hidden></button>
       <a class="github" href="https://github.com/arellak/Wisp" aria-label="Wisp on GitHub">
@@ -70,6 +118,13 @@
         <p class="lead">Run Linux containers from Windows. Wisp uses a dedicated WSL 2 distribution, the Moby engine, a native app and a small tray daemon.</p>
         <aside><strong>Work in progress.</strong> There is no stable release yet. Development builds may change settings or lose data. Use Wisp at your own discretion and risk in a disposable environment. Keep backups and avoid production workloads.</aside>
         <p>New to Wisp? <a href="#start">Build the app</a> and <a href="#first">run a test container</a>. Already using Docker Desktop? Check the <a href="#migrate">migration guide</a> before switching. For automation, see the <a href="#cli">CLI reference</a>.</p>
+        <nav class="guides" aria-label="Practical guides">
+          <a href="docker-without-desktop.html">Run Docker without Docker Desktop on Windows</a>
+          <a href="wisp-vs-docker-desktop.html">Wisp vs Docker Desktop</a>
+          <a href="benchmarks.html">Memory and startup benchmarks</a>
+          <a href="compose-and-buildx.html">Compose and Buildx walkthrough</a>
+          <a href="migrate-from-docker-desktop.html">Migration checklist</a>
+        </nav>
       </section>
 
       <section id="start">
@@ -128,6 +183,7 @@ wisp doctor</code></pre>
 
       <section id="context">
         <h2>Docker contexts</h2>
+        <p>Docker Desktop can reset the selected context when it starts or quits. If containers appear to be missing, check the selection before recreating them.</p>
         <p>A context selects the engine a Docker command reaches. Wisp normally manages its own <code>wisp</code> context. Check where commands go before creating or removing anything.</p>
         <pre><code>docker context ls
 wisp context show
@@ -138,6 +194,7 @@ docker --context wisp ps</code></pre>
 
       <section id="compose">
         <h2>Compose and builds</h2>
+        <p>For a self-contained example, <a href="compose-and-buildx.html">run a local web server and build an image</a>.</p>
         <p>In a directory with a trusted <code>compose.yaml</code>, check the resolved configuration locally before starting the project. Its output can contain secret values.</p>
         <pre><code>docker --context wisp compose config
 docker --context wisp compose up -d
@@ -149,6 +206,7 @@ docker --context wisp compose logs --tail 50</code></pre>
 
       <section id="migrate">
         <h2>Migration from Docker Desktop</h2>
+        <p>Use the <a href="migrate-from-docker-desktop.html">migration checklist</a> to verify the copy before switching contexts.</p>
         <aside><strong>Keep the original data.</strong> Make independent backups first. Test restores and compare application data before removing any source. Avoid upgrading Docker Desktop before the copy, as its storage backend may change.</aside>
         <ol>
           <li>Ensure Docker Desktop is running Linux containers. Leave its engine available, stop workloads writing to volumes and check free space. Both engines can compete for memory, networking and published ports.</li>
@@ -157,7 +215,7 @@ docker --context wisp compose logs --tail 50</code></pre>
           <li>Check the summary and any failures. Review the risks below before retrying. Avoid <code>--overwrite</code> unless you intend to replace existing target data.</li>
           <li>Recreate Compose projects from their files. Check port availability and volume names. Log in to registries again as needed. Review <code>wisp context show</code> before switching.</li>
         </ol>
-        <aside><strong>Known migration risks.</strong> After a <a href="https://github.com/arellak/Wisp/issues/177">failed overwrite</a>, back up the target and review a fresh dry run before retrying. Compare image IDs when <a href="https://github.com/arellak/Wisp/issues/178">tags overlap</a>. Stop writers before using the <a href="https://github.com/arellak/Wisp/issues/186">volume migration wizard</a>. If you <a href="https://github.com/arellak/Wisp/issues/187">moved the engine disk</a>, check free space on its current drive.</aside>
+        <aside><strong>Checks for older builds.</strong> After a <a href="https://github.com/arellak/Wisp/issues/177">failed overwrite</a>, back up the target and review a fresh dry run before retrying. Compare image IDs when <a href="https://github.com/arellak/Wisp/issues/178">tags overlap</a>. Stop writers before using the <a href="https://github.com/arellak/Wisp/issues/186">volume migration wizard</a>. If you <a href="https://github.com/arellak/Wisp/issues/187">moved the engine disk</a>, check free space on its current drive.</aside>
         <h3>What needs special attention?</h3>
         <p><code>--container &lt;name&gt;</code> or <code>--containers</code> opts into recreating standalone containers in the stopped state. Verify their images and mounts. Copy files from writable layers separately. Networks, build cache and registry credentials need separate handling.</p>
         <p>Volumes in active use are skipped by default to avoid inconsistent copies. Recreated containers can bring their anonymous volumes. Add <code>--include-anonymous</code> to include other anonymous volumes. Check every data directory before relying on a copy, especially with older builds.</p>
@@ -303,6 +361,7 @@ wisp logs --since 10m</code></pre>
 
       <section id="performance">
         <h2>Benchmarks</h2>
+        <p>See <a href="benchmarks.html">Wisp memory and startup benchmarks</a> for the test machine, engine memory and measurement boundaries.</p>
         <p>These are medians from three runs on one Windows PC recorded in the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md">repository benchmarks</a>. They describe that setup and build. Hardware, disk cache, WSL workloads and later builds can change the results.</p>
         <table>
           <thead><tr><th>Measurement</th><th>Observed</th></tr></thead>
