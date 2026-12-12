@@ -518,7 +518,8 @@ async fn prune_run_tag_and_inspect_report_back() {
                 tag: "1".to_owned(),
             })
             .await;
-            h.send(Request::InspectImage("sha256:1".to_owned())).await;
+            h.send(Request::InspectImage("sha256:1".to_owned(), 42))
+                .await;
             assert_eq!(
                 h.api.calls(),
                 [
@@ -541,6 +542,7 @@ async fn prune_run_tag_and_inspect_report_back() {
                     },
                     ActionUpdate::ImageDetail(
                         "sha256:1".to_owned(),
+                        42,
                         Ok(ImageDetail {
                             id: "sha256:1".to_owned(),
                             ..ImageDetail::default()

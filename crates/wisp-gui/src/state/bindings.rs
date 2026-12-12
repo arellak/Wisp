@@ -353,7 +353,9 @@ pub fn bind_actions(app: &AppWindow, requests: &Requests) {
             return;
         };
         app.global::<ui::ImageReportState>().invoke_close();
+        let generation = app.get_image_detail().generation.wrapping_add(1);
         app.set_image_detail(ui::ImageDetail {
+            generation,
             reference: image.reference().into(),
             id: image.id.as_str().into(),
             loading: true,
@@ -362,6 +364,6 @@ pub fn bind_actions(app: &AppWindow, requests: &Requests) {
             labels: ModelRc::default(),
             containers: ModelRc::from(Rc::new(VecModel::from(users))),
         });
-        send(Request::InspectImage(image.id.to_string()));
+        send(Request::InspectImage(image.id.to_string(), generation));
     });
 }
