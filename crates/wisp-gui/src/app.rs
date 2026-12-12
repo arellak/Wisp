@@ -121,6 +121,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     if let Some(page) = options.page {
         app.set_page(navigation::ui_page(page));
     }
+    let registries = crate::state::registry::bind(&app);
     let tty = crate::state::terminal::bind(&app);
     let files = crate::state::files::bind(&app, context.downloads_dir.clone());
     let closing = watch_close(&app);
@@ -143,6 +144,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             commands: commands.clone(),
             ipc: command_receiver,
             requests,
+            registries,
             detail: detail_commands,
             files,
             tty,
@@ -261,6 +263,7 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
 struct Channels {
     commands: UnboundedSender<Command>,
     ipc: UnboundedReceiver<Command>,
+    registries: tokio::sync::mpsc::Receiver<crate::state::registry::Job>,
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     files: UnboundedReceiver<crate::state::files::Job>,
@@ -318,6 +321,7 @@ fn spawn_services(
     let Channels {
         commands: trim,
         ipc: receiver,
+        registries,
         requests,
         detail,
         files,
@@ -326,6 +330,7 @@ fn spawn_services(
         troubleshoot: troubleshoot_commands,
         builds,
     } = channels;
+    let registry = crate::services::registry::Client::new(&target.paths, docker_pipe);
     let buildx = crate::services::builds::Buildx::new(&target.paths, docker_pipe, TokioRunner);
     let prune = trim.clone();
     thread::Builder::new()
@@ -372,6 +377,7 @@ fn spawn_services(
                 };
                 tokio::join!(
                     ipc::run(options, receiver, ipc_sink),
+                    crate::state::registry::run(registry, registries),
                     feed,
                     actions,
                     details,

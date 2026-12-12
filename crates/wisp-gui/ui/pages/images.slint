@@ -8,13 +8,14 @@ import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
 import { ImageToolbar } from "../components/image-toolbar.slint";
 import { PruneDialog } from "../components/prune-dialog.slint";
 import { PullDialog } from "../components/pull-dialog.slint";
+import { RegistryDialog } from "../components/registry-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { RunDialog } from "../components/run-dialog.slint";
 import { TableKeys } from "../components/table-keys.slint";
 import { TagDialog } from "../components/tag-dialog.slint";
 
-export enum ImageDialog { none, pull, run, tag, prune, remove, details }
+export enum ImageDialog { none, pull, run, tag, prune, remove, details, registries }
 
 export component ImagesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -79,6 +80,7 @@ export component ImagesPage inherits Rectangle {
             selection: root.selection;
             filter: root.filter;
             engine: root.engine;
+            registries => { root.dialog = ImageDialog.registries; }
             pull => {
                 root.dialog = ImageDialog.pull;
             }
@@ -162,6 +164,11 @@ export component ImagesPage inherits Rectangle {
         }
     }
 
+    if root.dialog == ImageDialog.registries: RegistryDialog {
+        width: parent.width;
+        height: parent.height;
+        closed => { root.dialog = ImageDialog.none; }
+    }
     if root.dialog == ImageDialog.pull: PullDialog {
         width: parent.width;
         height: parent.height;

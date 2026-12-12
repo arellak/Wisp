@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod docker;
 pub mod folder;
 pub mod ipc;
+pub(crate) mod registry;
 pub mod terminal;
 pub mod troubleshoot;
 
