@@ -244,6 +244,7 @@ fn run_form(form: &ui::RunForm) -> RunForm {
         ports: form.ports.to_string(),
         env: form.env.to_string(),
         volumes: form.volumes.to_string(),
+        gpu: form.gpu.to_string(),
         restart: restart(form.restart),
     }
 }

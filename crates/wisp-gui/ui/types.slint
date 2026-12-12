@@ -186,6 +186,7 @@ export struct PullTarget {
 export enum RestartChoice { no, always, unless-stopped, on-failure }
 
 export struct RunForm {
+    gpu: string,
     image: string,
     name: string,
     ports: string,

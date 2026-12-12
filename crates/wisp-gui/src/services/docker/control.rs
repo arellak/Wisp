@@ -102,9 +102,16 @@ impl RestartPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvidiaGpu {
+    All,
+    Index(u32),
+}
+
 /// What `docker run -d` sends for the flags the Run dialog offers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunSpec {
+    pub gpu: Option<NvidiaGpu>,
     pub image: String,
     pub name: Option<String>,
     pub ports: Vec<PortSpec>,

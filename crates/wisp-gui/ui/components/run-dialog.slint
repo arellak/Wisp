@@ -22,14 +22,19 @@ export component RunDialog inherits Dialog {
         root.closed();
     }
 
-    TextField {
-        label: "Container name";
-        placeholder: "Optional; Docker picks one otherwise";
-        init => {
-            self.focus();
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        TextField {
+            label: "Container name";
+            placeholder: "Optional";
+            init => { self.focus(); }
+            edited(text) => { root.form.name = text; }
         }
-        edited(text) => {
-            root.form.name = text;
+        TextField {
+            label: "NVIDIA GPU";
+            placeholder: "None";
+            hint: "all or an index · requires NVIDIA runtime";
+            edited(text) => { root.form.gpu = text; }
         }
     }
     HorizontalLayout {

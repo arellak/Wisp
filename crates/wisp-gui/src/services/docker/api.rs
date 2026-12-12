@@ -7,6 +7,10 @@ use crate::state::resources::{Container, Image, Network, Snapshot, Volume};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    #[error(
+        "GPU access requires a Linux engine with the NVIDIA container runtime. Clear NVIDIA GPU to run without it. Wisp does not bundle this runtime."
+    )]
+    NoNvidiaRuntime,
     #[error(transparent)]
     Docker(#[from] bollard::errors::Error),
     #[error("the Docker events stream ended")]

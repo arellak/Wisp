@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use bollard::{
     models::{
-        ContainerCreateBody, CreateImageInfo, HostConfig, PortBinding, RestartPolicy as Restart,
-        RestartPolicyNameEnum,
+        ContainerCreateBody, CreateImageInfo, DeviceRequest, HostConfig, PortBinding,
+        RestartPolicy as Restart, RestartPolicyNameEnum,
     },
     query_parameters::{
         CreateContainerOptionsBuilder, CreateImageOptionsBuilder, PruneImagesOptionsBuilder,
@@ -18,8 +18,8 @@ use super::{
     BollardApi,
     api::ApiError,
     control::{
-        ContainerOp, DockerControl, ImageDetail, ImageLayer, PruneReport, PruneScope, PullMessage,
-        PullStream, RestartPolicy, RunSpec,
+        ContainerOp, DockerControl, ImageDetail, ImageLayer, NvidiaGpu, PruneReport, PruneScope,
+        PullMessage, PullStream, RestartPolicy, RunSpec,
     },
 };
 
@@ -94,6 +94,12 @@ impl DockerControl for BollardApi {
     }
 
     async fn run(&self, spec: &RunSpec) -> Result<String, ApiError> {
+        if spec.gpu.is_some() {
+            let info = self.docker.info().await?;
+            if !has_nvidia_runtime(&info) {
+                return Err(ApiError::NoNvidiaRuntime);
+            }
+        }
         debug!(image = %spec.image, "Docker API: create and start a container");
         let mut options = CreateContainerOptionsBuilder::new();
         if let Some(name) = &spec.name {
@@ -159,6 +165,26 @@ fn restart_name(policy: RestartPolicy) -> RestartPolicyNameEnum {
     }
 }
 
+fn has_nvidia_runtime(info: &bollard::models::SystemInfo) -> bool {
+    info.os_type.as_deref() == Some("linux")
+        && info
+            .runtimes
+            .as_ref()
+            .is_some_and(|r| r.contains_key("nvidia"))
+}
+
+fn gpu_request(gpu: NvidiaGpu) -> DeviceRequest {
+    let mut request = DeviceRequest {
+        capabilities: Some(vec![vec!["gpu".into()]]),
+        ..DeviceRequest::default()
+    };
+    match gpu {
+        NvidiaGpu::All => request.count = Some(-1),
+        NvidiaGpu::Index(device) => request.device_ids = Some(vec![device.to_string()]),
+    }
+    request
+}
+
 /// The body `docker run -d` sends for the same flags (docker/cli `parse` in `opts.go`).
 pub fn create_body(spec: &RunSpec) -> ContainerCreateBody {
     let mut bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::new();
@@ -181,6 +207,8 @@ pub fn create_body(spec: &RunSpec) -> ContainerCreateBody {
         exposed_ports: (!exposed.is_empty()).then_some(exposed),
         volumes: some(&spec.volumes),
         host_config: Some(HostConfig {
+            runtime: spec.gpu.map(|_| "nvidia".into()),
+            device_requests: spec.gpu.map(|gpu| vec![gpu_request(gpu)]),
             binds: some(&spec.binds),
             port_bindings: (!bindings.is_empty()).then_some(bindings),
             restart_policy: Some(Restart {
@@ -201,8 +229,41 @@ mod tests {
     use crate::services::docker::control::{PortProtocol, PortSpec};
 
     #[test]
+    fn gpu_needs_an_explicit_request_and_a_linux_runtime() {
+        let mut info = bollard::models::SystemInfo {
+            os_type: Some("linux".into()),
+            ..Default::default()
+        };
+        assert!(!has_nvidia_runtime(&info));
+        info.runtimes = Some(HashMap::from([("nvidia".into(), Default::default())]));
+        assert!(has_nvidia_runtime(&info));
+        info.os_type = Some("windows".into());
+        assert!(!has_nvidia_runtime(&info));
+        let host = |gpu| {
+            create_body(&RunSpec {
+                gpu,
+                ..Default::default()
+            })
+            .host_config
+            .unwrap()
+        };
+        assert!(host(None).device_requests.is_none());
+        assert!(host(None).runtime.is_none());
+        let all = host(Some(NvidiaGpu::All));
+        assert_eq!(all.runtime.as_deref(), Some("nvidia"));
+        let request = &all.device_requests.unwrap()[0];
+        assert_eq!(request.count, Some(-1));
+        assert!(request.device_ids.is_none());
+        let one = host(Some(NvidiaGpu::Index(2)));
+        let request = &one.device_requests.unwrap()[0];
+        assert_eq!(request.count, None);
+        assert_eq!(request.device_ids.as_ref().unwrap(), &["2"]);
+    }
+
+    #[test]
     fn the_body_matches_what_the_cli_sends() {
         let spec = RunSpec {
+            gpu: None,
             image: "nginx:1.27".to_owned(),
             name: Some("web".to_owned()),
             ports: vec![
