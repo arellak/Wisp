@@ -124,6 +124,7 @@ pub fn detail_sections(
         Section::new("Overview", overview, ""),
         Section::counted("Containers", containers, "No container uses this volume."),
         Section::counted("Labels", detail.labels.clone(), "No labels."),
+        Section::new("Files", Vec::new(), ""),
     ]
 }
 
@@ -417,7 +418,10 @@ mod tests {
             &users,
         );
         let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Overview", "Containers (1)", "Labels (1)"]);
+        assert_eq!(
+            titles,
+            ["Overview", "Containers (1)", "Labels (1)", "Files"],
+        );
         assert!(
             sections[0]
                 .items

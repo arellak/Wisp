@@ -97,22 +97,7 @@ impl Files {
             } else {
                 path
             };
-            let mut chunks =
-                docker.download_from_container(&id, Some(DownloadFromContainerOptions { path }));
-            let runtime = Handle::current();
-            let mut pending = Bytes::new();
-            // The async runtime continues servicing the GUI while tar reads on this worker.
-            let reader = Reader(|buf: &mut [u8]| {
-                while pending.is_empty() {
-                    let Some(chunk) = runtime.block_on(chunks.next()) else {
-                        return Ok(0);
-                    };
-                    pending = chunk.map_err(io::Error::other)?;
-                }
-                let n = buf.len().min(pending.len());
-                buf[..n].copy_from_slice(&pending.split_to(n));
-                Ok(n)
-            });
+            let reader = archive_reader(&docker, &id, path, None);
             let mut limited = reader.take(MAX_BYTES);
             let result = read_archive(&mut limited, action);
             if limited.limit() == 0 {
@@ -129,6 +114,38 @@ impl Files {
         }
         Ok(response)
     }
+}
+
+// Only call on a blocking worker, so the async runtime continues serving the GUI.
+pub(super) fn archive_reader<'a>(
+    docker: &'a Docker,
+    id: &'a str,
+    path: String,
+    deadline: Option<tokio::time::Instant>,
+) -> impl Read + 'a {
+    let mut chunks =
+        docker.download_from_container(id, Some(DownloadFromContainerOptions { path }));
+    let runtime = Handle::current();
+    let mut pending = Bytes::new();
+    Reader(move |buf: &mut [u8]| {
+        while pending.is_empty() {
+            let next = match deadline {
+                Some(at) => runtime
+                    .block_on(async { tokio::time::timeout_at(at, chunks.next()).await })
+                    .map_err(|_| {
+                        io::Error::new(io::ErrorKind::TimedOut, "Volume scan timed out")
+                    })?,
+                None => runtime.block_on(chunks.next()),
+            };
+            let Some(chunk) = next else {
+                return Ok(0);
+            };
+            pending = chunk.map_err(io::Error::other)?;
+        }
+        let n = buf.len().min(pending.len());
+        buf[..n].copy_from_slice(&pending.split_to(n));
+        Ok(n)
+    })
 }
 
 struct Reader<F>(F);

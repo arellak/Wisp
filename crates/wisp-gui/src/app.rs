@@ -487,6 +487,10 @@ struct Folders {
 /// Follows the visible page: only the dashboard keeps wispd's metrics sampler running, and
 /// the health checks run on the first visit to Troubleshoot.
 fn page_shown(app: &AppWindow, senders: &Senders, page: Page) {
+    let browser = app.global::<crate::ui::VolumeBrowserState>();
+    if page != Page::Volumes && !browser.get_volume().is_empty() {
+        browser.invoke_reset();
+    }
     let dashboard = page == Page::Dashboard;
     senders.command(Command::WatchMetrics(dashboard));
     if dashboard {
@@ -596,6 +600,37 @@ fn save_window(commands: &UnboundedSender<Command>, geometry: WindowGeometry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_volumes_resets_the_open_browser() {
+        use slint::platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let app = AppWindow::new().unwrap();
+        let browser = app.global::<crate::ui::VolumeBrowserState>();
+        browser.set_volume("data".into());
+        let reset = Rc::new(Cell::new(false));
+        let seen = reset.clone();
+        browser.on_reset(move || seen.set(true));
+        let (commands, _commands) = unbounded_channel();
+        let (troubleshoot, _checks) = unbounded_channel();
+        let senders = Senders {
+            commands,
+            troubleshoot,
+        };
+        page_shown(&app, &senders, Page::Volumes);
+        assert!(!reset.get());
+        page_shown(&app, &senders, Page::Networks);
+        assert!(reset.get());
+    }
 
     fn options(endpoint: Option<&str>, docker_pipe: &str, distro: &str) -> Options {
         Options {

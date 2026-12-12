@@ -8,6 +8,7 @@ import { Icons } from "icon.slint";
 import { KeyValueList } from "key-value-list.slint";
 import { Spinner } from "spinner.slint";
 import { Tabs } from "tabs.slint";
+import { VolumeBrowser } from "volume-browser.slint";
 
 export component ObjectDetailDialog inherits Dialog {
     in property <ObjectDetail> detail;
@@ -23,6 +24,7 @@ export component ObjectDetailDialog inherits Dialog {
     property <int> tab;
     property <bool> ready: !root.detail.loading && root.detail.error == "";
     property <bool> has-items: root.tab < root.detail.sections.length && root.detail.sections[root.tab].items.length > 0;
+    property <bool> files: root.show-explorer && root.ready && root.tab == root.detail.sections.length - 1;
 
     title: root.detail.title;
     description: root.detail.subtitle;
@@ -46,7 +48,8 @@ export component ObjectDetailDialog inherits Dialog {
             title: "Cannot read the details";
             message: root.detail.error;
         }
-        if root.ready && !root.has-items: EmptyState {
+        if root.files: VolumeBrowser { }
+        if root.ready && !root.files && !root.has-items: EmptyState {
             icon: root.icon;
             title: root.tab < root.detail.sections.length ? root.detail.sections[root.tab].empty : "";
         }

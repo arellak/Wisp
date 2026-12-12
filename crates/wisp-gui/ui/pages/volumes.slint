@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { ButtonKind, ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, VolumeRow } from "../types.slint";
+import { VolumeBrowserState } from "../globals/volume-browser.slint";
 import { VolumeState } from "../globals/volume-state.slint";
 import { VolumeBackups } from "../components/volume-backups.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
@@ -41,6 +42,12 @@ export component VolumesPage inherits Rectangle {
     function details() {
         VolumeState.inspect();
         root.dialog = VolumeDialog.details;
+    }
+
+    changed dialog => {
+        if root.dialog != VolumeDialog.details {
+            VolumeBrowserState.reset();
+        }
     }
 
     ResourcePage {

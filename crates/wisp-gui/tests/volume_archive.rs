@@ -386,6 +386,35 @@ async fn tc1_a_helper_image_with_volumes_leaves_no_anonymous_volume() {
 }
 
 #[tokio::test]
+async fn browsing_mounts_read_only_and_releases_helpers_on_success_and_failure() {
+    let engine = FakeEngine::start(State {
+        volumes: vec![FakeVolume {
+            tar: EMPTY_TAR.to_vec(),
+            ..data_volume()
+        }],
+        ..State::default()
+    })
+    .await;
+    let archive = engine.archive();
+    assert!(archive.contents("missing").await.is_err());
+    let view = archive.contents("data").await.unwrap();
+    assert!(view.entries[0].children.is_empty());
+    engine.with(|state| {
+        assert_eq!(state.volumes.len(), 1);
+        assert_eq!(state.volumes[0].tar, EMPTY_TAR);
+        assert!(state.images.is_empty() && state.containers.is_empty());
+        state.fail_archive = true;
+    });
+    assert!(archive.contents("data").await.is_err());
+    engine.with(|state| {
+        assert_eq!(state.mount_read_only, [true, true]);
+        assert!(state.images.is_empty() && state.containers.is_empty());
+        assert_eq!(state.volumes.len(), 1);
+        assert_eq!(state.volumes[0].tar, EMPTY_TAR);
+    });
+}
+
+#[tokio::test]
 async fn explorer_uses_a_read_only_mount_and_releases_the_helper_even_on_failure() {
     let mut tar = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();

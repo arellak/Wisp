@@ -4,6 +4,8 @@
 //! into it. No process runs in the engine, and without `copyUIDGID` the daemon keeps the
 //! numeric owners and modes from the tar.
 
+pub mod contents;
+
 use std::{
     ffi::OsString,
     path::Path,
