@@ -68,6 +68,8 @@ pub enum Command {
     Migrate(Box<crate::migrate::MigrateArgs>),
     /// Stop the engine and wispd
     Shutdown,
+    /// Remove Wisp's engine distro, data, docker context, PATH entry and login entry; asks first
+    Uninstall(crate::uninstall::UninstallArgs),
 }
 
 #[derive(Debug, Args)]
@@ -300,6 +302,26 @@ mod tests {
                 Command::Diag(JsonArgs { json: true }),
             ));
         }
+    }
+
+    #[test]
+    fn uninstall_flags_parse() {
+        let cli = Cli::try_parse_from(["wisp", "uninstall", "--keep-data", "--yes"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Uninstall(crate::uninstall::UninstallArgs {
+                keep_data: true,
+                yes: true,
+            }),
+        ));
+        let cli = Cli::try_parse_from(["wisp", "uninstall"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Uninstall(crate::uninstall::UninstallArgs {
+                keep_data: false,
+                yes: false,
+            }),
+        ));
     }
 
     #[test]

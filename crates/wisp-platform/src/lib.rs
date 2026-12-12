@@ -6,8 +6,10 @@ pub mod host_path;
 #[cfg(windows)]
 pub mod hvsock;
 pub mod probe;
+pub mod registry;
 pub mod short_path;
 pub mod tray;
+pub mod user_path;
 pub mod vm_memory;
 pub mod wsl;
 

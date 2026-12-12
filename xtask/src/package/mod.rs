@@ -30,7 +30,8 @@ use third_party::{Pins, ThirdParty};
 use validate::Difference;
 use versions::InstallerVersions;
 use wix::WixToolset;
-use wxs::{MsiVersion, UPGRADE_CODE};
+use wxs::MsiVersion;
+pub(crate) use wxs::UPGRADE_CODE;
 
 #[derive(clap::Args)]
 pub struct PackageArgs {

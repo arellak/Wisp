@@ -39,6 +39,14 @@ pub struct ContextMetadata {
     /// Set on contexts that Wisp created or adopted. The docker CLI keeps unknown metadata.
     #[serde(rename = "WispManaged", default, skip_serializing_if = "is_false")]
     pub wisp_managed: bool,
+    /// The context that was current before `wisp context use` chose this one; uninstalling
+    /// Wisp switches back to it (GH-61).
+    #[serde(
+        rename = "WispPreviousContext",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub previous_context: Option<String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -141,6 +149,7 @@ pub fn ensure_context(
                 metadata: ContextMetadata {
                     description: Some(description.to_owned()),
                     wisp_managed: true,
+                    previous_context: None,
                     other: Map::new(),
                 },
                 endpoints: Endpoints {
@@ -194,6 +203,44 @@ pub fn ensure_context(
     };
     write_atomic_checked(&path, &bytes, expected, || Ok(()))?;
     Ok(outcome)
+}
+
+/// Notes `previous` on a context that Wisp manages. Other contexts are never changed;
+/// `false` when nothing was written.
+pub fn remember_previous(
+    config_dir: &Path,
+    name: &str,
+    previous: &str,
+) -> Result<bool, ContextError> {
+    let path = meta_path(config_dir, name);
+    let Some((bytes, mut meta)) = read_context_bytes(&path)? else {
+        return Ok(false);
+    };
+    if !meta.metadata.wisp_managed || meta.metadata.previous_context.as_deref() == Some(previous) {
+        return Ok(false);
+    }
+    meta.metadata.previous_context = Some(previous.to_owned());
+    let updated = serde_json::to_vec(&meta).map_err(|source| ContextError::Encode {
+        path: path.clone(),
+        source,
+    })?;
+    write_atomic_checked(&path, &updated, Expected::Bytes(&bytes), || Ok(()))?;
+    Ok(true)
+}
+
+/// Deletes the context's `meta.json` and its directory when that is empty then; `false` when
+/// there was none.
+pub fn remove_context(config_dir: &Path, name: &str) -> Result<bool, ContextError> {
+    let path = meta_path(config_dir, name);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(ContextError::Write { path, source }),
+    }
+    if let Some(dir) = path.parent() {
+        fs::remove_dir(dir).ok();
+    }
+    Ok(true)
 }
 
 /// Every stored context, in any directory depth below `contexts/meta` like the docker CLI

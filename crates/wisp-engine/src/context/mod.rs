@@ -2,8 +2,10 @@
 //! placement of the bundled CLI plugins. Every function takes the docker config directory,
 //! so callers decide between `DOCKER_CONFIG`, `%USERPROFILE%\.docker` and a test directory.
 
+mod cleanup;
 mod config_file;
 mod fs_util;
+mod installed;
 mod meta;
 mod plugins;
 
@@ -14,7 +16,14 @@ use std::{
 
 use wisp_core::{ErrorCode, HasErrorCode};
 
+pub use cleanup::{
+    ContextCleanup, CurrentChange, WispContextState, remove_plugin_dir, remove_wisp_context,
+};
 pub use config_file::{CONFIG_FILE, ConfigFile, DockerConfig, SaveOutcome, UPDATE_ATTEMPTS};
+pub use installed::{
+    PLUGIN_RECORD_FILE, PluginCleanup, PluginRecord, RecordedPlugin, record_installed,
+    remove_installed_plugins,
+};
 pub use meta::{
     ContextMeta, ContextMetadata, DockerEndpoint, Endpoints, EnsureOutcome, META_FILE, context_id,
     meta_path,
@@ -22,7 +31,7 @@ pub use meta::{
 pub use plugins::{
     BundledPlugin, DEFAULT_PROBE_TIMEOUT, KeptPlugin, MetadataProbe, PluginDir, PluginDirKind,
     PluginPlan, PluginProbe, PluginReport, PluginVersion, bundled_plugins, configure_plugins,
-    default_system_plugin_dirs, plan_plugins, plugin_dirs, plugin_file_name,
+    default_system_plugin_dirs, plan_plugins, plugin_dirs, plugin_file_name, user_plugin_dir,
 };
 
 pub const WISP_CONTEXT: &str = "wisp";
@@ -220,6 +229,14 @@ pub fn use_context(
         config.current_context = (name != DEFAULT_CONTEXT).then(|| name.to_owned());
         Ok((previous, resolve_context(config, env)))
     })?;
+    if name == WISP_CONTEXT {
+        let before = previous.as_deref().unwrap_or(DEFAULT_CONTEXT);
+        if before != WISP_CONTEXT
+            && let Err(e) = meta::remember_previous(config_dir, WISP_CONTEXT, before)
+        {
+            tracing::warn!(error = %e, "cannot note the previous docker context");
+        }
+    }
     Ok(UseReport {
         previous,
         saved,

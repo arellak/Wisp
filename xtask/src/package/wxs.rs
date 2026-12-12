@@ -269,6 +269,8 @@ mod tests {
         assert!(main.contains("Wix4UtilCA_$(sys.BUILDARCHSHORT)"));
         assert!(!main.contains("Wix4UtilCA_X64"));
         assert!(main.contains("<ComponentGroupRef Id=\"WispFiles\" />"));
+        assert!(main.contains("uninstall --keep-data --yes\""));
+        assert!(main.contains("Condition=\"NOT WISP_REMOVE_DATA\""));
         for id in InstallDir::ALL.map(InstallDir::directory_id) {
             assert!(
                 main.contains(&format!("Id=\"{id}\"")),

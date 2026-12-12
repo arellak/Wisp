@@ -147,6 +147,10 @@ pub fn plugins(paths: &Paths) -> anyhow::Result<()> {
         &context::default_system_plugin_dirs(),
         &probe,
     )?;
+    context::record_installed(
+        &paths.state_dir().join(context::PLUGIN_RECORD_FILE),
+        &report.installed,
+    )?;
     print(&render_plugins(
         &wisp_dir,
         &bundled,

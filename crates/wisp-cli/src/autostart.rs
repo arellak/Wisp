@@ -16,9 +16,9 @@ use crate::{
 };
 
 #[cfg(windows)]
-const DAEMON_EXE: &str = "wispd.exe";
+pub(crate) const DAEMON_EXE: &str = "wispd.exe";
 #[cfg(not(windows))]
-const DAEMON_EXE: &str = "wispd";
+pub(crate) const DAEMON_EXE: &str = "wispd";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

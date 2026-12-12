@@ -6452,6 +6452,7 @@ dependencies = [
  "tempfile",
  "toml",
  "wisp-agent-proto",
+ "wisp-engine",
  "wisp-platform",
  "zip",
 ]

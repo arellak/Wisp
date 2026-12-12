@@ -104,58 +104,9 @@ impl Approval {
     }
 }
 
-/// A `Run` value as the registry holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunCommand {
-    /// `REG_SZ`, which Wisp writes.
-    Plain(String),
-    /// `REG_EXPAND_SZ`, as installers and hand edits write it, with `%NAME%` for environment
-    /// variables.
-    Expandable(String),
-}
-
-impl RunCommand {
-    pub fn raw(&self) -> &str {
-        match self {
-            Self::Plain(text) | Self::Expandable(text) => text,
-        }
-    }
-
-    /// The command Windows runs: `%NAME%` of an expandable value replaced as
-    /// `ExpandEnvironmentStrings` does, unknown names kept as they are.
-    pub fn expand(&self, lookup: impl Fn(&str) -> Option<String>) -> String {
-        match self {
-            Self::Plain(text) => text.clone(),
-            Self::Expandable(text) => expand_variables(text, lookup),
-        }
-    }
-}
-
-fn expand_variables(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('%') else {
-            rest = &rest[start..];
-            break;
-        };
-        match (end > 0).then(|| lookup(&after[..end])).flatten() {
-            Some(value) => {
-                out.push_str(&value);
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push('%');
-                out.push_str(&after[..end]);
-                rest = &after[end..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
+/// A `Run` value as the registry holds it: Wisp writes `REG_SZ`; installers and hand edits
+/// may write `REG_EXPAND_SZ`.
+pub use crate::registry::RegText as RunCommand;
 
 /// The per-user `Run` key and its `StartupApproved` state.
 pub trait RunKey: Send + Sync {

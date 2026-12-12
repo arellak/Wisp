@@ -107,6 +107,7 @@ Manual control:
 | `wisp stats` | Live CPU, memory, network and disk use of the engine and its containers |
 | `wisp logs` | wispd and engine logs; `--engine`, `--daemon`, `-f`, `--since 10m` |
 | `wisp version` | Versions of wisp and wispd |
+| `wisp uninstall` | Remove Wisp's distro, data, docker context, `PATH` entry and login entry; asks first, `--keep-data` keeps the engine data ([Uninstall](../install.md#uninstall)) |
 
 ## The tray icon
 

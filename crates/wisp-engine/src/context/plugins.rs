@@ -407,7 +407,7 @@ fn find_winner(dirs: &[&PluginDir], name: &str, probe: &dyn PluginProbe) -> Opti
     None
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         let normalize = |path: &Path| {
             path.to_string_lossy()

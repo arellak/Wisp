@@ -8,6 +8,7 @@ mod fetch_cli;
 mod integration;
 mod package;
 mod roadmap;
+mod uninstall_check;
 mod util;
 mod wsl;
 
@@ -37,6 +38,8 @@ enum Command {
     /// Build the per-user MSI into dist/ and validate it without installing it
     #[command(alias = "dist")]
     Package(package::PackageArgs),
+    /// Report the Wisp distro, registry entries, PATH entries and files an uninstall left; read-only
+    UninstallCheck(uninstall_check::UninstallCheckArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -48,5 +51,6 @@ fn main() -> anyhow::Result<()> {
         Command::FetchCli(args) => fetch_cli::run(args),
         Command::AgentAcceptance(args) => agent_acceptance::run(args),
         Command::Package(args) => package::run(args),
+        Command::UninstallCheck(args) => uninstall_check::run(args),
     }
 }

@@ -34,7 +34,7 @@ Compare the hash with the one in `Wisp-0.1.0-x64.msi.sha256` on the release page
 | License texts | `%LOCALAPPDATA%\Wisp`: `LICENSE.txt`, `NOTICE.txt`, `THIRD_PARTY_NOTICES.md` |
 | `PATH` | `%LOCALAPPDATA%\Wisp\bin` goes first in your **user** `PATH`. Windows puts the system `PATH` before the user `PATH`, so a Docker Desktop install in the system `PATH` still wins; `wisp doctor` tells you which `docker.exe` runs. |
 | Start Menu | A **Wisp** shortcut that opens the app (`wispd.exe --show`). |
-| Docker CLI plugins | `wisp context plugins` adds `%LOCALAPPDATA%\Wisp\bin\cli-plugins` to `cliPluginsExtraDirs` in `%USERPROFILE%\.docker\config.json`, after keeping a backup. It never overwrites a plugin in `%USERPROFILE%\.docker\cli-plugins`, and it does not put Wisp's folder ahead of a newer compose or buildx. |
+| Docker CLI plugins | `wisp context plugins` adds `%LOCALAPPDATA%\Wisp\bin\cli-plugins` to `cliPluginsExtraDirs` in `%USERPROFILE%\.docker\config.json`, after keeping a backup. It never overwrites a plugin in `%USERPROFILE%\.docker\cli-plugins`, and it does not put Wisp's folder ahead of a newer compose or buildx. When Wisp's folder cannot go into `cliPluginsExtraDirs`, it copies a plugin that is missing there and notes the copy in `%LOCALAPPDATA%\Wisp\state\cli-plugins.json`. |
 | Add/Remove Programs | An entry for your account. |
 
 The options page offers two choices:
@@ -58,19 +58,35 @@ A newer MSI replaces the installed version; every Wisp MSI shares one upgrade co
 
 ## Uninstall
 
-Remove Wisp in **Settings → Apps**, or run `msiexec /x Wisp-0.1.0-x64.msi`. Uninstall stops Wisp and removes:
+Remove Wisp in **Settings → Apps**, or run `msiexec /x Wisp-0.1.0-x64.msi`. Setup runs `wisp uninstall --keep-data --yes` before it deletes the files ([#61](https://github.com/arellak/Wisp/issues/61)), which:
 
-- the files under `%LOCALAPPDATA%\Wisp\bin` and the license texts
-- the `PATH` entry and the Start Menu shortcut
-- the login entry (`wisp autostart off`)
+- stops wispd and the engine
+- removes the `wisp` docker context and switches docker back to the context it used before `wisp context use`, or to `default` when that one is gone
+- takes Wisp's plugin folder out of `cliPluginsExtraDirs` and deletes the compose or buildx copies Wisp put into `%USERPROFILE%\.docker\cli-plugins`, but only while they are unchanged
+- removes the `PATH` entry and the login entry (the `Wisp` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
 
-It keeps your data, so a reinstall picks up where you left off:
+Setup then deletes the files under `%LOCALAPPDATA%\Wisp\bin`, the license texts, the Start Menu shortcut and `HKCU\Software\Wisp\Installer`.
+
+It never touches Docker Desktop's files, its contexts (`desktop-linux`) or other WSL distros. A `wisp` context or a `wisp` distro that Wisp did not create stays as well.
+
+### Removing the data
+
+A silent uninstall cannot ask, so Setup keeps the data and a reinstall picks up where you left off:
 
 - the `wisp` WSL distro and its disk under `%LOCALAPPDATA%\Wisp\distro`, with all images, containers and volumes
 - logs and state under `%LOCALAPPDATA%\Wisp`, settings under `%APPDATA%\Wisp`
-- the `wisp` docker context and `currentContext` in `%USERPROFILE%\.docker\config.json` (run `docker context use default` to switch back), and the `cliPluginsExtraDirs` entry, which docker skips once the folder is gone
 
-Removing the data is [#61](https://github.com/arellak/Wisp/issues/61). Until then, `wsl --unregister wisp` deletes the engine distro **and every image, container and volume in it**.
+To remove them too, use one of these. **They delete every image, container and volume in Wisp's engine.**
+
+- Before removing Wisp in Settings, run `wisp uninstall` in a terminal. It shows what it removes and asks you to type `UNINSTALL WISP`. `--yes` skips the question, `--keep-data` keeps the data. Then remove Wisp in Settings → Apps.
+- Uninstall with the data in one step: `msiexec /x Wisp-0.1.0-x64.msi WISP_REMOVE_DATA=1`.
+- After Wisp is gone: `wsl --unregister wisp`, then delete `%LOCALAPPDATA%\Wisp` and `%APPDATA%\Wisp`. Check first with `wsl -l -v` that `wisp` is the distro you mean.
+
+`wisp uninstall` unregisters the distro only when its disk is in Wisp's folder, and deletes the data only after the distro is gone.
+
+### Checking for leftovers
+
+On a test VM, `cargo xtask uninstall-check` lists any Wisp distro, registry entry (`HKCU\Software\Wisp`, the MSI's registration, the login entry), user `PATH` entry, file (`%LOCALAPPDATA%\Wisp`, `%APPDATA%\Wisp`, the Start Menu shortcut) or docker setting (the `wisp` context, `currentContext`, `cliPluginsExtraDirs`) that is left, and fails when it finds one. It only reads. After an uninstall that kept the data, `--keep-data` accepts the distro and the data.
 
 ## Building the installer
 
@@ -111,5 +127,6 @@ reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run $env:TEMP\run.befo
 2. **Autostart.** Run the same MSI again with `WISP_AUTOSTART=1` (`msiexec /i ... WISP_AUTOSTART=1`). The Run key has `Wisp` = `"%LOCALAPPDATA%\Wisp\bin\wispd.exe" --background`, and `wisp autostart status` agrees. After signing out and in, wispd runs with only the tray.
 3. **Upgrade.** Bump the workspace version, build again, and install the new MSI while wispd runs. No files-in-use prompt (or one that closes Wisp), one entry in Add/Remove Programs, the Run value and the context stay, `docker run --rm hello-world` still works and keeps earlier images.
 4. **No WSL.** On a VM without WSL: setup shows the WSL notice on the options page and the final page, installs, and changes no Windows feature.
-5. **Uninstall.** Remove Wisp in Settings → Apps. `%LOCALAPPDATA%\Wisp\bin`, the license files, the shortcut, the `PATH` entry and the Run value are gone; `%LOCALAPPDATA%\Wisp\distro` and `wsl -l` still show the `wisp` distro; `HKCU\Software\Wisp\Installer` is gone.
-6. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.
+5. **Uninstall.** Remove Wisp in Settings → Apps. `%LOCALAPPDATA%\Wisp\bin`, the license files, the shortcut, the `PATH` entry and the Run value are gone; `%LOCALAPPDATA%\Wisp\distro` and `wsl -l` still show the `wisp` distro; `HKCU\Software\Wisp\Installer` is gone. `docker context show` prints the context from before step 1. `cargo xtask uninstall-check --keep-data` passes.
+6. **Uninstall with data.** Install again, run `docker run --rm hello-world`, then `msiexec /x Wisp-0.1.0-x64.msi WISP_REMOVE_DATA=1`. `wsl -l` has no `wisp`, and `cargo xtask uninstall-check` passes. Also try `wisp uninstall` (type the phrase) before removing Wisp in Settings.
+7. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.

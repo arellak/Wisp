@@ -13,6 +13,7 @@ pub mod output;
 pub mod session;
 pub mod stats;
 pub mod status;
+pub mod uninstall;
 
 pub use wisp_doctor::docker_api;
 
@@ -68,6 +69,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Disk(command) => disk::run(&session, command).await?,
         Command::Version(args) => engine::version(&session, args.json).await?,
         Command::Migrate(args) => return migrate::run(&session, *args).await,
+        Command::Uninstall(args) => return uninstall::run(&session, &args).await,
     }
     Ok(0)
 }

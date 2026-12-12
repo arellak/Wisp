@@ -290,10 +290,8 @@ pub async fn unregister_test_distro(distro: &DistroName) -> Result<(), WslError>
     unregister(distro).await
 }
 
-pub(super) async fn remove_for_reset(
-    distro: &DistroName,
-    install_dir: &Path,
-) -> Result<(), WslError> {
+/// Unregisters the distro, which deletes its disk, only when its disk lives in `install_dir`.
+pub async fn unregister_managed(distro: &DistroName, install_dir: &Path) -> Result<(), WslError> {
     super::lxss::ensure_managed(distro, install_dir)?;
     unregister(distro).await
 }

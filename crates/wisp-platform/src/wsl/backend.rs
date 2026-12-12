@@ -224,7 +224,7 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
         if cli::is_running(distro).await? {
             return Err(HostError::EngineBusy);
         }
-        cli::remove_for_reset(distro, &self.config.install_dir).await?;
+        cli::unregister_managed(distro, &self.config.install_dir).await?;
         Ok(())
     }
 

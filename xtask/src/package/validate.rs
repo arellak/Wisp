@@ -105,8 +105,12 @@ pub fn expected_facts(version: &str) -> Vec<(&'static str, String)> {
             "<Custom Action=\"WispPlugins\" Condition=\"NOT REMOVE\"".to_owned(),
         ),
         (
-            "Run key removal on uninstall only",
-            "<Custom Action=\"WispAutostartOff\" Condition=\"REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE\"".to_owned(),
+            "cleanup on uninstall only",
+            "<Custom Action=\"WispUninstall\" Condition=\"REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE\"".to_owned(),
+        ),
+        (
+            "engine data kept on uninstall by default",
+            "uninstall --keep-data --yes".to_owned(),
         ),
         (
             "autostart only on request",
