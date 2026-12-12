@@ -19,6 +19,10 @@ with the automatically injected runtime addresses. This tests the documented bui
 workaround. It does not establish automatic DNS resolution during builds.
 
 The longer standalone relay benchmark still runs both transports and a 1 GiB image.
+Both the runner and the standalone relay use `dist` on x64 and `dist/arm64` on
+[ARM64](../../docs/arm64.md#native-integration-checks). For a standalone relay run,
+`WISP_TEST_DIST` can point directly at an alternate directory containing `bin` and
+`cli-plugins`. The integration runner always selects and validates its native bundle.
 
 - Set `WISP_TEST_DISTRO_TARBALL` to override the bundled archive.
 - Set `WISP_TEST_PORT_MATRIX` to the actual mode (`nat` or `mirrored`) for the full

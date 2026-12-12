@@ -109,11 +109,32 @@ struct Docker {
     config: tempfile::TempDir,
 }
 
+fn cli_dist(cpu: &str, override_dir: Option<PathBuf>) -> PathBuf {
+    override_dir.unwrap_or_else(|| {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
+        match cpu {
+            "aarch64" => base.join("arm64"),
+            "x86_64" => base,
+            _ => panic!("unsupported host architecture {cpu}"),
+        }
+    })
+}
+
+#[test]
+fn standalone_cli_matches_the_native_bundle_and_respects_overrides() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
+    assert_eq!(cli_dist("aarch64", None), base.join("arm64"));
+    assert_eq!(cli_dist("x86_64", None), base);
+    let custom = PathBuf::from("staging/arm64");
+    assert_eq!(cli_dist("aarch64", Some(custom.clone())), custom);
+}
+
 impl Docker {
     fn new(pipe: &str) -> Self {
-        let dist = std::env::var_os("WISP_TEST_DIST")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist"));
+        let dist = cli_dist(
+            std::env::consts::ARCH,
+            std::env::var_os("WISP_TEST_DIST").map(PathBuf::from),
+        );
         let config = tempfile::tempdir().unwrap();
         let plugins = config.path().join("cli-plugins");
         std::fs::create_dir_all(&plugins).unwrap();

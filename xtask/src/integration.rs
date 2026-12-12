@@ -72,13 +72,25 @@ fn cleanup(name: &str, temp: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_bundle(arch: Arch, dist: &Path) -> anyhow::Result<()> {
+    for file in [
+        "bin/docker.exe",
+        "cli-plugins/docker-buildx.exe",
+        "cli-plugins/docker-compose.exe",
+    ] {
+        arch.check_exe(&dist.join(file)).with_context(|| {
+            format!(
+                "invalid or missing {file} (cargo xtask fetch-cli --arch {})",
+                arch.label(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 pub fn run() -> anyhow::Result<bool> {
     ensure!(cfg!(windows), "integration requires Windows and WSL 2");
-    let arch = if cfg!(target_arch = "aarch64") {
-        Arch::Arm64
-    } else {
-        Arch::X64
-    };
+    let arch = Arch::host()?;
     let dist = arch.dir(workspace_root().join("dist"));
     let tarball = match std::env::var_os("WISP_TEST_DISTRO_TARBALL") {
         Some(file) => std::path::absolute(PathBuf::from(file))?,
@@ -89,16 +101,7 @@ pub fn run() -> anyhow::Result<bool> {
         "missing {} (cargo xtask build-distro)",
         tarball.display(),
     );
-    for file in [
-        "bin/docker.exe",
-        "cli-plugins/docker-buildx.exe",
-        "cli-plugins/docker-compose.exe",
-    ] {
-        ensure!(
-            dist.join(file).is_file(),
-            "missing {file} (cargo xtask fetch-cli)",
-        );
-    }
+    check_bundle(arch, &dist)?;
 
     let suffix = format!("{}{}", wsl::random_suffix(), wsl::random_suffix());
     ctrlc::set_handler(|| {
@@ -141,6 +144,33 @@ pub fn run() -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_cli_and_both_plugins_before_wsl_setup() {
+        let home = tempfile::tempdir().unwrap();
+        let dist = home.path();
+        std::fs::create_dir(dist.join("bin")).unwrap();
+        std::fs::create_dir(dist.join("cli-plugins")).unwrap();
+        let arm = crate::arch::arm64_image();
+        let mut x64 = arm.clone();
+        x64[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        let files = [
+            "bin/docker.exe",
+            "cli-plugins/docker-buildx.exe",
+            "cli-plugins/docker-compose.exe",
+        ];
+        for file in files {
+            std::fs::write(dist.join(file), &arm).unwrap();
+        }
+        check_bundle(Arch::Arm64, dist).unwrap();
+        for file in files {
+            std::fs::write(dist.join(file), &x64).unwrap();
+            let error = check_bundle(Arch::Arm64, dist).unwrap_err().to_string();
+            assert!(error.contains(file));
+            assert!(error.contains("fetch-cli --arch arm64"));
+            std::fs::write(dist.join(file), &arm).unwrap();
+        }
+    }
 
     #[test]
     fn each_case_gets_its_own_scratch_directory_and_no_shortcuts() {
