@@ -106,17 +106,24 @@ mod tests {
     async fn an_occupied_optional_pipe_keeps_its_original_server() {
         let name = format!("{}-occupied", unique());
         let mut desktop = DockerPipeListener::bind(&name).unwrap();
+        let mut primary = DockerPipeListener::bind(&format!("{}-primary", unique())).unwrap();
         assert!(matches!(
             DockerPipeListener::bind(&name),
             Err(DockerPipeError::InUse(_)),
         ));
-        let address = format!(r"\\.\pipe\{name}");
-        let mut client = ClientOptions::new().open(&address).unwrap();
-        let mut original = desktop.accept().await.unwrap();
-        client.write_all(b"ping").await.unwrap();
+        assert_delivery(&mut desktop, b"desk").await;
+        assert_delivery(&mut primary, b"ping").await;
+        drop(desktop);
+        assert_delivery(&mut primary, b"next").await;
+    }
+
+    async fn assert_delivery(listener: &mut DockerPipeListener, message: &[u8; 4]) {
+        let mut client = ClientOptions::new().open(&listener.address).unwrap();
+        let mut server = listener.accept().await.unwrap();
+        client.write_all(message).await.unwrap();
         let mut buf = [0; 4];
-        original.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ping");
+        server.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, message);
     }
 
     #[tokio::test]

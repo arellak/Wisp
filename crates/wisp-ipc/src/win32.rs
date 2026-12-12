@@ -74,11 +74,14 @@ unsafe impl Sync for PipeSecurity {}
 impl PipeSecurity {
     pub(crate) fn current_user_only() -> io::Result<Self> {
         let sid = current_user_sid()?;
-        let sddl = HSTRING::from(format!("O:{sid}D:P(A;;GA;;;{sid})"));
+        Self::from_sddl(&HSTRING::from(format!("O:{sid}D:P(A;;GA;;;{sid})")))
+    }
+
+    fn from_sddl(sddl: &HSTRING) -> io::Result<Self> {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &sddl,
+                sddl,
                 SDDL_REVISION_1,
                 &mut descriptor,
                 None,
@@ -193,4 +196,81 @@ fn create_process(
         let _ = CloseHandle(process.hProcess);
     }
     Ok(process.dwProcessId)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use windows::Win32::Security::{
+        Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW,
+        DACL_SECURITY_INFORMATION,
+    };
+
+    use super::*;
+    use crate::{Endpoint, Listener, docker_pipe::DockerPipeListener};
+
+    fn owner_and_dacl(security: &PipeSecurity) -> String {
+        let mut text = PWSTR::null();
+        // SAFETY: the descriptor stays live through conversion. The returned string
+        // belongs to the caller and is copied before LocalFree.
+        unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                security.descriptor,
+                SDDL_REVISION_1,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut text,
+                None,
+            )
+            .unwrap();
+            let result = text.to_string();
+            LocalFree(Some(HLOCAL(text.0.cast())));
+            result.unwrap()
+        }
+    }
+
+    fn assert_private(client: &impl AsRawHandle) {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the client owns the live handle. PipeSecurity frees the returned
+        // descriptor with LocalFree, including on assertion failure.
+        unsafe {
+            GetSecurityInfo(
+                HANDLE(client.as_raw_handle()),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut descriptor),
+            )
+        }
+        .ok()
+        .unwrap();
+        let actual = PipeSecurity { descriptor };
+
+        // Named pipes map generic all to file all. Let Windows render SID aliases
+        // on both sides, and keep account identifiers out of assertion failures.
+        let sid = current_user_sid().unwrap();
+        let sddl = HSTRING::from(format!("O:{sid}D:P(A;;FA;;;{sid})"));
+        let expected = PipeSecurity::from_sddl(&sddl).unwrap();
+        assert!(owner_and_dacl(&actual) == owner_and_dacl(&expected));
+    }
+
+    #[tokio::test]
+    async fn control_and_docker_pipes_remain_private_across_accepts() {
+        let name = format!("wisp-test-acl-{}", std::process::id());
+        let endpoint = Endpoint::named(&name).unwrap();
+        let mut control = Listener::bind(&endpoint).unwrap();
+        let docker_name = format!("{name}-docker");
+        let mut docker = DockerPipeListener::bind(&docker_name).unwrap();
+        let address = format!(r"\\.\pipe\{docker_name}");
+        for _ in 0..2 {
+            let client = ClientOptions::new().open(endpoint.address()).unwrap();
+            let _control = control.accept().await.unwrap();
+            assert_private(&client);
+            let client = ClientOptions::new().open(&address).unwrap();
+            let _docker = docker.accept().await.unwrap();
+            assert_private(&client);
+        }
+    }
 }
