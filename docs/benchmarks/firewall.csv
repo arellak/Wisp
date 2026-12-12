@@ -1,0 +1,9 @@
+backend,bridges,iptables,ip6tables,nft,excluded_versions
+nftables,0,2,2,5,1
+nftables,8,2,2,13,1
+nftables,8,2,2,13,1
+nftables,0,2,2,5,1
+iptables,0,118,66,2,1
+iptables,8,270,66,2,1
+iptables,8,270,66,2,1
+iptables,0,118,66,2,1

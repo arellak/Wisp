@@ -85,7 +85,11 @@
           <strong>On this page</strong>
           <a href="#overview">Overview</a>
           <a href="#memory">Memory measurements</a>
+          <a href="#wsl-memory">WSL with Wisp alone</a>
+          <a href="#workloads">Compose and builds</a>
+          <a href="#commands">Running-engine commands</a>
           <a href="#startup">Startup time</a>
+          <a href="#experiments">Saved networks and WSL boot</a>
           <a href="#method">Test conditions</a>
         </div>
         <span class="search-hint" role="status"></span>
@@ -115,6 +119,54 @@
         <p>The distribution figure includes the engine, so adding those two rows would count the engine twice. Task Manager’s <code>vmmemWSL</code> also includes other WSL distributions. For Wisp’s own view, run <code>wisp stats --no-stream</code> while the engine is running.</p>
       </section>
 
+      <section id="wsl-memory">
+        <h2>How much memory does WSL use with Wisp alone?</h2>
+        <p>Across three fresh starts with no other distribution running, the whole WSL VM used <strong>1,230.1 MiB</strong> with the empty engine running. This includes WSL itself and cached memory.</p>
+        <table>
+          <thead><tr><th scope="col">State</th><th scope="col">Median private working set</th></tr></thead>
+          <tbody>
+            <tr><td>Wisp running alone</td><td>1,230.1 MiB</td></tr>
+            <tr><td>All distributions stopped, VM still up</td><td>858.4 MiB</td></tr>
+            <tr><td>After automatic VM exit</td><td>No <code>vmmemWSL</code> process</td></tr>
+          </tbody>
+        </table>
+        <p>Stopping Wisp reduced VM memory by <strong>373.8 MiB</strong> at the median. We paired two 30-second windows within each run before taking the median change. The first window began 65 seconds after startup and the second began five seconds after stopping Wisp. See the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md#wsl-memory-with-no-other-distribution">three paired readings</a>.</p>
+      </section>
+
+      <section id="workloads">
+        <h2>What happens during a Compose project or build?</h2>
+        <p>The Compose project ran PostgreSQL, Redis and a Node.js app for ten minutes. The separate build created a 1 GiB random layer and compressed it with gzip. Each figure is the median of three runs.</p>
+        <table>
+          <thead><tr><th scope="col">Workload</th><th scope="col">Wisp</th><th scope="col">Docker Desktop</th></tr></thead>
+          <tbody>
+            <tr><td>Compose, Windows processes</td><td>13.8 MiB</td><td>260.0 MiB</td></tr>
+            <tr><td>Compose, three containers</td><td>59.9 MiB</td><td>80.0 MiB</td></tr>
+            <tr><td>Build time</td><td>95.2 s</td><td>103.0 s</td></tr>
+            <tr><td>Build, Windows processes</td><td>14.9 MiB</td><td>248.2 MiB</td></tr>
+            <tr><td>Five minutes after the build, Windows processes</td><td>13.8 MiB</td><td>257.5 MiB</td></tr>
+          </tbody>
+        </table>
+        <p>Windows figures measure private working sets outside the VM. The container row comes from <code>docker stats</code>. Inside WSL, Wisp’s engine used 1,387.5 MiB during the build and 128.3 MiB in the last minute of the five-minute idle period. The distro stopped after 303 seconds. Docker Desktop also released VM memory, but its engine stayed running.</p>
+      </section>
+
+      <section id="commands">
+        <h2>How fast are commands once the engine is running?</h2>
+        <p>With Wisp already running, <code>docker ps</code> took <strong>125 ms</strong> at the median. Starting a container from a local Alpine image, printing <code>OK</code> and removing it took <strong>499 ms</strong>. Timings include the Windows command-line process through successful exit.</p>
+        <table>
+          <thead><tr><th scope="col">Command</th><th scope="col">Median</th><th scope="col">95th percentile</th></tr></thead>
+          <tbody>
+            <tr><td>wisp status --json</td><td>51 ms</td><td>68 ms</td></tr>
+            <tr><td>docker ps</td><td>125 ms</td><td>195 ms</td></tr>
+            <tr><td>docker image ls</td><td>121 ms</td><td>197 ms</td></tr>
+            <tr><td>docker network ls</td><td>123 ms</td><td>169 ms</td></tr>
+            <tr><td>docker volume ls</td><td>122 ms</td><td>156 ms</td></tr>
+            <tr><td>docker inspect &lt;local-tag&gt;</td><td>125 ms</td><td>158 ms</td></tr>
+            <tr><td>docker run --rm</td><td>499 ms</td><td>530 ms</td></tr>
+          </tbody>
+        </table>
+        <p>After one practice run per command, the six queries ran in rotating order for 30 cycles. The separate container test ran 15 times with image pulls and networking disabled. The 95th percentile is the 29th of 30 sorted query timings and the slowest of the 15 container timings. See the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md#commands-with-the-engine-running">exact commands and setup</a>.</p>
+      </section>
+
       <section id="startup">
         <h2>How long does the first Docker command take?</h2>
         <p>The benchmark timed <code>docker ps</code> against a stopped Wisp distribution. The warm median was <strong>2.94 s</strong> with the WSL VM running. The cold median was <strong>5.55 s</strong> with the VM stopped. Both exceeded the project’s targets of 1.5 s warm and 4 s cold.</p>
@@ -122,9 +174,26 @@
         <p>Idle shutdown trades startup latency for memory savings. Long-running containers and active clients can keep the engine up. Check <a href="docs.html#resources">what counts as activity</a> before adjusting the timer.</p>
       </section>
 
+      <section id="experiments">
+        <h2>How do saved networks and WSL boot affect startup?</h2>
+        <p>In a <a href="https://github.com/arellak/Wisp/issues/158#issuecomment-7659344254">separate experiment</a> with one local image and no containers, Docker still had to restore saved networks. The table shows the time spent in Docker’s loading phase alone, with four warm starts per cell.</p>
+        <table>
+          <thead><tr><th scope="col">Extra bridge networks</th><th scope="col">iptables (default)</th><th scope="col">nftables (opt-in)</th></tr></thead>
+          <tbody>
+            <tr><td>0</td><td>748 ms</td><td>253 ms</td></tr>
+            <tr><td>1</td><td>780 ms</td><td>278.5 ms</td></tr>
+            <tr><td>4</td><td>900.5 ms</td><td>391 ms</td></tr>
+            <tr><td>8</td><td>1,160.5 ms</td><td>523.5 ms</td></tr>
+          </tbody>
+        </table>
+        <p>In <a href="https://github.com/arellak/Wisp/issues/168#issuecomment-7659320071">three cold and warm pairs</a> on an empty engine with iptables, we waited for WSL to exit naturally before each cold start. We then stopped only the test distro for its warm restart. The median <code>docker ps</code> times were 5.334 s cold and 2.216 s warm. Within pairs, the median extra delay before Wisp’s agent connected was 2.705 s. These results use a different workload from the original startup benchmark.</p>
+      </section>
+
       <section id="method">
         <h2>How were the results collected?</h2>
-        <p>The Wisp project recorded these results on <time datetime="2026-12-12">12 December 2026</time> on a Ryzen 5 3600 PC with 32 GiB RAM, Windows 11 Pro build 26300 and WSL 3.0.5.0. The test image used Docker Engine 29.10.2. Each reported median covers three runs.</p>
+        <p>The Wisp project recorded these results on <time datetime="2026-12-12">12 December 2026</time> on a Ryzen 5 3600 PC with 32 GiB RAM, Windows 11 Pro build 26300 and WSL 3.0.5.0. Wisp used Docker Engine 29.10.2. The original memory and startup figures cover three runs each.</p>
+        <p>Docker Desktop 4.26.1 used Engine 24.0.7 in a separate session on the same PC. Its GUI, startup times and running-engine commands were not measured. Wisp’s own CLI and distro shutdown timer have no equivalent in that comparison.</p>
+        <p>The command timings and startup experiments used the Wisp 0.1.0 installer with an isolated test distro, dedicated pipes and a 2 GiB engine cap. The regular Wisp distro was also running during the command timings.</p>
         <p>Workloads in other distributions varied. The engine idle figures were measured again after a cache reclaim change. The cold starts were timed manually. These are development snapshots from one machine.</p>
         <p>Read the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md">full measurements, test procedure and caveats</a> or see the <a href="wisp-vs-docker-desktop.html#memory">Docker Desktop comparison</a>.</p>
       </section>
