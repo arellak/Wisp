@@ -22,19 +22,20 @@ use windows::{
             Shell::{
                 NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_ERROR, NIIF_INFO,
                 NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-                Shell_NotifyIconW,
+                NIM_SETVERSION, NIN_BALLOONSHOW, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY,
+                NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                GetMessageW, HICON, HMENU, IDOK, LR_DEFAULTCOLOR, MB_ICONQUESTION, MB_OKCANCEL,
-                MB_SETFOREGROUND, MB_TOPMOST, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
-                MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-                SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
-                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
-                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_MEASUREITEM,
-                WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                GetMessageW, HICON, HMENU, IDOK, KillTimer, LR_DEFAULTCOLOR, MB_ICONQUESTION,
+                MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+                MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+                RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem,
+                SetTimer, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+                WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_MEASUREITEM, WM_NULL, WM_TIMER, WNDCLASSW,
+                WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
     },
@@ -50,6 +51,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_WAKE: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const ICON_ID: u32 = 1;
+const RETRY_TIMER: usize = 1;
 const CLASS_NAME: PCWSTR = w!("WispTray");
 
 enum Message {
@@ -173,6 +175,44 @@ impl Drop for OwnedIcon {
     }
 }
 
+// Explorer can still reject NIM_ADD after TaskbarCreated at login. No polling
+// once the icon is present, and no dependence on an engine state change.
+#[derive(Default)]
+struct AddRetry {
+    attempts: usize,
+    pending: bool,
+}
+
+impl AddRetry {
+    fn schedule(&mut self, window: HWND) {
+        const DELAYS_MS: [u32; 6] = [500, 1000, 2000, 4000, 8000, 16000];
+        if !self.pending
+            && let Some(&delay) = DELAYS_MS.get(self.attempts)
+        {
+            self.attempts += 1;
+            // SAFETY: this timer belongs to the tray thread's window and uses no callback.
+            self.pending = unsafe { SetTimer(Some(window), RETRY_TIMER, delay, None) != 0 };
+            if !self.pending {
+                warn!("cannot schedule tray icon retry");
+            }
+        }
+    }
+
+    fn cancel(&mut self, window: HWND) -> bool {
+        if !std::mem::take(&mut self.pending) {
+            return false;
+        }
+        // SAFETY: this timer belongs to the tray window on the current thread.
+        let _ = unsafe { KillTimer(Some(window), RETRY_TIMER) };
+        true
+    }
+
+    fn reset(&mut self, window: HWND) {
+        self.cancel(window);
+        self.attempts = 0;
+    }
+}
+
 struct State {
     window: HWND,
     receiver: mpsc::Receiver<Message>,
@@ -180,6 +220,7 @@ struct State {
     model: Option<TrayModel>,
     icon: Option<OwnedIcon>,
     shown: bool,
+    retry: AddRetry,
     taskbar_created: u32,
     last_activate: Option<Instant>,
 }
@@ -243,8 +284,13 @@ impl State {
                 data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
                 let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
                 self.shown = true;
+                self.retry.reset(self.window);
             } else {
-                debug!("the notification area is not ready, the icon is added when it is");
+                self.retry.schedule(self.window);
+                debug!(
+                    retry_pending = self.retry.pending,
+                    "cannot add the tray icon",
+                );
             }
         }
     }
@@ -266,13 +312,14 @@ impl State {
             };
         // SAFETY: as in `show`.
         if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
-            debug!(title = %notice.title, "tray notification shown");
+            debug!(title = %notice.title, "tray notification submitted");
         } else {
             debug!(title = %notice.title, "cannot show a tray notification");
         }
     }
 
     fn remove(&mut self) {
+        self.retry.reset(self.window);
         if self.shown {
             // SAFETY: as in `show`.
             let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data()) };
@@ -321,6 +368,7 @@ fn run(receiver: mpsc::Receiver<Message>, events: EventSink, ready: mpsc::SyncSe
             model: None,
             icon: None,
             shown: false,
+            retry: AddRetry::default(),
             taskbar_created,
             last_activate: None,
         });
@@ -411,10 +459,13 @@ fn signed_high(value: usize) -> i32 {
 
 fn on_tray(window: HWND, wparam: WPARAM, lparam: LPARAM) {
     match low_word(lparam.0 as usize) {
+        NIN_BALLOONSHOW => debug!("Windows reported a tray notification displayed"),
+        NIN_BALLOONUSERCLICK => debug!("Windows reported a tray notification click"),
         WM_CONTEXTMENU => show_menu(window, signed_low(wparam.0), signed_high(wparam.0)),
         NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK
             if with_state(State::take_activation).unwrap_or(false) =>
         {
+            debug!(event = low_word(lparam.0 as usize), "tray icon activated");
             emit(TrayEvent::Activate);
         }
         _ => {}
@@ -534,6 +585,13 @@ extern "system" fn window_proc(
             return LRESULT(1);
         }
         WM_WAKE => drain(window),
+        WM_TIMER if wparam.0 == RETRY_TIMER => {
+            with_state(|state| {
+                if state.retry.cancel(window) && !state.shown {
+                    state.show();
+                }
+            });
+        }
         WM_TRAY => on_tray(window, wparam, lparam),
         WM_DESTROY => {
             with_state(State::remove);
@@ -542,6 +600,7 @@ extern "system" fn window_proc(
         }
         _ if with_state(|state| state.taskbar_created == message).unwrap_or(false) => {
             with_state(|state| {
+                state.retry.reset(window);
                 state.shown = false;
                 state.show();
             });
@@ -550,4 +609,67 @@ extern "system" fn window_proc(
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_retries_stop_and_reset_without_a_model_change() {
+        // Use a private, invisible window on its own message thread.
+        thread::spawn(|| {
+            // SAFETY: this thread owns the window until it destroys it below.
+            let window = unsafe { create_window() }.unwrap();
+            let mut retry = AddRetry::default();
+            for attempt in 1..=6 {
+                retry.schedule(window);
+                retry.schedule(window);
+                assert_eq!(retry.attempts, attempt, "one timer per retry");
+                assert!(retry.cancel(window));
+            }
+            retry.schedule(window);
+            assert!(!retry.pending);
+            retry.reset(window);
+            retry.schedule(window);
+            assert_eq!(retry.attempts, 1);
+            assert!(retry.pending);
+            retry.reset(window);
+            assert!(!retry.cancel(window), "ignore a stale timer after success");
+            // SAFETY: the window was created above on this thread.
+            unsafe { DestroyWindow(window) }.unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn shell_notification_callbacks_do_not_activate_the_tray_icon() {
+        let (sender, events) = mpsc::channel();
+        STATE.with_borrow_mut(|state| {
+            *state = Some(State {
+                window: HWND::default(),
+                receiver: mpsc::channel().1,
+                events: Box::new(move |event| sender.send(event).unwrap()),
+                model: None,
+                icon: None,
+                shown: true,
+                retry: AddRetry::default(),
+                taskbar_created: 0,
+                last_activate: None,
+            });
+        });
+        let callback = |code: u32| {
+            let packed = (ICON_ID << 16) | code;
+            on_tray(HWND::default(), WPARAM(0), LPARAM(packed as isize));
+        };
+        callback(NIN_BALLOONSHOW);
+        callback(NIN_BALLOONUSERCLICK);
+        assert!(events.try_recv().is_err());
+        callback(NIN_SELECT);
+        callback(WM_LBUTTONDBLCLK);
+        assert_eq!(events.try_recv().unwrap(), TrayEvent::Activate);
+        assert!(events.try_recv().is_err());
+        STATE.with_borrow_mut(|state| *state = None);
+    }
 }
