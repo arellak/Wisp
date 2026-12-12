@@ -66,6 +66,7 @@ fn prepare(
             return Ok(None);
         }
         let loaded = Config::parse(&text, path)?;
+        wisp_core::policy::current().check(&loaded.config)?;
         if !loaded.unknown_keys.is_empty() {
             bail!("unknown settings: {}", loaded.unknown_keys.join(", "));
         }

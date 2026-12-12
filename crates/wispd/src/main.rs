@@ -220,6 +220,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run(paths: &Paths, args: &Args) -> anyhow::Result<()> {
+    wisp_platform::machine_policy::install().context("read Wisp machine policy")?;
+    wisp_core::policy::current().check_wsl()?;
     if args.background && !login_start_wanted(paths, args) {
         return Ok(());
     }

@@ -6,6 +6,7 @@ pub mod firewall;
 pub mod host_path;
 #[cfg(windows)]
 pub mod hvsock;
+pub mod machine_policy;
 pub mod probe;
 pub mod registry;
 pub mod short_path;

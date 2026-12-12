@@ -5,6 +5,7 @@ pub mod error;
 pub mod logging;
 pub mod metrics;
 pub mod paths;
+pub mod policy;
 pub mod resources;
 pub mod secrets;
 pub mod size;

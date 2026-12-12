@@ -175,6 +175,8 @@ pub enum AutostartCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    /// Print machine policy for this process as JSON
+    Policy,
     /// Edit a temporary copy in EDITOR or Notepad and validate it before saving
     Edit,
     /// Print a setting such as engine.idle_timeout, or all settings

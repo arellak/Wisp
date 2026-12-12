@@ -284,7 +284,7 @@ pub struct Loaded {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
-        match fs::read_to_string(path) {
+        let mut loaded = match fs::read_to_string(path) {
             Ok(text) => Self::parse(&text, path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Loaded {
                 config: Self::default(),
@@ -294,7 +294,9 @@ impl Config {
                 path: path.to_path_buf(),
                 source,
             }),
-        }
+        }?;
+        crate::policy::current().apply(&mut loaded.config);
+        Ok(loaded)
     }
 
     pub fn parse(text: &str, path: &Path) -> Result<Loaded, ConfigError> {
@@ -341,6 +343,7 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        crate::policy::current().check(self)?;
         self.validate()?;
         let text = self.to_toml()?;
         write_atomic(path, text.as_bytes()).map_err(|source| ConfigError::Io {

@@ -32,6 +32,7 @@ struct Args {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    wisp_platform::machine_policy::install()?;
     let paths = Paths::from_env()?;
     let distro = match &args.distro {
         Some(name) => DistroName::new(name)?,
