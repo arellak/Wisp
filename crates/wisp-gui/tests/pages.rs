@@ -377,13 +377,18 @@ fn containers_and_images_pages_with_data() {
     click_row(&app, 1);
     app.invoke_inspect_image();
     assert_eq!(app.get_image_detail().reference, "app-98:latest");
-    assert_eq!(recorded.take(), [Request::InspectImage(image_id(98))]);
+    let first_inspect = app.get_image_detail().generation;
+    assert_eq!(
+        recorded.take(),
+        [Request::InspectImage(image_id(98), first_inspect)],
+    );
     let reply = |request, returned| {
         store::apply(
             &app,
             &context,
             Update::Action(ActionUpdate::ImageDetail(
                 image_id(request),
+                app.get_image_detail().generation,
                 Ok(control::ImageDetail {
                     id: image_id(returned),
                     layers: Vec::new(),
@@ -398,8 +403,28 @@ fn containers_and_images_pages_with_data() {
     assert!(!app.get_image_detail().error.is_empty());
     assert_eq!(app.get_image_detail().labels.row_count(), 0);
     app.invoke_inspect_image();
-    assert_eq!(recorded.take(), [Request::InspectImage(image_id(98))]);
+    let second_inspect = app.get_image_detail().generation;
+    assert_ne!(first_inspect, second_inspect);
+    assert_eq!(
+        recorded.take(),
+        [Request::InspectImage(image_id(98), second_inspect)],
+    );
+    let late_failure = || {
+        store::apply(
+            &app,
+            &context,
+            Update::Action(ActionUpdate::ImageDetail(
+                image_id(98),
+                first_inspect,
+                Err("old inspection".into()),
+            )),
+        );
+    };
+    late_failure();
+    assert!(app.get_image_detail().loading);
+    assert!(app.get_image_detail().error.is_empty());
     reply(98, 98);
+    late_failure();
     assert!(app.get_image_detail().error.is_empty());
     assert_eq!(app.get_image_detail().labels.row_count(), 1);
 
@@ -408,7 +433,10 @@ fn containers_and_images_pages_with_data() {
     press(&app, Key::Return);
     assert_eq!(
         recorded.take(),
-        [Request::InspectImage(image_id(99))],
+        [Request::InspectImage(
+            image_id(99),
+            app.get_image_detail().generation
+        )],
         "Enter opens the details",
     );
     assert!(app.get_image_detail().loading);
@@ -417,6 +445,7 @@ fn containers_and_images_pages_with_data() {
         &context,
         Update::Action(ActionUpdate::ImageDetail(
             image_id(99),
+            app.get_image_detail().generation,
             Ok(control::ImageDetail {
                 id: image_id(99),
                 layers: vec![control::ImageLayer {

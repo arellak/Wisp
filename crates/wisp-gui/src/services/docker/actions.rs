@@ -50,7 +50,7 @@ pub enum Request {
     /// The engine a waiting pull started cannot run; the message says why.
     EngineFailed(String),
     Run(Box<RunSpec>),
-    InspectImage(String),
+    InspectImage(String, i32),
     Volume(VolumeRequest),
     Network(NetworkRequest),
     /// For the container detail service; routed to it before the action service.
@@ -76,7 +76,7 @@ pub enum ActionUpdate {
         message: String,
     },
     Pull(PullView),
-    ImageDetail(String, Result<ImageDetail, String>),
+    ImageDetail(String, i32, Result<ImageDetail, String>),
     VolumeSizes(Result<Vec<(String, i64)>, String>),
     VolumeDetail(String, Result<VolumeDetail, String>),
     NetworkDetail(String, Result<NetworkDetail, String>),
@@ -358,12 +358,12 @@ async fn execute(
                 message: error_message(&error),
             },
         }),
-        Request::InspectImage(reference) => {
+        Request::InspectImage(id, generation) => {
             let detail = api
-                .inspect_image(&reference)
+                .inspect_image(&id)
                 .await
                 .map_err(|error| error_message(&error));
-            Some(ActionUpdate::ImageDetail(reference, detail))
+            Some(ActionUpdate::ImageDetail(id, generation, detail))
         }
         Request::Volume(request) => object_actions::volume(api, request, after_prune).await,
         Request::Network(request) => object_actions::network(api, request).await,

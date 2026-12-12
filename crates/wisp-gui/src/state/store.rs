@@ -247,8 +247,11 @@ fn apply_action(app: &AppWindow, update: ActionUpdate) {
             ToastAction::None,
         )),
         ActionUpdate::Pull(view) => pull::flow::apply(app, &view),
-        ActionUpdate::ImageDetail(id, detail) => {
-            apply_image_detail(app, &id, detail);
+        ActionUpdate::ImageDetail(id, generation, detail) => {
+            // Two inspections of the same ID can finish in either order.
+            if app.get_image_detail().generation == generation {
+                apply_image_detail(app, &id, detail);
+            }
         }
         ActionUpdate::VolumeSizes(sizes) => volumes::apply_sizes(app, sizes),
         ActionUpdate::VolumeDetail(name, detail) => volumes::apply_detail(app, &name, detail),
