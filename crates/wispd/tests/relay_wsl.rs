@@ -39,20 +39,66 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let listed = Command::new("wsl.exe")
-            .args(["--list", "--quiet"])
-            .env("WSL_UTF8", "1")
-            .output()
-            .unwrap();
-        let names = wisp_platform::wsl::decode_output(&listed.stdout);
-        if wisp_platform::wsl::parse_distro_list(&names).contains(&self.distro) {
-            let _ = Command::new("wsl.exe")
-                .args(["--unregister", &self.distro])
-                .stdout(Stdio::null())
-                .status();
-            eprintln!("unregistered {}", self.distro);
+        let result = cleanup_distro(
+            || {
+                let listed = Command::new("wsl.exe")
+                    .args(["--list", "--quiet"])
+                    .env("WSL_UTF8", "1")
+                    .output()?;
+                if !listed.status.success() {
+                    return Err(std::io::Error::other(format!(
+                        "WSL listing failed ({})",
+                        listed.status,
+                    )));
+                }
+                let names = wisp_platform::wsl::decode_output(&listed.stdout);
+                Ok(wisp_platform::wsl::parse_distro_list(&names).contains(&self.distro))
+            },
+            || {
+                let status = Command::new("wsl.exe")
+                    .args(["--unregister", &self.distro])
+                    .stdout(Stdio::null())
+                    .status()?;
+                if !status.success() {
+                    return Err(std::io::Error::other(format!(
+                        "WSL unregister failed ({status})",
+                    )));
+                }
+                Ok(())
+            },
+        );
+        if let Err(error) = result {
+            eprintln!(
+                "warning: check for leftover distro {} ({error})",
+                self.distro,
+            );
         }
     }
+}
+
+fn cleanup_distro(
+    mut registered: impl FnMut() -> std::io::Result<bool>,
+    unregister: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if registered()? {
+        unregister()?;
+        if registered()? {
+            return Err(std::io::Error::other("still registered after cleanup"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cleanup_checks_registration_and_reports_failures() {
+    let fail = || std::io::Error::other("simulated WSL error");
+    cleanup_distro(|| Ok(false), || panic!("already gone")).unwrap();
+    assert!(cleanup_distro(|| Err(fail()), || panic!("listing failed")).is_err());
+    assert!(cleanup_distro(|| Ok(true), || Err(fail())).is_err());
+    assert!(cleanup_distro(|| Ok(true), || Ok(())).is_err());
+    let mut states = [true, false].into_iter();
+    cleanup_distro(|| Ok(states.next().unwrap()), || Ok(())).unwrap();
+    assert_eq!(states.len(), 0);
 }
 
 struct Docker {
@@ -482,6 +528,41 @@ fn host_mapping_matches_a_whole_alias() {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum NetworkCheck {
+    Loopback,
+    Matrix(String),
+    HostHttp(u16),
+}
+
+fn network_checks(integration: bool, mode: Option<String>, port: Option<u16>) -> Vec<NetworkCheck> {
+    let mut checks = Vec::new();
+    if let Some(mode) = mode {
+        checks.push(NetworkCheck::Matrix(mode));
+    } else if integration {
+        checks.push(NetworkCheck::Loopback);
+    }
+    if let Some(port) = port {
+        checks.push(NetworkCheck::HostHttp(port));
+    }
+    checks
+}
+
+#[test]
+fn matrix_and_host_http_run_together_in_both_scenarios() {
+    for integration in [false, true] {
+        assert_eq!(
+            network_checks(integration, Some("nat".into()), Some(8080)),
+            [
+                NetworkCheck::Matrix("nat".into()),
+                NetworkCheck::HostHttp(8080)
+            ],
+        );
+    }
+    assert_eq!(network_checks(true, None, None), [NetworkCheck::Loopback]);
+    assert!(network_checks(false, None, None).is_empty());
+}
+
 async fn check_host_http(docker: &Docker, port: u16) {
     let hosts =
         tokio::task::block_in_place(|| docker.run(&["run", "--rm", "alpine", "cat", "/etc/hosts"]));
@@ -493,50 +574,80 @@ async fn check_host_http(docker: &Docker, port: u16) {
         .unwrap();
     let bound = listener.local_addr().unwrap();
     eprintln!("checking the host gateway at {bound}");
-    let server = tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket.take(8192));
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with("GET /wisp-check HTTP/"), "{line}");
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
+    let listener = std::sync::Arc::new(listener);
+    for alias in ["host.docker.internal", "gateway.docker.internal"] {
+        let server = tokio::spawn(serve_alias(listener.clone(), alias));
+        let url = format!("http://{alias}:{}/wisp-check/{alias}", bound.port());
+        let output = tokio::task::block_in_place(|| {
+            wait(
+                docker
+                    .command(&[
+                        "run", "--rm", "alpine", "wget", "-Y", "off", "-T", "10", "-qO-", &url,
+                    ])
+                    .spawn()
+                    .unwrap(),
+                Duration::from_secs(25),
+            )
+        });
+        let served = server.await.unwrap();
+        assert!(
+            served.is_ok() && output.status.success(),
+            "cannot fetch {url} through {bound}. Check the Windows inbound firewall rule and, for mirrored mode, hostAddressLoopback. {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert_eq!(output.stdout, alias.as_bytes());
+    }
+}
+
+async fn serve_alias(
+    listener: std::sync::Arc<tokio::net::TcpListener>,
+    alias: &'static str,
+) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket.take(8192));
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(
+            line.starts_with(&format!("GET /wisp-check/{alias} HTTP/")),
+            "{line}",
+        );
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
             }
-            let reply =
-                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nwisp-host";
-            reader
-                .into_inner()
-                .into_inner()
-                .write_all(reply)
-                .await
-                .unwrap();
-        })
-        .await
-    });
-    let url = format!("http://host.docker.internal:{}/wisp-check", bound.port());
-    let output = tokio::task::block_in_place(|| {
-        wait(
-            docker
-                .command(&[
-                    "run", "--rm", "alpine", "wget", "-Y", "off", "-T", "10", "-qO-", &url,
-                ])
-                .spawn()
-                .unwrap(),
-            Duration::from_secs(25),
-        )
-    });
-    let served = server.await.unwrap();
-    assert!(
-        served.is_ok() && output.status.success(),
-        "cannot fetch {url} through {bound}. Check the Windows inbound firewall rule and, for mirrored mode, hostAddressLoopback. {}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(output.stdout, b"wisp-host");
+        }
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{alias}",
+            alias.len(),
+        );
+        reader
+            .into_inner()
+            .into_inner()
+            .write_all(reply.as_bytes())
+            .await
+            .unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
+async fn host_endpoint_reuses_one_port_for_both_aliases() {
+    let listener = std::sync::Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+    for alias in ["host.docker.internal", "gateway.docker.internal"] {
+        let server = tokio::spawn(serve_alias(listener.clone(), alias));
+        let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let request = format!("GET /wisp-check/{alias} HTTP/1.1\r\nHost: {alias}\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(reply.split_once("\r\n\r\n").unwrap().1, alias);
+    }
 }
 
 async fn check_reset(client: &Client, docker: &Docker, distro: &str) {
@@ -784,30 +895,27 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             mapped_host(&listing, "host.docker.internal"),
             mapped_host(&listing, "gateway.docker.internal"),
         );
-        if let Ok(mode) = std::env::var("WISP_TEST_PORT_MATRIX") {
-            ports::check(&docker, &mode).await;
-        } else {
-            ports::loopback(&docker).await;
+    }
+    let checks = network_checks(
+        integration,
+        std::env::var("WISP_TEST_PORT_MATRIX").ok(),
+        std::env::var("WISP_TEST_HOST_HTTP_PORT")
+            .ok()
+            .map(|port| port.parse().unwrap()),
+    );
+    for check in &checks {
+        match check {
+            NetworkCheck::Loopback => ports::loopback(&docker).await,
+            NetworkCheck::Matrix(mode) => ports::check(&docker, mode).await,
+            NetworkCheck::HostHttp(port) => check_host_http(&docker, *port).await,
         }
-        if let Ok(port) = std::env::var("WISP_TEST_HOST_HTTP_PORT") {
-            check_host_http(&docker, port.parse().unwrap()).await;
-        }
-    } else {
-        if let Ok(mode) = std::env::var("WISP_TEST_PORT_MATRIX") {
-            ports::check(&docker, &mode).await;
-            client.shutdown().await.unwrap();
-            return;
-        }
-        if reset {
-            check_reset(&client, &docker, &guard.distro).await;
-            client.shutdown().await.unwrap();
-            return;
-        }
-        if let Ok(port) = std::env::var("WISP_TEST_HOST_HTTP_PORT") {
-            check_host_http(&docker, port.parse().unwrap()).await;
-            client.shutdown().await.unwrap();
-            return;
-        }
+    }
+    if reset {
+        check_reset(&client, &docker, &guard.distro).await;
+    }
+    if reset || (!integration && !checks.is_empty()) {
+        client.shutdown().await.unwrap();
+        return;
     }
     let docker_ref = &docker;
     tokio::task::block_in_place(|| build_big_image(docker_ref, integration));
