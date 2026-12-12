@@ -95,6 +95,74 @@ pub fn meta_path(config_dir: &Path, name: &str) -> PathBuf {
     meta_root(config_dir).join(context_id(name)).join(META_FILE)
 }
 
+/// Register a verified, user-owned Windows endpoint. Never adopt a context or
+/// change the current context, even when a second writer races registration.
+pub fn register_windows_context(config_dir: &Path, pipe: &str) -> Result<(), ContextError> {
+    use std::io::Write;
+    const NAME: &str = "wisp-windows";
+    let path = meta_path(config_dir, NAME);
+    let host = format!("npipe:////./pipe/{pipe}");
+    if let Some(meta) = read_context(config_dir, NAME)? {
+        if meta.name == NAME && meta.docker_host() == Some(&host) {
+            return Ok(());
+        }
+        return Err(ContextError::ForeignContext {
+            name: NAME.into(),
+            host: meta.docker_host().map(str::to_owned),
+        });
+    }
+    let meta = ContextMeta {
+        name: NAME.into(),
+        metadata: ContextMetadata {
+            description: Some("External Windows engine".into()),
+            ..Default::default()
+        },
+        endpoints: Endpoints {
+            docker: Some(DockerEndpoint {
+                host: Some(host),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        other: Map::new(),
+    };
+    let write = |source| ContextError::Write {
+        path: path.clone(),
+        source,
+    };
+    let bytes = serde_json::to_vec_pretty(&meta).map_err(|source| ContextError::Encode {
+        path: path.clone(),
+        source,
+    })?;
+    let folder = meta_root(config_dir).join(context_id(NAME));
+    fs::create_dir_all(&folder).map_err(write)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&folder).map_err(write)?;
+    tmp.write_all(&bytes).map_err(write)?;
+    tmp.as_file().sync_all().map_err(write)?;
+    tmp.persist_noclobber(&path)
+        .map_err(|err| write(err.error))?;
+    Ok(())
+}
+
+#[test]
+fn windows_context_is_create_only_and_preserves_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let current = dir.join("config.json");
+    let bytes = br#"{"currentContext":"wisp","other":1}"#;
+    fs::write(&current, bytes).unwrap();
+    register_windows_context(dir, "win-one").unwrap();
+    let path = meta_path(dir, "wisp-windows");
+    let before = fs::read(&path).unwrap();
+    let saved = read_context(dir, "wisp-windows").unwrap().unwrap();
+    assert_eq!(saved.docker_host(), Some("npipe:////./pipe/win-one"));
+    assert!(!saved.metadata.wisp_managed);
+    register_windows_context(dir, "win-one").unwrap();
+    assert!(register_windows_context(dir, "win-two").is_err());
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read(current).unwrap(), bytes);
+}
+
 pub fn read_context(config_dir: &Path, name: &str) -> Result<Option<ContextMeta>, ContextError> {
     let path = meta_path(config_dir, name);
     read_optional(&path)?
