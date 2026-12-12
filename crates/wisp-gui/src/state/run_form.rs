@@ -276,11 +276,11 @@ mod tests {
         assert_eq!(selected("").unwrap().gpu, None);
         assert_eq!(
             command(&selected("all").unwrap()),
-            "docker run -d --runtime nvidia --gpus all nginx:1.27"
+            "docker run -d --runtime nvidia --gpus all nginx:1.27",
         );
         assert_eq!(
             command(&selected(" 0 ").unwrap()),
-            "docker run -d --runtime nvidia --gpus device=0 nginx:1.27"
+            "docker run -d --runtime nvidia --gpus device=0 nginx:1.27",
         );
         for bad in ["-1", "0,1", "4294967296", "--privileged", "a"] {
             assert_eq!(selected(bad), Err(RunFormError::Gpu));
