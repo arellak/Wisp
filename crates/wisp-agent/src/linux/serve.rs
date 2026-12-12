@@ -89,7 +89,7 @@ type BoxRead = Box<dyn AsyncRead + Send + Unpin>;
 type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
 
 pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
-    let (logger, mut logs) = Logger::new(true);
+    let (mut logger, mut logs) = Logger::new(true);
     let shared_vm = options.control == ControlChannel::Stdio;
     let control = match (options.control, &options.control_secret) {
         (ControlChannel::Stdio, secret) => {
@@ -120,6 +120,7 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let mut inbox = carrier::spawn_reader(reader);
     let mut sigterm = signal(SignalKind::terminate()).map_err(ServeError::Signals)?;
     let mut sigint = signal(SignalKind::interrupt()).map_err(ServeError::Signals)?;
+    logger.control_ready();
 
     let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .ok()
@@ -162,7 +163,7 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
             frame = inbox.recv() => match frame {
                 None => break (ExitReason::HostClosed, DEFAULT_SHUTDOWN_TIMEOUT),
                 Some(Err(e)) => {
-                    logger.error(format!("control channel failed: {e}"));
+                    eprintln!("wisp-agent: error: control channel failed: {e}");
                     break (ExitReason::Fatal, DEFAULT_SHUTDOWN_TIMEOUT);
                 }
                 Some(Ok(frame)) => {
