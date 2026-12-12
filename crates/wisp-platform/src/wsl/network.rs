@@ -29,7 +29,7 @@ pub fn host_address(
     network: &GuestNetwork,
     is_host_address: impl Fn(Ipv4Addr) -> bool,
 ) -> Option<HostAddress> {
-    if let Some(address) = shared_address(network, is_host_address) {
+    if let Some(address) = shared_address(network, &is_host_address) {
         return Some(HostAddress {
             mode: NetworkingMode::Mirrored,
             address,
@@ -37,11 +37,18 @@ pub fn host_address(
     }
     network
         .default_gateway
-        .filter(|gateway| !gateway.is_unspecified() && !gateway.is_loopback())
+        .filter(|gateway| usable(*gateway) && is_host_address(*gateway))
         .map(|address| HostAddress {
             mode: NetworkingMode::Nat,
             address,
         })
+}
+
+fn usable(address: Ipv4Addr) -> bool {
+    !address.is_unspecified()
+        && !address.is_loopback()
+        && !address.is_multicast()
+        && !address.is_broadcast()
 }
 
 /// Once mirrored mode is known, losing the shared address must never select the LAN router.
@@ -49,14 +56,11 @@ pub(crate) fn shared_address(
     network: &GuestNetwork,
     is_host_address: impl Fn(Ipv4Addr) -> bool,
 ) -> Option<Ipv4Addr> {
-    network.addresses.iter().copied().find(|a| {
-        !a.is_unspecified()
-            && !a.is_loopback()
-            && !a.is_multicast()
-            && !a.is_broadcast()
-            && network.default_gateway != Some(*a)
-            && is_host_address(*a)
-    })
+    network
+        .addresses
+        .iter()
+        .copied()
+        .find(|a| usable(*a) && network.default_gateway != Some(*a) && is_host_address(*a))
 }
 
 /// A socket binds only to an address of one of the host's own interfaces.
@@ -112,7 +116,7 @@ mod tests {
 
     #[test]
     fn nat_mode_uses_the_default_gateway() {
-        let found = host_address(&network(Some(GATEWAY), &[GUEST]), |_| false);
+        let found = host_address(&network(Some(GATEWAY), &[GUEST]), |a| a == GATEWAY);
         assert_eq!(
             found,
             Some(HostAddress {
@@ -120,6 +124,22 @@ mod tests {
                 address: GATEWAY,
             }),
         );
+    }
+
+    #[test]
+    fn a_router_is_not_a_windows_gateway_while_the_shared_address_is_missing() {
+        assert_eq!(
+            host_address(&network(Some(GATEWAY), &[GUEST]), |_| false),
+            None,
+        );
+        for invalid in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::BROADCAST,
+            Ipv4Addr::new(224, 0, 0, 1),
+        ] {
+            assert_eq!(host_address(&network(Some(invalid), &[]), |_| true), None);
+        }
     }
 
     #[test]
