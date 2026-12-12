@@ -18,7 +18,7 @@ fn dedicated_pipe(pipe: &str, linux: &str) -> bool {
                 | "wisp"
                 | "docker_engine"
                 | "docker_engine_windows"
-                | "docker_engine_linux"
+                | "docker_engine_linux",
         )
         && !lower.starts_with("dockerdesktop")
         && !lower.starts_with("docker-desktop")
