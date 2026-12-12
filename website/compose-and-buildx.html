@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="wisp.svg">
+  <link rel="describedby" href="llms.txt" type="text/plain">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="docs.css">
+  <script src="docs.js" defer></script>
+  <title>Docker Compose and Buildx on Windows with Wisp</title>
+  <meta name="description" content="Run a local Compose project using the Wisp Docker context. Check the build driver, build a test image with Buildx and verify the result in PowerShell.">
+  <link rel="canonical" href="https://wisp-stack.org/compose-and-buildx.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Wisp">
+  <meta property="og:url" content="https://wisp-stack.org/compose-and-buildx.html">
+  <meta property="og:title" content="Docker Compose and Buildx on Windows with Wisp">
+  <meta property="og:description" content="Run a local Compose project using the Wisp Docker context. Check the build driver, build a test image with Buildx and verify the result in PowerShell.">
+  <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Docker Compose and Buildx on Windows with Wisp">
+  <meta name="twitter:description" content="Run a local Compose project using the Wisp Docker context. Check the build driver, build a test image with Buildx and verify the result in PowerShell.">
+  <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta name="twitter:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://wisp-stack.org/compose-and-buildx.html#article",
+        "url": "https://wisp-stack.org/compose-and-buildx.html",
+        "headline": "Docker Compose and Buildx on Windows with Wisp",
+        "description": "Run a local Compose project using the Wisp Docker context. Check the build driver, build a test image with Buildx and verify the result in PowerShell.",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@id": "https://wisp-stack.org/#website"
+        },
+        "about": {
+          "@type": "SoftwareApplication",
+          "@id": "https://wisp-stack.org/#software",
+          "name": "Wisp",
+          "url": "https://wisp-stack.org/"
+        },
+        "image": "https://wisp-stack.org/wisp-social.png",
+        "author": {
+          "@type": "Person",
+          "name": "arellak",
+          "url": "https://github.com/arellak"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="index.html"><img src="wisp.svg" width="36" height="36" alt="">Wisp</a>
+      <a href="index.html#features" class="extra">Features</a>
+      <a href="docs.html">Docs</a>
+      <a href="wisp-vs-docker-desktop.html" class="extra">Compare</a>
+      <a href="index.html#faq" class="extra">FAQ</a>
+      <button class="theme" type="button" aria-label="Switch to light mode" hidden></button>
+      <a class="github" href="https://github.com/arellak/Wisp" aria-label="Wisp on GitHub">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.1.82-.26.82-.58l-.02-2.24c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.1-.75.08-.74.08-.74 1.2.08 1.84 1.24 1.84 1.24 1.08 1.83 2.82 1.3 3.5.99.11-.78.42-1.31.76-1.61-2.66-.3-5.46-1.33-5.46-5.94 0-1.31.47-2.38 1.24-3.22-.12-.31-.53-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.87.12 3.18.77.84 1.23 1.91 1.23 3.22 0 4.62-2.8 5.63-5.47 5.93.43.37.81 1.1.81 2.22l-.02 3.3c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <nav class="contents" aria-label="On this page">
+      <div class="tools">
+        <input hidden type="search" placeholder="Find in guide" aria-label="Search this guide" aria-controls="topics">
+        <button type="button" aria-controls="topics" aria-expanded="true" hidden>Topics</button>
+      </div>
+      <div id="topics">
+        <div>
+          <strong>On this page</strong>
+          <a href="#overview">Overview</a>
+          <a href="#check">Check the plugins</a>
+          <a href="#compose">Run a project</a>
+          <a href="#build">Build an image</a>
+          <a href="#cleanup">Clean up</a>
+        </div>
+        <span class="search-hint" role="status"></span>
+      </div>
+    </nav>
+
+    <article>
+      <section id="overview">
+        <p class="kicker"><a href="index.html#guides">Windows guides</a> / Compose and Buildx</p>
+        <h1>Docker Compose and Buildx with Wisp</h1>
+        <p class="lead">Wisp bundles Docker Compose and Buildx. You can run a Compose project on the <code>wisp</code> context and build an image with the engine’s default builder.</p>
+        <p>Use a disposable Windows environment with <a href="docker-without-desktop.html">Wisp installed and tested</a>. Work in a new empty directory. This example pulls an Nginx image and publishes a web server on the local machine.</p>
+      </section>
+
+      <section id="check">
+        <h2>Check your Docker tools</h2>
+        <pre><code>wisp start
+docker --context wisp compose version
+docker --context wisp buildx version
+docker --context wisp buildx ls</code></pre>
+        <p>Look for the Wisp endpoint in the builder list. If the CLI cannot find a plugin, check <code>Get-Command docker</code> in PowerShell. Use <code>wisp context plugins</code> to register the bundled plugins and repeat the version checks.</p>
+      </section>
+
+      <section id="compose">
+        <h2>Run a local web server</h2>
+        <p>Save this file as <code>compose.yaml</code>. Choose a free loopback port if another project uses 8080.</p>
+        <pre><code>name: wisp-example
+services:
+  web:
+    image: nginx:alpine
+    ports:
+      - "127.0.0.1:8080:80"</code></pre>
+        <p>From the same directory in PowerShell, check the configuration and start the project.</p>
+        <pre><code>docker --context wisp compose config --quiet
+docker --context wisp compose up -d
+docker --context wisp compose ps</code></pre>
+        <p>Open <code>http://127.0.0.1:8080/</code> in a browser. Expect the Nginx welcome page. If the page does not load, inspect <code>docker --context wisp compose logs web</code> and check <a href="docs.html#network">WSL port forwarding</a>.</p>
+      </section>
+
+      <section id="build">
+        <h2>Build and load a test image</h2>
+        <p>Save these two lines as <code>Dockerfile</code> in the same folder. The image includes a marker you can read back from a temporary container.</p>
+        <pre><code>FROM nginx:alpine
+RUN echo "Built with Wisp" &gt; /usr/share/nginx/html/index.html</code></pre>
+        <p>Use the <code>wisp</code> builder listed for this context and load the result into the local image store. Keep the build directory free of private files.</p>
+        <pre><code>docker --context wisp buildx build --builder wisp --load -t wisp-example:local .
+docker --context wisp run --rm wisp-example:local cat /usr/share/nginx/html/index.html</code></pre>
+        <p>Expect <code>Built with Wisp</code>. The Compose service still uses the original Nginx image. For more on selecting a builder, see <a href="https://docs.docker.com/build/builders/">Docker’s builder guide</a>.</p>
+      </section>
+
+      <section id="cleanup">
+        <h2>Remove the example project</h2>
+        <p>Run these commands only in the example directory, after confirming the project and image names. They remove the example’s service, project network and locally built image.</p>
+        <pre><code>docker --context wisp compose down
+docker --context wisp image rm wisp-example:local</code></pre>
+        <p>Wisp can stop the idle engine after the <a href="docs.html#config">configured timeout</a>.</p>
+      </section>
+
+      <nav class="guides" aria-label="More on Wisp">
+        <a href="docs.html">Full Wisp user guide</a>
+        <a href="index.html#guides">All Windows guides</a>
+      </nav>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap">
+      <span>Based on Wisp by arellak (<a href="https://github.com/arellak/Wisp">https://github.com/arellak/Wisp</a>)</span>
+      <a href="https://github.com/arellak/Wisp/blob/main/LICENSE">GPL-3.0-or-later</a>
+      <a href="https://github.com/arellak/Wisp/blob/main/NOTICE">Attribution</a>
+      <a href="https://github.com/arellak/Wisp/security/advisories/new">Report a vulnerability</a>
+    </div>
+  </footer>
+</body>
+</html>

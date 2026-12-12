@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="wisp.svg">
+  <link rel="describedby" href="llms.txt" type="text/plain">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="docs.css">
+  <script src="docs.js" defer></script>
+  <title>Wisp vs Docker Desktop on Windows – Features and Trade-offs</title>
+  <meta name="description" content="Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.">
+  <link rel="canonical" href="https://wisp-stack.org/wisp-vs-docker-desktop.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Wisp">
+  <meta property="og:url" content="https://wisp-stack.org/wisp-vs-docker-desktop.html">
+  <meta property="og:title" content="Wisp vs Docker Desktop on Windows – Features and Trade-offs">
+  <meta property="og:description" content="Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.">
+  <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wisp vs Docker Desktop on Windows – Features and Trade-offs">
+  <meta name="twitter:description" content="Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.">
+  <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta name="twitter:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://wisp-stack.org/wisp-vs-docker-desktop.html#article",
+        "url": "https://wisp-stack.org/wisp-vs-docker-desktop.html",
+        "headline": "Wisp vs Docker Desktop on Windows – Features and Trade-offs",
+        "description": "Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@id": "https://wisp-stack.org/#website"
+        },
+        "about": {
+          "@type": "SoftwareApplication",
+          "@id": "https://wisp-stack.org/#software",
+          "name": "Wisp",
+          "url": "https://wisp-stack.org/"
+        },
+        "image": "https://wisp-stack.org/wisp-social.png",
+        "author": {
+          "@type": "Person",
+          "name": "arellak",
+          "url": "https://github.com/arellak"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="index.html"><img src="wisp.svg" width="36" height="36" alt="">Wisp</a>
+      <a href="index.html#features" class="extra">Features</a>
+      <a href="docs.html">Docs</a>
+      <a href="wisp-vs-docker-desktop.html" class="extra" aria-current="page">Compare</a>
+      <a href="index.html#faq" class="extra">FAQ</a>
+      <button class="theme" type="button" aria-label="Switch to light mode" hidden></button>
+      <a class="github" href="https://github.com/arellak/Wisp" aria-label="Wisp on GitHub">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.1.82-.26.82-.58l-.02-2.24c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.1-.75.08-.74.08-.74 1.2.08 1.84 1.24 1.84 1.24 1.08 1.83 2.82 1.3 3.5.99.11-.78.42-1.31.76-1.61-2.66-.3-5.46-1.33-5.46-5.94 0-1.31.47-2.38 1.24-3.22-.12-.31-.53-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.87.12 3.18.77.84 1.23 1.91 1.23 3.22 0 4.62-2.8 5.63-5.47 5.93.43.37.81 1.1.81 2.22l-.02 3.3c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <nav class="contents" aria-label="On this page">
+      <div class="tools">
+        <input hidden type="search" placeholder="Find in guide" aria-label="Search this guide" aria-controls="topics">
+        <button type="button" aria-controls="topics" aria-expanded="true" hidden>Topics</button>
+      </div>
+      <div id="topics">
+        <div>
+          <strong>On this page</strong>
+          <a href="#overview">Overview</a>
+          <a href="#tools">Tools and compatibility</a>
+          <a href="#memory">Memory and startup</a>
+          <a href="#trial">Try both</a>
+        </div>
+        <span class="search-hint" role="status"></span>
+      </div>
+    </nav>
+
+    <article>
+      <section id="overview">
+        <p class="kicker"><a href="index.html#guides">Windows guides</a> / Wisp vs Docker Desktop</p>
+        <h1>Wisp vs Docker&nbsp;Desktop on Windows</h1>
+        <p class="lead">Wisp is an open-source option for developers who use Linux containers on Windows x64 and want the engine to stop between sessions. It works with the Docker CLI, Compose and Buildx.</p>
+        <p><strong>Wisp is still in development.</strong> Keep production workloads on a supported setup. If your project depends on Windows containers, integrated Kubernetes or Docker Desktop extensions, Wisp cannot replace that workflow today.</p>
+      </section>
+
+      <section id="tools">
+        <h2>Which tools can I keep?</h2>
+        <table>
+          <thead><tr><th scope="col">Your workflow</th><th scope="col">What changes with Wisp</th></tr></thead>
+          <tbody>
+            <tr><td>Docker CLI</td><td>Choose the <code>wisp</code> context. The default Windows Docker pipe can still belong to Docker Desktop.</td></tr>
+            <tr><td>Compose projects</td><td>Keep your Compose files. Recreate the project on Wisp and check the volume names and Windows paths.</td></tr>
+            <tr><td>Buildx</td><td>Check the selected builder. Existing build caches belong to the previous engine or builder.</td></tr>
+            <tr><td>Images and volumes</td><td>Wisp stores its own data. Switching context changes the listing you see. Moving data requires a separate copy.</td></tr>
+            <tr><td>IDE integrations</td><td>Tools that ignore Docker contexts may need an explicit endpoint. Check which engine they reach before starting a project.</td></tr>
+          </tbody>
+        </table>
+        <p>Both tools can use WSL 2 for Linux containers. See <a href="https://docs.docker.com/desktop/features/wsl/">Docker’s WSL 2 documentation</a> and <a href="docs.html#architecture">Wisp’s architecture</a> for how each connects to Windows.</p>
+      </section>
+
+      <section id="memory">
+        <h2>What happens between projects?</h2>
+        <p>When Wisp has no active work, its default five-minute idle timer can stop the distribution. The next Docker command that needs the engine pays the startup cost. The Wisp benchmark measured a median of 2.94 seconds with the WSL VM already up and 5.55 seconds with it stopped.</p>
+        <p>On the test PC, the Windows processes used 13.8 MiB for Wisp and 260.0 MiB for Docker Desktop 4.26.1 while running the same Compose project in separate sessions. These figures exclude the Linux VM. They describe the tested versions and workload only.</p>
+        <p>See <a href="benchmarks.html">memory measurements and caveats</a> and the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md#docker-desktop">original comparison</a>. Docker Desktop startup time was not measured.</p>
+      </section>
+
+      <section id="trial">
+        <h2>Can I keep Docker Desktop installed?</h2>
+        <p>Yes. Wisp has a separate engine pipe and context. If both engines run together they can compete for memory, networking and published ports. For predictable networking, run one at a time outside of migration.</p>
+        <pre><code>docker context ls
+docker --context wisp ps
+wisp doctor</code></pre>
+        <p>If Docker Desktop resets your selection when it starts or quits, <code>wisp context show</code> helps identify the change. You can <a href="docker-without-desktop.html">try a disposable container</a> before deciding whether to <a href="migrate-from-docker-desktop.html">copy any data</a>.</p>
+      </section>
+
+      <nav class="guides" aria-label="More on Wisp">
+        <a href="docs.html">Full Wisp user guide</a>
+        <a href="index.html#guides">All Windows guides</a>
+      </nav>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap">
+      <span>Based on Wisp by arellak (<a href="https://github.com/arellak/Wisp">https://github.com/arellak/Wisp</a>)</span>
+      <a href="https://github.com/arellak/Wisp/blob/main/LICENSE">GPL-3.0-or-later</a>
+      <a href="https://github.com/arellak/Wisp/blob/main/NOTICE">Attribution</a>
+      <a href="https://github.com/arellak/Wisp/security/advisories/new">Report a vulnerability</a>
+    </div>
+  </footer>
+</body>
+</html>

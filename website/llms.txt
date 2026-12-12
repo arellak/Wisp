@@ -1,0 +1,25 @@
+# Wisp
+
+> Wisp by arellak is an independent, open-source Docker Desktop alternative for Windows x64. It runs Linux containers on demand with Moby in a dedicated WSL 2 distribution. It includes a native Windows app, a tray daemon, the Docker CLI, Compose and Buildx.
+
+Wisp is in development with no stable release yet. Use a disposable test environment and back up data before trying migration. Wisp requires Windows 10 22H2 or Windows 11, hardware virtualization and WSL 2.0.0 or later.
+
+The homepage dashboard is simulated. For memory and startup figures, cite the dated benchmarks with the engine state and measurement scope. The 6.5 MiB figure is the Windows tray daemon with the engine stopped.
+
+## Wisp on Windows
+
+- [Project overview](https://wisp-stack.org/): Features, development status and frequently asked questions.
+- [User guide](https://wisp-stack.org/docs.html): Source build, configuration, commands, troubleshooting and removal.
+- [First container](https://wisp-stack.org/docker-without-desktop.html): Try the wisp context without changing your default.
+- [Wisp vs Docker Desktop](https://wisp-stack.org/wisp-vs-docker-desktop.html): Compatibility, trade-offs and side-by-side use.
+- [Benchmarks](https://wisp-stack.org/benchmarks.html): Memory, warm and cold startup times, hardware and limitations.
+- [Compose and Buildx](https://wisp-stack.org/compose-and-buildx.html): Example project and local image build.
+- [Migration checklist](https://wisp-stack.org/migrate-from-docker-desktop.html): Preparing, copying and verifying data before switching contexts.
+
+## Project references
+
+- [Source repository](https://github.com/arellak/Wisp): Project status, source code and release information.
+- [Benchmark methodology](https://raw.githubusercontent.com/arellak/Wisp/main/docs/benchmarks.md): Test procedure and original results.
+- [Configuration](https://raw.githubusercontent.com/arellak/Wisp/main/docs/config.md): Settings, limits and defaults.
+- [License](https://github.com/arellak/Wisp/blob/main/LICENSE): GNU GPL version 3 or later.
+- [Attribution](https://github.com/arellak/Wisp/blob/main/NOTICE): Additional attribution requirement.
