@@ -1,6 +1,7 @@
 //! Buildx runs against the same relay as the GUI, independent of the selected Docker context.
 use std::{
-    path::PathBuf,
+    io::{Read, Write},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -80,7 +81,72 @@ fn cache_summary(text: &str) -> Result<String, String> {
 pub struct Buildx<R> {
     program: PathBuf,
     host: String,
+    builder: String,
     runner: R,
+}
+
+pub fn builder_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if !name
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        || name.len() > 128
+    {
+        return Err("Enter a builder name, for example default.".into());
+    }
+    Ok(name)
+}
+
+fn validate_trace(text: &str) -> Result<(), String> {
+    let json: Value = serde_json::from_str(text).map_err(|_| "Invalid trace JSON.")?;
+    let traces = json["data"].as_array().ok_or("Missing trace data.")?;
+    if traces.is_empty() || traces.iter().any(|trace| !trace["spans"].is_array()) {
+        return Err("Expected Buildx trace data with spans.".into());
+    }
+    Ok(())
+}
+
+pub fn read_build_file(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() || !path.is_file() {
+        return Err("Choose an existing JSON file using its full path.".into());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take((MAX_OUTPUT + 1) as u64).read_to_string(&mut text))
+        .map_err(|e| format!("Cannot read trace. {e}"))?;
+    if text.len() > MAX_OUTPUT {
+        return Err("Trace exceeds 4 MiB.".into());
+    }
+    if validate_trace(&text).is_ok() {
+        return Ok(text);
+    }
+    let rows =
+        records(&text).map_err(|_| "Expected Buildx history JSON lines or a Jaeger trace.")?;
+    if rows.is_empty() || text.lines().filter(|s| !s.trim().is_empty()).count() > MAX_RECORDS {
+        return Err("Choose a history file with 1 to 100 records.".into());
+    }
+    Ok(rows
+        .into_iter()
+        .map(|r| format!("{} · {} · {}", r.id, r.name, r.summary))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn save_trace(path: &Path, text: &str) -> Result<(), String> {
+    validate_trace(text)?;
+    let folder = path
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or("Enter a full output path.")?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    temp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    temp.persist_noclobber(path)
+        .map_err(|e| format!("Cannot save trace. {}", e.error))?;
+    Ok(())
 }
 
 impl<R: ProcessRunner> Buildx<R> {
@@ -94,6 +160,7 @@ impl<R: ProcessRunner> Buildx<R> {
         Self {
             program,
             host: format!("npipe:////./pipe/{pipe}"),
+            builder: "default".into(),
             runner,
         }
     }
@@ -102,7 +169,7 @@ impl<R: ProcessRunner> Buildx<R> {
         let line = CommandLine {
             program: self.program.clone(),
             host: self.host.clone(),
-            args: ["--builder", "default"]
+            args: ["--builder", self.builder.as_str()]
                 .iter()
                 .chain(args)
                 .map(|arg| (*arg).into())
@@ -153,6 +220,28 @@ impl<R: ProcessRunner> Buildx<R> {
         Err("Buildx stopped without reporting an exit code.".into())
     }
 
+    pub fn select(&mut self, builder: &str) -> Result<(), String> {
+        self.builder = builder_name(builder)?.into();
+        Ok(())
+    }
+
+    pub async fn inspect_builder(&self, bootstrap: bool) -> Result<String, String> {
+        if bootstrap {
+            self.output(&["inspect", "--bootstrap", "--", &self.builder], false)
+                .await
+        } else {
+            self.output(&["inspect", "--", &self.builder], false).await
+        }
+    }
+
+    pub async fn export_trace(&self, id: &str, path: PathBuf) -> Result<(), String> {
+        // A piped stdout makes Buildx return Jaeger JSON without starting its web UI.
+        let text = self.output(&["history", "trace", "--", id], false).await?;
+        tokio::task::spawn_blocking(move || save_trace(&path, &text))
+            .await
+            .map_err(|_| "Could not write trace.")?
+    }
+
     pub async fn history(&self) -> Result<Vec<Record>, String> {
         records(
             &self
@@ -199,6 +288,28 @@ mod tests {
     use std::{cell::RefCell, collections::VecDeque, io};
 
     const HISTORY: &str = r#"{"ref":"default/default/xyz","name":"local","status":"completed","created_at":"2026-12-10T12:00:00Z","completed_at":"2026-12-10T12:00:01.5Z","cached_steps":3,"total_steps":4}"#;
+
+    #[test]
+    fn validates_builders_and_only_round_trips_new_trace_files() {
+        assert_eq!(builder_name(" worker-1 ").unwrap(), "worker-1");
+        for bad in ["", "-other", "../builder", "tcp://host", "a b"] {
+            assert!(builder_name(bad).is_err());
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("trace.json");
+        assert!(save_trace(&path, "{}").is_err());
+        assert!(!path.exists());
+        let data = r#"{"data":[{"spans":[]}]}"#;
+        save_trace(&path, data).unwrap();
+        assert!(save_trace(&path, data).is_err());
+        assert_eq!(read_build_file(&path).unwrap(), data);
+        std::fs::write(&path, HISTORY).unwrap();
+        assert!(read_build_file(&path).unwrap().contains("xyz · local"));
+        std::fs::write(&path, "{}").unwrap();
+        assert!(read_build_file(&path).is_err());
+        std::fs::write(&path, vec![b' '; MAX_OUTPUT + 1]).unwrap();
+        assert!(read_build_file(&path).is_err());
+    }
 
     #[test]
     fn reads_json_lines_and_rejects_bad_refs() {
@@ -254,6 +365,7 @@ mod tests {
         let bx = Buildx {
             program: "docker-buildx.exe".into(),
             host: "npipe:////./pipe/wisp-test-builds".into(),
+            builder: "default".into(),
             runner,
         };
         let row = bx.history().await.unwrap().pop().unwrap();

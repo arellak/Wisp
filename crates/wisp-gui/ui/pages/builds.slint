@@ -6,15 +6,22 @@ import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { LogView } from "../components/log-view.slint";
 import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
+import { Dialog, DialogButtons } from "../components/dialog.slint";
+import { TextField } from "../components/text-field.slint";
 import { BuildState } from "../globals/build-state.slint";
 
 export component BuildsPage inherits Rectangle {
     in property <bool> running;
     callback start-engine();
     property <bool> confirm;
+    property <bool> choose;
+    property <bool> trace;
+    property <string> export-id;
     init => { BuildState.refresh(); }
     changed running => {
         root.confirm = false;
+        root.choose = false;
+        root.trace = false;
         if root.running { BuildState.refresh(); }
     }
     VerticalLayout {
@@ -22,7 +29,20 @@ export component BuildsPage inherits Rectangle {
         spacing: Theme.space-m;
         PageHeader {
             title: "Builds";
-            subtitle: "Recent builds on Wisp’s default builder";
+            subtitle: "Builder · " + BuildState.builder;
+            if root.running: Button {
+                text: "Builder…";
+                enabled: !BuildState.busy;
+                clicked => { root.choose = true; }
+            }
+            if root.running: Button {
+                text: "Open file…";
+                enabled: !BuildState.busy;
+                clicked => {
+                    root.export-id = "";
+                    root.trace = true;
+                }
+            }
             if !root.running: Button {
                 text: "Start engine";
                 clicked => { root.start-engine(); }
@@ -50,6 +70,14 @@ export component BuildsPage inherits Rectangle {
                     enabled: !BuildState.busy;
                     clicked => { root.confirm = true; }
                 }
+                if BuildState.record-id != "": Button {
+                    text: "Export trace…";
+                    enabled: !BuildState.busy;
+                    clicked => {
+                        root.export-id = BuildState.record-id;
+                        root.trace = true;
+                    }
+                }
             }
             if BuildState.note != "": Notice { text: BuildState.note; }
             BuildList { vertical-stretch: 1; }
@@ -62,11 +90,56 @@ export component BuildsPage inherits Rectangle {
             }
         }
     }
+    if root.choose: Dialog {
+        title: "Buildx builder";
+        description: "Use a trusted builder name from docker buildx ls. Selection applies to Wisp only. Starting a builder can download its image.";
+        card-width: 540px;
+        cancelled => { root.choose = false; }
+        builder := TextField {
+            label: "Builder name";
+            text: BuildState.builder;
+        }
+        DialogButtons {
+            Button { text: "Cancel"; clicked => { root.choose = false; } }
+            Button {
+                text: "Inspect";
+                enabled: builder.text == BuildState.builder;
+                clicked => { root.choose = false; BuildState.show-builder(false); }
+            }
+            Button {
+                text: "Start";
+                enabled: builder.text == BuildState.builder && builder.text != "default";
+                clicked => { root.choose = false; BuildState.show-builder(true); }
+            }
+            Button {
+                text: "Use builder";
+                kind: ButtonKind.primary;
+                enabled: builder.text != "";
+                clicked => { BuildState.select-builder(builder.text); root.choose = false; }
+            }
+        }
+    }
+    if root.trace: Dialog {
+        title: root.export-id == "" ? "Open build data" : "Export build trace";
+        description: root.export-id == "" ? "Open up to 100 Buildx history records in JSON lines format, or a Jaeger JSON trace. Maximum size 4 MiB." : "Traces can contain private build details. Save to a new JSON file up to 4 MiB.";
+        card-width: 520px;
+        cancelled => { root.trace = false; }
+        file := TextField { label: "Full file path"; mono: true; }
+        DialogButtons {
+            Button { text: "Cancel"; clicked => { root.trace = false; } }
+            Button {
+                text: root.export-id == "" ? "Open" : "Export";
+                kind: ButtonKind.primary;
+                enabled: file.text != "";
+                clicked => { BuildState.trace(root.export-id, file.text); root.trace = false; }
+            }
+        }
+    }
     if root.confirm: ConfirmDialog {
         width: parent.width;
         height: parent.height;
-        title: "Prune unused build cache?";
-        message: "Later builds may need to download layers or repeat steps. Wisp will request a disk trim after pruning.";
+        title: "Prune the cache on " + BuildState.builder + "?";
+        message: "Later builds may need to download layers or repeat steps." + (BuildState.builder == "default" ? " Wisp will request a disk trim after pruning." : "");
         confirm-kind: ButtonKind.danger;
         confirm-text: "Prune cache";
         confirmed => {
