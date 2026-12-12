@@ -114,6 +114,9 @@ pub async fn gather(session: &Target) -> Facts {
             .as_ref()
             .ok()
             .map(|loaded| loaded.config.docker.inject_host_docker_internal),
+        gateway_override: config
+            .as_ref()
+            .is_ok_and(|loaded| loaded.config.docker.daemon.has_host_gateway()),
         default_distro: wsl::default_distribution().map_err(|e| e.to_string()),
         distro: DistroFacts {
             name: session.distro.as_str().to_owned(),

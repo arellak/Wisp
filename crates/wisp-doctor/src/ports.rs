@@ -28,9 +28,10 @@ fn loopback(ip: &str) -> Option<IpAddr> {
     }
 }
 
-pub(super) async fn probe<'a>(ports: impl Iterator<Item = &'a Port>) -> PublishedPorts {
-    let mut result = PublishedPorts::default();
-    let mut targets = BTreeSet::new();
+const MAX_PROBES: usize = 128;
+
+fn plan<'a>(ports: impl Iterator<Item = &'a Port>, result: &mut PublishedPorts) -> Vec<SocketAddr> {
+    let (mut v4, mut v6) = (BTreeSet::new(), BTreeSet::new());
     for port in ports {
         let Some(public) = port.public.filter(|&p| p != 0) else {
             continue;
@@ -41,15 +42,36 @@ pub(super) async fn probe<'a>(ports: impl Iterator<Item = &'a Port>) -> Publishe
             port.ip.as_deref().and_then(loopback),
         ) {
             ("tcp", Some(ip)) => {
+                let targets = if ip.is_ipv4() { &mut v4 } else { &mut v6 };
                 targets.insert(SocketAddr::new(ip, public));
             }
-            _ => result.skipped += 1,
+            ("tcp", None) => result.unsupported_address += 1,
+            ("udp", _) => result.udp += 1,
+            _ => result.other_protocol += 1,
         }
     }
 
+    // Alternate families before applying the cap so the IPv4 set cannot exhaust
+    // either the count limit or the time budget before the first IPv6 check.
+    let total = v4.len() + v6.len();
+    let (mut v4, mut v6) = (v4.into_iter(), v6.into_iter());
+    let mut selected = Vec::with_capacity(total.min(MAX_PROBES));
+    while selected.len() < total.min(MAX_PROBES) {
+        selected.extend(v4.next());
+        if selected.len() < MAX_PROBES {
+            selected.extend(v6.next());
+        }
+    }
+    result.incomplete = total - selected.len();
+    selected
+}
+
+pub(super) async fn probe<'a>(ports: impl Iterator<Item = &'a Port>) -> PublishedPorts {
+    let mut result = PublishedPorts::default();
+    let targets = plan(ports, &mut result);
     let mut probes = JoinSet::new();
     let total = targets.len();
-    let mut targets = targets.into_iter().take(128);
+    let mut targets = targets.into_iter();
     let work = async {
         loop {
             while probes.len() < 8 {
@@ -71,7 +93,7 @@ pub(super) async fn probe<'a>(ports: impl Iterator<Item = &'a Port>) -> Publishe
         }
     };
     let _ = timeout(Duration::from_secs(2), work).await;
-    result.skipped += total - result.reachable - result.failed.len();
+    result.incomplete += total - result.reachable - result.failed.len();
     result.failed.sort_unstable();
     result
 }
@@ -101,7 +123,8 @@ mod tests {
         )
         .unwrap();
         let result = probe(ports.iter()).await;
-        assert_eq!(result.skipped, 2);
+        assert_eq!(result.skipped(), 2);
+        assert_eq!((result.udp, result.unsupported_address), (1, 1));
         assert_eq!(result.reachable, 0);
         assert!(result.failed.is_empty());
         let mut facts = healthy();
@@ -111,6 +134,56 @@ mod tests {
                 .iter()
                 .any(|c| c.id == CheckId::PublishedPorts && c.status == Status::Skipped),
         );
+    }
+
+    #[test]
+    fn both_families_get_probes_before_the_limit() {
+        let tcp = |ip: &str, public| Port {
+            ip: Some(ip.into()),
+            public: Some(public),
+            protocol: "tcp".into(),
+        };
+        let mut ports: Vec<_> = (1..=128).map(|p| tcp("0.0.0.0", p)).collect();
+        ports.extend([tcp("127.0.0.1", 1), tcp("::", 80), tcp("::1", 80)]);
+        let mut report = PublishedPorts::default();
+        let targets = plan(ports.iter(), &mut report);
+        assert_eq!(targets.len(), MAX_PROBES);
+        assert_eq!(targets[0], SocketAddr::from((Ipv4Addr::LOCALHOST, 1)));
+        assert_eq!(targets[1], SocketAddr::from((Ipv6Addr::LOCALHOST, 80)));
+        assert_eq!(report.incomplete, 1);
+        ports.reverse();
+        assert_eq!(targets, plan(ports.iter(), &mut PublishedPorts::default()));
+        let mut report = PublishedPorts::default();
+        assert_eq!(plan(ports.iter().take(2), &mut report).len(), 1);
+        assert_eq!(report.skipped(), 0);
+    }
+
+    #[test]
+    fn failed_ports_keep_the_reasons_for_unchecked_mappings() {
+        let mut facts = healthy();
+        facts.published_ports = Some(PublishedPorts {
+            failed: vec![SocketAddr::from((Ipv6Addr::LOCALHOST, 443))],
+            udp: 1,
+            unsupported_address: 2,
+            other_protocol: 3,
+            incomplete: 4,
+            ..Default::default()
+        });
+        let check = evaluate(&facts)
+            .into_iter()
+            .find(|c| c.id == CheckId::PublishedPorts)
+            .unwrap();
+        assert_eq!(check.status, Status::Warn);
+        for expected in [
+            "[::1]:443",
+            "10 untested",
+            "1 UDP",
+            "2 non-loopback or unknown",
+            "3 other protocol",
+            "4 incomplete",
+        ] {
+            assert!(check.summary.contains(expected), "{check:?}");
+        }
     }
 
     #[tokio::test]

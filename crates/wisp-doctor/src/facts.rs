@@ -127,7 +127,16 @@ pub struct DockerDesktopFacts {
 pub struct PublishedPorts {
     pub reachable: usize,
     pub failed: Vec<std::net::SocketAddr>,
-    pub skipped: usize,
+    pub udp: usize,
+    pub other_protocol: usize,
+    pub unsupported_address: usize,
+    pub incomplete: usize,
+}
+
+impl PublishedPorts {
+    pub fn skipped(&self) -> usize {
+        self.udp + self.other_protocol + self.unsupported_address + self.incomplete
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +151,7 @@ pub struct Facts {
     pub wsl: Result<WslInfo, Problem>,
     pub wsl_settings: Result<wisp_platform::wsl::settings::Settings, String>,
     pub inject_host_names: Option<bool>,
+    pub gateway_override: bool,
     pub default_distro: Result<Option<String>, String>,
     pub distro: DistroFacts,
     pub config: Result<Vec<String>, Problem>,
