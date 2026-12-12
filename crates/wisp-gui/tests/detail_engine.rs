@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "detail_engine/terminal.rs"]
+mod terminal;
 
 use std::{
     process::{Child, Command, Stdio},
@@ -127,11 +129,11 @@ async fn engine(pipe: &str, distro: &str, tarball: &std::ffi::OsStr) -> (Guard, 
     (guard, client)
 }
 
-async fn chatty(docker: &Docker, name: &str) -> String {
+async fn start_container(docker: &Docker, name: &str, image: &str, command: &str) -> String {
     let mut pull = docker.create_image(
         Some(
             CreateImageOptionsBuilder::default()
-                .from_image(IMAGE)
+                .from_image(image)
                 .build(),
         ),
         None,
@@ -144,8 +146,8 @@ async fn chatty(docker: &Docker, name: &str) -> String {
         .create_container(
             Some(CreateContainerOptionsBuilder::default().name(name).build()),
             ContainerCreateBody {
-                image: Some(IMAGE.to_owned()),
-                cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), CHATTY.to_owned()]),
+                image: Some(image.to_owned()),
+                cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), command.to_owned()]),
                 ..ContainerCreateBody::default()
             },
         )
@@ -184,7 +186,7 @@ fn following_a_chatty_container_keeps_memory_bounded() {
         bollard::API_DEFAULT_VERSION,
     )
     .unwrap();
-    let id = runtime.block_on(chatty(&docker, "chatty"));
+    let id = runtime.block_on(start_container(&docker, "chatty", IMAGE, CHATTY));
 
     let window = headless(1180, 720);
     let recorded = Recorded::default();

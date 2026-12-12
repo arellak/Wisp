@@ -186,7 +186,7 @@ impl Terminal {
     }
 }
 
-pub(crate) fn bind(app: &AppWindow) -> mpsc::Receiver<Attach> {
+pub fn bind(app: &AppWindow) -> mpsc::Receiver<Attach> {
     let (sender, receiver) = mpsc::channel(1);
     let terminal = Rc::new(RefCell::new(None::<Terminal>));
     let state = app.global::<TerminalState>();
