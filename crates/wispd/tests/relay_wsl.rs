@@ -4,6 +4,9 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
 
+#[path = "relay_wsl/ports.rs"]
+mod ports;
+
 use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -571,6 +574,11 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
 
     let docker = Docker::new(&pipe);
+    if let Ok(mode) = std::env::var("WISP_TEST_PORT_MATRIX") {
+        ports::check(&docker, &mode).await;
+        client.shutdown().await.unwrap();
+        return;
+    }
     if std::env::var("WISP_TEST_RESET").as_deref() == Ok("1") {
         check_reset(&client, &docker, &guard.distro).await;
         client.shutdown().await.unwrap();
