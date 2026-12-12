@@ -1,0 +1,68 @@
+# GH-70: disposable comparison VM. See macos.md for the isolated host invocation.
+vmType: vz
+cpus: 2
+memory: 2GiB
+disk: 10GiB
+images:
+  - arch: aarch64
+    location: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img
+    digest: sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e
+  - arch: x86_64
+    location: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+    digest: sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+
+mounts: []
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+propagateProxyEnv: false
+containerd:
+  system: false
+  user: false
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      # Keep the native Moby bundle in sync with distro/{arm64,versions}.toml.
+      arch=$(uname -m)
+      case "$arch" in
+        aarch64) digest=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f ;;
+        x86_64) digest=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 ;;
+        *) echo "Unsupported guest architecture $arch" >&2; exit 1 ;;
+      esac
+      mkdir -p /root/.cache/wisp
+      cd /root/.cache/wisp
+      curl --fail --silent --show-error --max-time 180 --output moby.tgz \
+        "https://download.docker.com/linux/static/stable/$arch/docker-29.10.2.tgz"
+      printf '%s  moby.tgz\n' "$digest" | sha256sum --check -
+      tar -xzf moby.tgz --strip-components=1 -C /usr/local/bin
+  - mode: user
+    script: |
+      #!/bin/sh
+      set -eu
+      sudo systemd-run --unit=wisp-vz-docker --property=Type=exec \
+        /usr/local/bin/dockerd --host=unix:///run/docker.sock --group="$(id -gn)"
+
+probes:
+  - description: Wait for the guest Docker API
+    script: |
+      #!/bin/sh
+      set -eu
+      for attempt in $(seq 1 30); do
+        if /usr/local/bin/docker --host unix:///run/docker.sock ps >/dev/null 2>&1; then
+          exit 0
+        fi
+        sleep 1
+      done
+      exit 1
+    hint: Inspect the guest journal for wisp-vz-docker.service.
+
+portForwards:
+  - guestSocket: /run/docker.sock
+    hostSocket: "{{.Dir}}/sock/docker.sock"
+  - guestIP: 0.0.0.0
+    guestIPMustBeZero: false
+    proto: any
+    ignore: true
