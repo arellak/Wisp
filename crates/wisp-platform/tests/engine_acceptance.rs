@@ -8,13 +8,14 @@
 mod integration_run;
 
 use std::{
-    path::PathBuf,
+    io,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use wisp_agent_proto::{EngineSettings, Limits};
 use wisp_core::{EngineState, Paths, config::EngineTransport};
 use wisp_platform::{
@@ -92,7 +93,43 @@ async fn call<H: EngineHost>(engine: &H, method: &str, path: &str, body: &str) -
     }
 }
 
-/// Keep-alive `GET /_ping` straight over the transport, the baseline for the relay (#26).
+async fn read_ping(stream: &mut (impl AsyncRead + Unpin), buf: &mut [u8]) -> io::Result<()> {
+    let mut read = 0;
+    while read < buf.len() {
+        let count = stream.read(&mut buf[read..]).await?;
+        if count == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        read += count;
+        let reply = &buf[..read];
+        if reply.ends_with(b"OK") && reply.windows(4).any(|w| w == b"\r\n\r\n") {
+            return Ok(());
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, "oversized ping"))
+}
+
+#[tokio::test]
+async fn incomplete_ping_fails_without_spinning() {
+    let mut buf = [0; 4096];
+    let mut partial = &b"HTTP/1.1 200 OK\r\n\r\n"[..];
+    assert_eq!(
+        read_ping(&mut partial, &mut buf).await.unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof,
+    );
+    let mut oversized = &[b'x'; 4096][..];
+    assert_eq!(
+        read_ping(&mut oversized, &mut buf)
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData,
+    );
+    let mut complete = &b"HTTP/1.1 200 OK\r\n\r\nOK"[..];
+    read_ping(&mut complete, &mut buf).await.unwrap();
+}
+
+/// Keep-alive `GET /_ping` straight over the transport, the baseline for the relay (GH-26).
 async fn ping_p50<H: EngineHost>(engine: &H, count: usize) -> Duration {
     let mut stream = engine.transport().unwrap().connect().await.unwrap();
     let mut samples = Vec::with_capacity(count);
@@ -103,14 +140,10 @@ async fn ping_p50<H: EngineHost>(engine: &H, count: usize) -> Duration {
             .write_all(b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
             .await
             .unwrap();
-        let mut read = 0;
-        loop {
-            read += stream.read(&mut buf[read..]).await.unwrap();
-            let text = String::from_utf8_lossy(&buf[..read]);
-            if text.contains("\r\n\r\n") && text.ends_with("OK") {
-                break;
-            }
-        }
+        tokio::time::timeout(Duration::from_secs(30), read_ping(&mut stream, &mut buf))
+            .await
+            .unwrap()
+            .unwrap();
         samples.push(started.elapsed());
     }
     samples.sort();
@@ -135,25 +168,82 @@ fn unique_distro() -> DistroName {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs WSL 2 and a distro tarball in WISP_TEST_DISTRO_TARBALL"]
 async fn install_start_docker_stop_upgrade_start() {
+    lifecycle(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs WSL --compact, WISP_TEST_DISTRO_TARBALL and WISP_TEST_MOVE_CLI"]
+async fn move_engine_disk_then_upgrade() {
+    let cli = PathBuf::from(std::env::var_os("WISP_TEST_MOVE_CLI").unwrap());
+    assert!(cli.is_absolute() && cli.is_file());
+    lifecycle(Some(&cli)).await;
+}
+
+async fn relocate(cli_exe: &Path, home: &Path, distro: &DistroName, target: &Path) {
+    assert!(distro.is_test());
+    let paths = Paths::under(home.to_owned(), home.join("resources"));
+    wsl::ensure_managed(distro, &paths.distro_dir()).unwrap();
+    // WSL 3.0.5 detaches even a sparse disk before refusing to compact it.
+    if let Err(error) = cli::compact(distro).await {
+        assert!(error.has_code("ERROR_VIRTUAL_DISK_LIMITATION"), "{error}");
+    }
+    let output = Command::new(cli_exe)
+        .args(["disk", "move"])
+        .arg(target)
+        .env("WISP_HOME", home)
+        .env("WISP_DISTRO", distro.as_str())
+        .env("WISP_IPC_ENDPOINT", distro.as_str())
+        .env("WISP_DOCKER_PIPE", format!("{distro}-docker"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "disk move failed: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(!paths.distro_dir().join("ext4.vhdx").try_exists().unwrap());
+    assert!(target.join("ext4.vhdx").is_file());
+    wsl::ensure_managed(distro, target).unwrap();
+    let record = paths.state_dir().join(format!("{distro}.location"));
+    let saved = std::fs::read_to_string(record).unwrap();
+    assert_eq!(saved.lines().count(), 1);
+    assert!(wsl::same_dir(Path::new(saved.trim_end()), target));
+    eprintln!("moved {} to {}", home.display(), target.display());
+}
+
+async fn lifecycle(move_cli: Option<&Path>) {
     let Some(tarball) = std::env::var_os(TARBALL_ENV).map(PathBuf::from) else {
+        assert!(move_cli.is_none(), "set {TARBALL_ENV} to the distro bundle");
         eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
         return;
     };
     let distro = unique_distro();
     assert!(!cli::is_registered(&distro).await.unwrap());
-    let _cleanup = Cleanup(distro.clone());
     let home = tempfile::tempdir().unwrap();
+    let destination =
+        move_cli.map(|_| tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap());
+    let cleanup = Cleanup(distro.clone());
     let paths = Paths::under(home.path().to_path_buf(), home.path().join("resources"));
-    let config = WslBackendConfig {
-        bundle: tarball,
-        ..WslBackendConfig::new(distro.clone(), &paths).unwrap()
-    };
     let current = Arc::new(Mutex::new(settings(EngineTransport::Auto)));
-    let connector = CarrierConnector::with_source({
-        let current = current.clone();
-        move || current.lock().unwrap().clone()
-    });
-    let engine = Supervisor::new(WslBackend::new(config, connector), Timeouts::default());
+    let supervisor = || {
+        let mut config = WslBackendConfig::new(distro.clone(), &paths).unwrap();
+        config.bundle = tarball.clone();
+        if move_cli.is_some() {
+            config.agent_program = "/usr/bin/unshare".to_owned();
+            config.agent_args = vec![
+                "-n".to_owned(),
+                wsl::AGENT_PROGRAM.to_owned(),
+                "serve".to_owned(),
+            ];
+        }
+        let connector = CarrierConnector::with_source({
+            let current = current.clone();
+            move || current.lock().unwrap().clone()
+        });
+        Supervisor::new(WslBackend::new(config, connector), Timeouts::default())
+    };
+    let mut engine = supervisor();
 
     let started = Instant::now();
     engine.start().await.unwrap();
@@ -187,6 +277,11 @@ async fn install_start_docker_stop_upgrade_start() {
     engine.stop().await.unwrap();
     eprintln!("stop took {:?}", started.elapsed());
     assert_eq!(engine.state(), EngineState::Stopped);
+    if let (Some(exe), Some(dir)) = (move_cli, &destination) {
+        drop(engine);
+        relocate(exe, home.path(), &distro, &dir.path().join("moved disk")).await;
+        engine = supervisor();
+    }
 
     cli::exec(
         &distro,
@@ -231,5 +326,9 @@ async fn install_start_docker_stop_upgrade_start() {
 
     engine.stop().await.unwrap();
     assert_eq!(engine.state(), EngineState::Stopped);
-    integration_run::complete();
+    drop(cleanup);
+    assert!(!cli::is_registered(&distro).await.unwrap());
+    if move_cli.is_none() {
+        integration_run::complete();
+    }
 }

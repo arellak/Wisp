@@ -79,6 +79,19 @@ helper. It refuses to replace an existing login and uses a temporary Docker conf
    the test distro, and remove the temporary home. If the test was interrupted,
    check the temporary wincred entry for that exact address.
 
+## Move a stopped engine and upgrade it
+
+Build the current CLI with `cargo build -p wisp-cli`. Set `WISP_TEST_MOVE_CLI` to
+the absolute path of the resulting `wisp.exe` and `WISP_TEST_DISTRO_TARBALL` to
+the distro bundle. Run
+`cargo test -p wisp-platform move_engine_disk_then_upgrade -- --ignored --nocapture`.
+This separate acceptance case requires WSL with `--manage --compact`. It runs the
+agent in a private network namespace and detaches only the stopped test disk.
+It moves the disk from the Windows temporary directory into a temporary directory
+under the crate. Use a checkout on a different drive to exercise a cross-drive move.
+The test checks the registration, location record, upgrade, Docker API and named
+volume data after reopening the engine.
+
 ## Embedded GUI terminal
 
 On an isolated WSL test host, set `WISP_TEST_DISTRO_TARBALL` and `WISP_TEST_WISPD`
