@@ -493,9 +493,10 @@ mod tests {
     #[ignore = "needs dist/bin/docker.exe from cargo xtask fetch-cli"]
     fn docker_cli_reads_what_wisp_writes() {
         let dir = desktop_dir();
-        ensure_wisp_context(dir.path()).unwrap();
-        use_context(dir.path(), WISP_CONTEXT, &env(None, None)).unwrap();
-        let docker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/bin/docker.exe");
+        let docker = std::env::var_os("WISP_TEST_DIST")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist"))
+            .join("bin/docker.exe");
         let run = |args: &[&str]| {
             let out = std::process::Command::new(&docker)
                 .args(args)
@@ -507,6 +508,30 @@ mod tests {
             assert!(out.status.success(), "{args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
+        let path = dir.path().join(CONFIG_FILE);
+        let original = DESKTOP_FIXTURE
+            .replace(
+                r#""currentContext": "default""#,
+                r#""currentContext": "desktop-linux""#,
+            )
+            .replace(
+                r#""auths": {}"#,
+                r#""auths": {"example.invalid": {"auth": "dGVzdDpkdW1teQ=="}}"#,
+            );
+        fs::write(&path, &original).unwrap();
+        let meta = meta_path(dir.path(), "desktop-linux");
+        let desktop = fs::read(&meta).unwrap();
+        assert_eq!(run(&["context", "show"]), "desktop-linux");
+
+        ensure_wisp_context(dir.path()).unwrap();
+        let switch = use_context(dir.path(), WISP_CONTEXT, &env(None, None)).unwrap();
+        let SaveOutcome::Written {
+            backup: Some(backup),
+        } = switch.saved
+        else {
+            panic!("expected a backup of the original Docker config");
+        };
+        assert_eq!(fs::read_to_string(backup).unwrap(), original);
         assert_eq!(run(&["context", "show"]), WISP_CONTEXT);
         assert_eq!(
             run(&[
@@ -523,6 +548,19 @@ mod tests {
             listed.lines().collect::<Vec<_>>(),
             ["default", "desktop-linux", "wisp"],
         );
+        assert_eq!(
+            run(&["--context", "desktop-linux", "context", "show"]),
+            "desktop-linux",
+        );
+        assert_eq!(run(&["context", "show"]), WISP_CONTEXT);
+        use_context(dir.path(), "desktop-linux", &env(None, None)).unwrap();
+        assert_eq!(run(&["context", "show"]), "desktop-linux");
+        let restored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            restored,
+            serde_json::from_str::<serde_json::Value>(&original).unwrap()
+        );
+        assert_eq!(fs::read(meta).unwrap(), desktop);
     }
 
     #[test]
