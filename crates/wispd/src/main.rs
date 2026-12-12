@@ -302,10 +302,12 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     ));
     let disk = Arc::new(DiskService::new(engine.clone(), disk, relay.activity()));
     let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
+    let containers = DockerContainers::new(engine.clone());
+    let running = containers.subscribe();
     let idle = IdleMonitor::new(
         engine.clone(),
         relay.activity(),
-        DockerContainers::new(engine.clone()),
+        containers,
         config.subscribe(),
         Some(memo),
     )
@@ -350,6 +352,12 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         shutdown.clone(),
         config.subscribe(),
         TraySources {
+            running,
+            cli: if docker.is_empty() {
+                None
+            } else {
+                tray::ContainerCli::detect(paths, args.docker_pipe.as_deref())
+            },
             pause,
             idle_stops,
             memory: resource_state.engine_memory(),

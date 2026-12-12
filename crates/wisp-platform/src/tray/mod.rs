@@ -13,7 +13,12 @@ pub type CommandId = u16;
 pub enum MenuEntry {
     Label(String),
     Separator,
+    Submenu {
+        label: String,
+        entries: Vec<MenuEntry>,
+    },
     Item {
+        target: Option<String>,
         id: CommandId,
         label: String,
         enabled: bool,
@@ -35,9 +40,10 @@ pub struct TrayModel {
     pub menu: Vec<MenuEntry>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
     Command(CommandId),
+    Target(CommandId, String),
     /// A click on the icon, or Enter while it has the keyboard focus.
     Activate,
 }

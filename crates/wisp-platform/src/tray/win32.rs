@@ -29,11 +29,12 @@ use windows::{
                 AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
                 GetMessageW, HICON, HMENU, IDOK, LR_DEFAULTCOLOR, MB_ICONQUESTION, MB_OKCANCEL,
-                MB_SETFOREGROUND, MB_TOPMOST, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
-                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-                SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON,
-                TrackPopupMenuEx, TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-                WM_LBUTTONDBLCLK, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                MB_SETFOREGROUND, MB_TOPMOST, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+                MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+                SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
+                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
+                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WNDCLASSW,
+                WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
     },
@@ -425,22 +426,23 @@ fn show_menu(window: HWND, x: i32, y: i32) {
     else {
         return;
     };
-    // SAFETY: the menu is created, shown and destroyed on this thread. Selections arrive as
-    // WM_COMMAND. Making the window foreground first and posting WM_NULL afterwards is the
-    // documented way to make the menu close when the user clicks elsewhere.
+    // Updates may arrive in the popup's message loop. Resolve the selection against the
+    // snapshot the user saw, even when the items have since moved.
+    let mut actions = Vec::new();
+    // SAFETY: the menu and all attached submenus live and die on the window thread.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
         for entry in &entries {
-            if let Err(e) = append(menu, entry) {
+            if let Err(e) = append(menu, entry, &mut actions) {
                 debug!(error = %e, "cannot add a tray menu entry");
             }
         }
         let _ = SetForegroundWindow(window);
-        let _ = TrackPopupMenuEx(
+        let selected = TrackPopupMenuEx(
             menu,
-            (TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0,
+            (TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY).0,
             x,
             y,
             window,
@@ -448,10 +450,19 @@ fn show_menu(window: HWND, x: i32, y: i32) {
         );
         let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
+        if selected.0 > 0
+            && let Some(event) = actions.get(selected.0 as usize - 1)
+        {
+            emit(event.clone());
+        }
     }
 }
 
-unsafe fn append(menu: HMENU, entry: &MenuEntry) -> windows::core::Result<()> {
+unsafe fn append(
+    menu: HMENU,
+    entry: &MenuEntry,
+    actions: &mut Vec<TrayEvent>,
+) -> windows::core::Result<()> {
     unsafe {
         match entry {
             MenuEntry::Label(text) => AppendMenuW(
@@ -461,7 +472,26 @@ unsafe fn append(menu: HMENU, entry: &MenuEntry) -> windows::core::Result<()> {
                 &HSTRING::from(text.as_str()),
             ),
             MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+            MenuEntry::Submenu { label, entries } => {
+                let child = CreatePopupMenu()?;
+                let attached = entries
+                    .iter()
+                    .try_for_each(|entry| append(child, entry, actions))
+                    .and_then(|()| {
+                        AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            child.0 as usize,
+                            &HSTRING::from(label.as_str()),
+                        )
+                    });
+                if attached.is_err() {
+                    let _ = DestroyMenu(child);
+                }
+                attached
+            }
             MenuEntry::Item {
+                target,
                 id,
                 label,
                 enabled,
@@ -472,14 +502,13 @@ unsafe fn append(menu: HMENU, entry: &MenuEntry) -> windows::core::Result<()> {
                 } else {
                     MF_STRING | MF_GRAYED
                 };
-                AppendMenuW(
-                    menu,
-                    flags,
-                    usize::from(*id),
-                    &HSTRING::from(label.as_str()),
-                )?;
+                actions.push(match target {
+                    Some(value) => TrayEvent::Target(*id, value.clone()),
+                    None => TrayEvent::Command(*id),
+                });
+                AppendMenuW(menu, flags, actions.len(), &HSTRING::from(label.as_str()))?;
                 if *default {
-                    SetMenuDefaultItem(menu, u32::from(*id), 0)?;
+                    SetMenuDefaultItem(menu, actions.len() as u32, 0)?;
                 }
                 Ok(())
             }
@@ -496,11 +525,6 @@ extern "system" fn window_proc(
     match message {
         WM_WAKE => drain(window),
         WM_TRAY => on_tray(window, wparam, lparam),
-        WM_COMMAND => {
-            if let Ok(id) = u16::try_from(low_word(wparam.0)) {
-                emit(TrayEvent::Command(id));
-            }
-        }
         WM_DESTROY => {
             with_state(State::remove);
             // SAFETY: ends this thread's message loop.
