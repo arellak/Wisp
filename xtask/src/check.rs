@@ -4,9 +4,6 @@ use anyhow::bail;
 
 use crate::util::{cargo, cargo_subcommand_available, run_status, set_jobs};
 
-/// wisp-agent's Linux-only code is only compiled for this target.
-const AGENT_TARGET: &str = "x86_64-unknown-linux-musl";
-
 #[derive(clap::Args)]
 pub struct CheckArgs {
     /// Only run fmt and clippy
@@ -84,7 +81,7 @@ pub fn run(args: CheckArgs) -> anyhow::Result<()> {
             "--package",
             "wisp-agent-proto",
             "--target",
-            AGENT_TARGET,
+            crate::arch::Arch::host()?.linux(),
             "--all-targets",
             "--",
             "-D",

@@ -54,11 +54,20 @@ impl Arch {
         })
     }
 
+    fn from_cpu(cpu: &str) -> anyhow::Result<Self> {
+        match cpu {
+            "x86_64" => Ok(Self::X64),
+            "aarch64" => Ok(Self::Arm64),
+            _ => anyhow::bail!("unsupported host architecture {cpu}"),
+        }
+    }
+
+    pub fn host() -> anyhow::Result<Self> {
+        Self::from_cpu(std::env::consts::ARCH)
+    }
+
     pub fn native(self) -> bool {
-        matches!(
-            (self, std::env::consts::ARCH),
-            (Self::X64, "x86_64") | (Self::Arm64, "aarch64"),
-        )
+        Self::host().ok() == Some(self)
     }
 
     pub fn require_native(self) -> anyhow::Result<()> {
@@ -132,25 +141,26 @@ fn check_image(file: &mut std::fs::File, machine: u16) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn arm64_image() -> Vec<u8> {
+    let mut image = vec![0; 1024];
+    image[..2].copy_from_slice(b"MZ");
+    image[0x3c] = 64;
+    image[64..70].copy_from_slice(b"PE\0\0\x64\xaa");
+    image[70] = 1; // One section.
+    image[84] = 240; // PE32+ optional header length.
+    image[86] = 2; // Executable image.
+    image[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+    let section = &mut image[328..368];
+    section[16..20].copy_from_slice(&512u32.to_le_bytes());
+    section[20..24].copy_from_slice(&512u32.to_le_bytes());
+    section[36..40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+    image
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use clap::ValueEnum;
-
-    fn arm64_image() -> Vec<u8> {
-        let mut image = vec![0; 1024];
-        image[..2].copy_from_slice(b"MZ");
-        image[0x3c] = 64;
-        image[64..70].copy_from_slice(b"PE\0\0\x64\xaa");
-        image[70] = 1; // One section.
-        image[84] = 240; // PE32+ optional header length.
-        image[86] = 2; // Executable image.
-        image[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
-        let section = &mut image[328..368];
-        section[16..20].copy_from_slice(&512u32.to_le_bytes());
-        section[20..24].copy_from_slice(&512u32.to_le_bytes());
-        section[36..40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
-        image
-    }
 
     #[test]
     fn rejects_a_mixed_package_before_running_the_binaries() {
@@ -190,9 +200,11 @@ mod tests {
         let path = PathBuf::from("dist");
         assert_eq!(Arch::X64.dir(path.clone()), path);
         assert_eq!(Arch::Arm64.dir(path.clone()), path.join("arm64"));
+        assert!(Arch::from_cpu("unknown").is_err());
         for arch in [Arch::X64, Arch::Arm64] {
             assert_eq!(Arch::from_str(arch.label(), false).unwrap(), arch);
             let cpu = arch.windows().split('-').next().unwrap();
+            assert_eq!(Arch::from_cpu(cpu).unwrap(), arch);
             assert!(arch.linux().starts_with(cpu));
         }
     }

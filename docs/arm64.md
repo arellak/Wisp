@@ -16,6 +16,10 @@ cargo xtask package --arch arm64 -j 2
 
 Update [CLI pins](../cli/arm64.toml) and [distro pins](../distro/arm64.toml) together with the corresponding versions.toml. Docker and Alpine publish SHA256 files alongside their archives. For Compose, Buildx and wincred use the SHA256 digest of the Windows ARM64 asset on each GitHub release. The package versions and license metadata remain shared.
 
+## Native integration checks
+
+With the ARM64 bundle and distro in place on an isolated Windows ARM64 test host, run [the integration suite](../tests/integration/README.md). `cargo xtask check --integration -j 1` selects `aarch64-unknown-linux-musl` for the agent lint step on a native ARM64 toolchain. Before importing a distro it checks that Docker, Buildx and Compose in `dist/arm64` are ARM64 executables. Use a native toolchain for the trial. A process built for x64 selects the x64 artifacts even under emulation.
+
 ## Checks from an x64 host
 
 With the matching Windows ARM64 Rust standard library available, run `cargo check --locked --target aarch64-pc-windows-msvc -j 1 -p wisp-cli -p wispd --bins`. This checks the CLI and daemon without linking an ARM64 executable or starting WSL. The GUI, MSI and native boot still require separate verification.
