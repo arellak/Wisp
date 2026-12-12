@@ -127,12 +127,9 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     let mem_total = fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| meminfo::mem_total(&text));
-    let network = match (
-        fs::read_to_string("/proc/net/route"),
-        fs::read_to_string("/proc/net/fib_trie"),
-    ) {
-        (Ok(route), Ok(fib_trie)) => Some(netinfo::guest_network(&route, &fib_trie)),
-        (Err(e), _) | (_, Err(e)) => {
+    let network = match read_network() {
+        Ok(network) => Some(network),
+        Err(e) => {
             logger.warn(format!("cannot read the guest's routes: {e}"));
             None
         }
@@ -158,6 +155,8 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
         options.control,
     ));
 
+    let mut refresh = tokio::time::interval(Duration::from_secs(15));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (reason, timeout) = loop {
         tokio::select! {
             frame = inbox.recv() => match frame {
@@ -171,6 +170,11 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
                         break (ExitReason::Shutdown, timeout);
                     }
                 }
+            },
+            _ = refresh.tick(), if agent.engine.as_ref().is_some_and(|e| e.watch_network) => {
+                // An unreadable snapshot must not keep a stale address in new requests.
+                let network = read_network().unwrap_or_default();
+                agent.send(&AgentMessage::Event(Event::Network(network))).await;
             },
             Some(line) = logs.recv() => agent.send(&AgentMessage::Event(Event::Log(line))).await,
             event = recv_event(&mut agent.events) => agent.on_supervisor_event(event).await,
@@ -201,6 +205,13 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
     drop(agent);
     carrier::close(outbox, writer_task, FLUSH_GRACE).await?;
     Ok(reason)
+}
+
+fn read_network() -> io::Result<wisp_agent_proto::GuestNetwork> {
+    Ok(netinfo::guest_network(
+        &fs::read_to_string("/proc/net/route")?,
+        &fs::read_to_string("/proc/net/fib_trie")?,
+    ))
 }
 
 enum Control {
@@ -246,6 +257,7 @@ struct Engine {
     supervisor: Option<(mpsc::Sender<Command>, JoinHandle<()>)>,
     daemon: Option<DaemonApplier<DockerdValidator, DockerdReloader>>,
     host_gateway: Option<IpAddr>,
+    watch_network: bool,
 }
 
 struct DockerdReloader(watch::Receiver<Health>);
@@ -508,6 +520,10 @@ impl Agent {
             .clone()
             .with_host_gateway(config.engine.host_gateway);
         let validated = self.install_daemon_file(daemon.clone());
+        engine.watch_network = config.watch_network
+            && config
+                .protocol_version
+                .supports(wisp_agent_proto::NETWORK_VERSION);
         engine.host_gateway = config.engine.host_gateway;
         if let Some(address) = engine.host_gateway {
             self.logger.info(format!("host gateway {address}"));

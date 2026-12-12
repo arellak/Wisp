@@ -48,17 +48,18 @@ Every control message is a JSON object with a `type`.
 
 | `type` | fields |
 |---|---|
-| `config` | `protocol_version`, `token` (64 hex digits), `vsock_port` (optional), `engine` |
+| `config` | `protocol_version`, `token` (64 hex digits), `vsock_port` (optional), `watch_network` (optional, since 1.3), `engine` |
 | `request` | `id` (u64), `request` |
 
 ```json
-{"type":"config","protocol_version":{"major":1,"minor":2},"token":"5f…","vsock_port":1342177280,
+{"type":"config","protocol_version":{"major":1,"minor":3},"token":"5f…","vsock_port":1342177280,
  "engine":{"daemon":{"registry-mirrors":["https://mirror.example"]},
            "limits":{"memory_max":2147483648,"swap_max":0}}}
 ```
 
 - `engine.daemon` holds the user's `daemon.json` settings (`[docker.daemon]` in config.toml). Both sides merge them with `wisp_agent_proto::daemon::merge` ([config.md](config.md#engine-settings-dockerdaemon) has the keys and the precedence). Settings that set a key Wisp owns (`hosts`, `containerd`, `cgroup-parent`, `data-root`, `native.cgroupdriver` in `exec-opts`, `containerd-snapshotter` in `features`) or carry invalid values make the agent answer `start_failed` (`invalid_argument`) before it touches cgroups; wispd validates them before it sends `config`.
 - `engine.host_gateway` (optional): the Windows host's address, which wispd derives from `hello.network` ([config.md](config.md#hostdockerinternal)). The agent adds it to `daemon.json` as `host-gateway-ip` unless `engine.daemon` sets `host-gateway-ip` or `host-gateway-ips`, at the start and for every `apply_daemon`, so it never counts as a change.
+- `watch_network` defaults to false. With protocol 1.3 on both ends, wispd requests network snapshots only when it detected a shared IPv4 address at startup and the user has no explicit Docker gateway setting. The agent reports the same route and address fields as `hello.network` every 15 seconds. The host checks each snapshot against its own interfaces. A missing shared address suppresses automatic alias injection until a shared address returns.
 - `engine.limits` (all optional, absent means `max`): `memory_max`, `swap_max` and `memory_high` in bytes, `cpus` as a float. `memory_high` is only accepted with `swap_max > 0` and applies to containers only ([ADR-012](adr/012-resource-limits-and-reclaim.md)). wispd computes them from `[resources]` and the `mem_total` of the `hello` (the default `memory_max` is half of it, at least 2 GiB), so they are known before the engine starts, and sends `apply_limits` when the config changes.
 
 `request` is `{"name": …, "params": …}`:
@@ -83,7 +84,7 @@ Every control message is a JSON object with a `type`.
 | `ready` | `vsock_port` (when bound), `health` |
 | `start_failed` | `error` |
 | `response` | `id`, and `result` or `error` |
-| `event` | `event`: `log` or `health`, `payload` |
+| `event` | `event`: `log`, `health` or `network` (since 1.3), `payload` |
 | `exiting` | `reason` (`shutdown`, `host_closed`, `signal`, `fatal`), optional `error` |
 
 ```json
@@ -95,7 +96,7 @@ Every control message is a JSON object with a `type`.
 
 - Component states: `not_started`, `starting`, `running`, `restarting` (waiting for the backoff), `failed` (more than 5 crashes in 60 s), `stopping`, `stopped`. A `health` event is sent on every change.
 - Errors: `{"code": …, "message": …, "issue": n}` with codes `invalid_argument`, `not_ready`, `not_implemented` (`issue` names the issue that implements it), `unsupported`, `io`, `protocol`, `internal`.
-- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.2. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1.
+- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.3. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1.
 - Closing the agent's stdin (EOF on the carrier) acts like `shutdown` with the default timeout of 30 s. So do SIGTERM and SIGINT.
 
 ## vsock control channel

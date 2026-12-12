@@ -34,7 +34,7 @@ use wisp_engine::{
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui, Topic};
 use wisp_platform::{
     EngineHost,
-    engine::{AgentSettings, CarrierConnector, Supervisor, Timeouts},
+    engine::{AgentSettings, CarrierConnector, HostGateway, Supervisor, Timeouts},
     wsl::{DistroName, MountRoot, SharedHostPaths, WslBackend, WslBackendConfig, WslHostPaths},
 };
 
@@ -295,6 +295,14 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let host_names = HostNamesRewriter::new({
         let config = config.subscribe();
         move || config.borrow().docker.inject_host_docker_internal
+    })
+    .with_gateway({
+        let engine = engine.clone();
+        move || {
+            engine
+                .control()
+                .map_or(HostGateway::Configured, |control| control.host_gateway())
+        }
     });
     let relay = Arc::new(Relay::new(
         upstream,

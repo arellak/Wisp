@@ -11,7 +11,7 @@ use wisp_core::{EngineState, ErrorCode, HasErrorCode};
 
 pub use agent::{
     AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, AgentPhase,
-    RequestFuture,
+    HostGateway, RequestFuture,
 };
 pub use carrier::{AgentSettings, CarrierConnector, CarrierLink, StdioMuxTransport};
 pub use release::Release;

@@ -26,8 +26,8 @@ use wire::{Inbox, Outbox};
 use crate::wsl::network::{self, HostAddress, NetworkingMode};
 
 use super::{
-    AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, RequestFuture,
-    Transport, TransportError,
+    AgentConnector, AgentControl, AgentError, AgentInfo, AgentIo, AgentLink, HostGateway,
+    RequestFuture, Transport, TransportError,
 };
 
 const VSOCK_PORT_BASE: u32 = 0x1000_0000;
@@ -152,9 +152,56 @@ struct Started {
     inbox: Inbox,
     hello: AgentHello,
     token: Token,
+    gateway: Option<GatewayUpdates>,
+}
+
+struct GatewayUpdates {
+    initial: std::net::Ipv4Addr,
+    latest: watch::Sender<HostGateway>,
+}
+
+impl GatewayUpdates {
+    fn new(hello: &AgentHello, engine: &EngineSettings) -> Option<Self> {
+        if !hello
+            .protocol_version
+            .supports(wisp_agent_proto::NETWORK_VERSION)
+            || engine.daemon.has_host_gateway()
+        {
+            return None;
+        }
+        let IpAddr::V4(initial) = engine.host_gateway? else {
+            return None;
+        };
+        hello
+            .network
+            .as_ref()?
+            .addresses
+            .contains(&initial)
+            .then(|| Self {
+                initial,
+                latest: watch::Sender::new(HostGateway::Configured),
+            })
+    }
+
+    fn update(
+        &self,
+        network: &wisp_agent_proto::GuestNetwork,
+        binds: impl Fn(std::net::Ipv4Addr) -> bool,
+    ) {
+        let next = match network::shared_address(network, binds) {
+            Some(ip) if ip == self.initial => HostGateway::Configured,
+            Some(ip) => HostGateway::Updated(ip),
+            None => HostGateway::Unavailable,
+        };
+        if *self.latest.borrow() != next {
+            info!(?next, "mirrored host address changed");
+            self.latest.send_replace(next);
+        }
+    }
 }
 
 struct Running {
+    gateway: Option<watch::Receiver<HostGateway>>,
     vm_memory: Option<u64>,
     protocol_version: ProtocolVersion,
     outbox: Outbox,
@@ -285,7 +332,13 @@ impl AgentLink for CarrierLink {
             vm_memory = hello.mem_total,
             "engine limits",
         );
+        let gateway = self
+            .settings
+            .host_gateway
+            .then(|| GatewayUpdates::new(&hello, &engine))
+            .flatten();
         let config = HostMessage::Config(Box::new(AgentConfig {
+            watch_network: gateway.is_some(),
             protocol_version: PROTOCOL_VERSION,
             token: token.clone(),
             vsock_port,
@@ -305,6 +358,7 @@ impl AgentLink for CarrierLink {
             inbox,
             hello,
             token,
+            gateway,
         });
         Ok(info)
     }
@@ -324,7 +378,7 @@ impl AgentLink for CarrierLink {
                         exit.reason,
                     )));
                 }
-                AgentMessage::Event(event) => log_event(&event),
+                AgentMessage::Event(event) => handle_event(&event, started.gateway.as_ref()),
                 other => debug!(message = message_name(&other), "ignored during startup"),
             }
         };
@@ -345,14 +399,20 @@ impl AgentLink for CarrierLink {
         info!(transport = %transport.kind(), "Docker API transport selected");
         let (calls, calls_rx) = mpsc::channel(CALLS);
         let (exited_tx, exited) = watch::channel(false);
+        let gateway = started
+            .gateway
+            .as_ref()
+            .map(|updates| updates.latest.subscribe());
         let dispatcher = tokio::spawn(dispatch(
             started.inbox,
             started.outbox.clone(),
             mux,
             calls_rx,
             exited_tx,
+            started.gateway,
         ));
         self.running = Some(Running {
+            gateway,
             vm_memory: started.hello.mem_total,
             protocol_version: started.hello.protocol_version,
             outbox: started.outbox,
@@ -409,6 +469,7 @@ impl AgentLink for CarrierLink {
         self.running.as_ref().map(|r| {
             Arc::new(CarrierControl {
                 calls: r.calls.clone(),
+                gateway: r.gateway.clone(),
                 vm_memory: r.vm_memory,
                 protocol_version: r.protocol_version,
             }) as Arc<dyn AgentControl>
@@ -417,12 +478,19 @@ impl AgentLink for CarrierLink {
 }
 
 struct CarrierControl {
+    gateway: Option<watch::Receiver<HostGateway>>,
     calls: mpsc::Sender<Call>,
     vm_memory: Option<u64>,
     protocol_version: ProtocolVersion,
 }
 
 impl AgentControl for CarrierControl {
+    fn host_gateway(&self) -> HostGateway {
+        self.gateway
+            .as_ref()
+            .map_or(HostGateway::Configured, |rx| *rx.borrow())
+    }
+
     fn vm_memory(&self) -> Option<u64> {
         self.vm_memory
     }
@@ -466,6 +534,7 @@ async fn dispatch(
     mux: Arc<Mux>,
     mut calls: mpsc::Receiver<Call>,
     exited: watch::Sender<bool>,
+    gateway: Option<GatewayUpdates>,
 ) {
     let mut pending: HashMap<RequestId, oneshot::Sender<Result<Reply, AgentError>>> =
         HashMap::new();
@@ -480,7 +549,7 @@ async fn dispatch(
                     break;
                 }
                 Some(Ok(frame)) if frame.stream.is_control() => {
-                    on_control(frame, &outbox, &mut pending, &exited);
+                    on_control(frame, &outbox, &mut pending, &exited, gateway.as_ref());
                 }
                 Some(Ok(frame)) => {
                     if let Some(answer) = mux.deliver(frame) {
@@ -518,6 +587,7 @@ fn on_control(
     outbox: &Outbox,
     pending: &mut HashMap<RequestId, oneshot::Sender<Result<Reply, AgentError>>>,
     exited: &watch::Sender<bool>,
+    gateway: Option<&GatewayUpdates>,
 ) {
     match frame.kind {
         FrameKind::Data => {}
@@ -546,7 +616,7 @@ fn on_control(
                 let _ = reply.send(result);
             }
         }
-        AgentMessage::Event(event) => log_event(&event),
+        AgentMessage::Event(event) => handle_event(&event, gateway),
         AgentMessage::Exiting(exit) => {
             info!(reason = ?exit.reason, error = exit.error.as_ref().map(ToString::to_string), "wisp-agent is exiting");
             exited.send_replace(true);
@@ -567,8 +637,13 @@ fn answer_soon(outbox: &Outbox, frame: Frame) {
     }
 }
 
-fn log_event(event: &Event) {
+fn handle_event(event: &Event, gateway: Option<&GatewayUpdates>) {
     match event {
+        Event::Network(snapshot) => {
+            if let Some(updates) = gateway {
+                updates.update(snapshot, network::is_host_address);
+            }
+        }
         Event::Log(line) => log_line(line),
         Event::Health(health) => log_health(health),
     }

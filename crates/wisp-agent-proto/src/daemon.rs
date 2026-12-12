@@ -289,15 +289,18 @@ impl DaemonSettings {
         self.firewall_backend() == FirewallBackend::Nftables && self.ip_forward != Some(false)
     }
 
-    /// Sets `host-gateway-ip` unless the user set `host-gateway-ip` or `host-gateway-ips`.
-    pub fn with_host_gateway(mut self, address: Option<IpAddr>) -> Self {
-        let user_set = self.extra.keys().any(|key| {
+    pub fn has_host_gateway(&self) -> bool {
+        self.extra.keys().any(|key| {
             HOST_GATEWAY_KEYS
                 .iter()
                 .any(|owned| go_lower_eq(key, owned))
-        });
+        })
+    }
+
+    /// Sets `host-gateway-ip` unless the user set `host-gateway-ip` or `host-gateway-ips`.
+    pub fn with_host_gateway(mut self, address: Option<IpAddr>) -> Self {
         if let Some(address) = address
-            && !user_set
+            && !self.has_host_gateway()
         {
             self.extra
                 .insert(HOST_GATEWAY_IP.to_owned(), json!(address.to_string()));

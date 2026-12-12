@@ -358,6 +358,7 @@ fn check_requests(
 fn config(daemon: DaemonSettings, vsock_port: Option<u32>) -> HostMessage {
     HostMessage::Config(Box::new(AgentConfig {
         protocol_version: PROTOCOL_VERSION,
+        watch_network: false,
         token: random_token(),
         vsock_port,
         engine: EngineSettings {

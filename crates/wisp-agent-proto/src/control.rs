@@ -17,7 +17,8 @@ use crate::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
+pub const NETWORK_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
 /// The first version whose agent answers a probe with a proof of the token instead of
 /// expecting the token itself (GH-24).
 pub const PROBE_PROOF_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
@@ -118,6 +119,9 @@ pub struct AgentConfig {
     pub vsock_port: Option<u32>,
     #[serde(default)]
     pub engine: EngineSettings,
+    /// Send guest route snapshots only to a host that requested them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_network: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -238,6 +242,7 @@ pub enum Reply {
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum Event {
     Log(LogLine),
+    Network(GuestNetwork),
     /// Sent whenever a component changes state.
     Health(Health),
 }
@@ -611,6 +616,7 @@ mod tests {
         };
         round_trip(&HostMessage::Config(Box::new(AgentConfig {
             protocol_version: PROTOCOL_VERSION,
+            watch_network: true,
             token: Token::from_bytes([1; TOKEN_LEN]),
             vsock_port: Some(0x1234_5678),
             engine: EngineSettings {
@@ -642,6 +648,21 @@ mod tests {
     }
 
     #[test]
+    fn old_configs_never_enable_network_events() {
+        let old = AgentConfig {
+            protocol_version: METRICS_VERSION,
+            token: Token::from_bytes([1; TOKEN_LEN]),
+            vsock_port: None,
+            engine: EngineSettings::default(),
+            watch_network: false,
+        };
+        assert!(!old.protocol_version.supports(NETWORK_VERSION));
+        let wire = serde_json::to_value(&old).unwrap();
+        assert!(wire.get("watch_network").is_none());
+        assert_eq!(serde_json::from_value::<AgentConfig>(wire).unwrap(), old);
+    }
+
+    #[test]
     fn hello_carries_the_guest_network_and_old_hellos_still_parse() {
         let hello = AgentHello {
             protocol_version: PROTOCOL_VERSION,
@@ -654,6 +675,9 @@ mod tests {
             }),
         };
         round_trip(&AgentMessage::Hello(hello.clone()));
+        round_trip(&AgentMessage::Event(Event::Network(
+            hello.network.clone().unwrap(),
+        )));
         assert_eq!(
             serde_json::to_value(&hello.network).unwrap(),
             json!({"default_gateway": "192.168.208.1", "addresses": ["192.168.210.79"]}),

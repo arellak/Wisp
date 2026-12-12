@@ -56,9 +56,24 @@ pub trait AgentLink: Send + 'static {
 
 pub type RequestFuture<'a> = Pin<Box<dyn Future<Output = Result<Reply, AgentError>> + Send + 'a>>;
 
+/// The address for automatic Docker aliases on new requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostGateway {
+    /// Let dockerd expand its configured host-gateway address.
+    Configured,
+    /// The guest and host now share a different address.
+    Updated(std::net::Ipv4Addr),
+    /// The shared address disappeared and no replacement has been verified.
+    Unavailable,
+}
+
 /// Sends control requests (docs/agent-protocol.md) to a running agent.
 pub trait AgentControl: Send + Sync + 'static {
     fn request(&self, request: Request) -> RequestFuture<'_>;
+
+    fn host_gateway(&self) -> HostGateway {
+        HostGateway::Configured
+    }
 
     /// The VM's `MemTotal` from the agent's `hello`.
     fn vm_memory(&self) -> Option<u64> {

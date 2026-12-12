@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use wisp_platform::engine::HostGateway;
 
 use super::paths::{field, field_name_matches, fields_mut};
 use super::{ApiRoute, Outcome, RequestRewriter, RewriteError};
@@ -13,11 +14,23 @@ pub const HOST_NAMES: [&str; 2] = ["host.docker.internal", "gateway.docker.inter
 /// `TaskTemplate.ContainerSpec.Hosts` on service create and update.
 pub struct HostNamesRewriter<F> {
     enabled: F,
+    gateway: Box<dyn Fn() -> HostGateway + Send + Sync>,
 }
 
 impl<F: Fn() -> bool + Send + Sync> HostNamesRewriter<F> {
     pub fn new(enabled: F) -> Self {
-        Self { enabled }
+        Self {
+            enabled,
+            gateway: Box::new(|| HostGateway::Configured),
+        }
+    }
+
+    pub fn with_gateway(
+        mut self,
+        gateway: impl Fn() -> HostGateway + Send + Sync + 'static,
+    ) -> Self {
+        self.gateway = Box::new(gateway);
+        self
     }
 }
 
@@ -30,9 +43,18 @@ impl<F: Fn() -> bool + Send + Sync> RequestRewriter for HostNamesRewriter<F> {
     }
 
     fn rewrite(&self, route: ApiRoute, body: &mut Value) -> Result<Outcome, RewriteError> {
+        let updated;
+        let address = match (self.gateway)() {
+            HostGateway::Configured => HOST_GATEWAY,
+            HostGateway::Updated(ip) => {
+                updated = ip.to_string();
+                &updated
+            }
+            HostGateway::Unavailable => return Ok(Outcome::Unchanged),
+        };
         Ok(match route {
-            ApiRoute::ContainerCreate => add_host_names(body),
-            ApiRoute::ServiceCreate | ApiRoute::ServiceUpdate => add_service_host_names(body),
+            ApiRoute::ContainerCreate => add_container_hosts(body, address),
+            ApiRoute::ServiceCreate | ApiRoute::ServiceUpdate => add_service_hosts(body, address),
             ApiRoute::VolumeCreate => Outcome::Unchanged,
         })
     }
@@ -42,6 +64,10 @@ impl<F: Fn() -> bool + Send + Sync> RequestRewriter for HostNamesRewriter<F> {
 /// not a list, and containers that share another container's network, where dockerd refuses
 /// any extra host.
 pub fn add_host_names(body: &mut Value) -> Outcome {
+    add_container_hosts(body, HOST_GATEWAY)
+}
+
+fn add_container_hosts(body: &mut Value, address: &str) -> Outcome {
     let Some(body) = body.as_object_mut() else {
         return Outcome::Unchanged;
     };
@@ -77,7 +103,7 @@ pub fn add_host_names(body: &mut Value) -> Outcome {
     extra_hosts.extend(
         missing
             .into_iter()
-            .map(|name| Value::String(format!("{name}:{HOST_GATEWAY}"))),
+            .map(|name| Value::String(format!("{name}:{address}"))),
     );
     Outcome::Changed
 }
@@ -86,6 +112,10 @@ pub fn add_host_names(body: &mut Value) -> Outcome {
 /// each into the extra host `name:address` of the task's container, so `host-gateway` works
 /// there as well. Specs without a `ContainerSpec` (plugins, network attachments) stay unchanged.
 pub fn add_service_host_names(body: &mut Value) -> Outcome {
+    add_service_hosts(body, HOST_GATEWAY)
+}
+
+fn add_service_hosts(body: &mut Value, address: &str) -> Outcome {
     let Some(spec) = body
         .as_object_mut()
         .and_then(|body| fields_mut(body, "TaskTemplate").last())
@@ -117,7 +147,7 @@ pub fn add_service_host_names(body: &mut Value) -> Outcome {
     hosts.extend(
         missing
             .into_iter()
-            .map(|name| Value::String(format!("{HOST_GATEWAY} {name}"))),
+            .map(|name| Value::String(format!("{address} {name}"))),
     );
     Outcome::Changed
 }
@@ -183,6 +213,42 @@ mod tests {
             assert_eq!(outcome, Outcome::Changed);
             assert_eq!(body["HostConfig"]["ExtraHosts"], defaults());
         }
+    }
+
+    #[test]
+    fn requests_pick_up_mirrored_changes_and_preserve_explicit_aliases() {
+        let (tx, rx) = tokio::sync::watch::channel(HostGateway::Configured);
+        let rewriter = HostNamesRewriter::new(|| true).with_gateway(move || *rx.borrow());
+        let create = |mut body: Value| {
+            rewriter
+                .rewrite(ApiRoute::ContainerCreate, &mut body)
+                .unwrap();
+            body
+        };
+        let first = create(json!({}));
+        tx.send_replace(HostGateway::Unavailable);
+        assert_eq!(create(json!({})), json!({}));
+        tx.send_replace(HostGateway::Updated("192.0.2.78".parse().unwrap()));
+        let body = create(json!({"HostConfig": {"ExtraHosts": ["host.docker.internal:10.1.1.1"]}}));
+        assert_eq!(
+            body["HostConfig"]["ExtraHosts"],
+            json!([
+                "host.docker.internal:10.1.1.1",
+                "gateway.docker.internal:192.0.2.78"
+            ]),
+        );
+        let mut service = json!({"TaskTemplate": {"ContainerSpec": {}}});
+        rewriter
+            .rewrite(ApiRoute::ServiceCreate, &mut service)
+            .unwrap();
+        assert_eq!(
+            service["TaskTemplate"]["ContainerSpec"]["Hosts"],
+            json!([
+                "192.0.2.78 host.docker.internal",
+                "192.0.2.78 gateway.docker.internal"
+            ]),
+        );
+        assert_eq!(first["HostConfig"]["ExtraHosts"], defaults());
     }
 
     #[test]
