@@ -27,6 +27,34 @@ The [default networking services](https://docs.k3s.io/networking/networking-serv
 
 ## Evidence needed before shipping
 
+Use `cargo xtask k3s-readiness trials.json` to compare measurements offline.
+The tool reads a file and performs no cluster, network or WSL operations.
+Record the host, hardware, software versions and networking evidence alongside
+the file. The two isolation flags record operator observations. The command
+cannot independently verify isolation or authorize a rollout.
+
+The JSON object has booleans `isolated_network` and `sibling_network_unchanged`
+and an array `trials` with exactly three matched runs. Each run has `docker`
+(metrics), `cri_dockerd` and `containerd`. Each of the latter two contains
+`windows_node_ready` from Windows kubectl, `after_disable_memory_bytes` after
+returning to Docker alone, and `metrics`. See the [synthetic test fixture](../../xtask/src/k3s.rs).
+
+For each metrics object record the following integer values.
+
+| Key | Measurement |
+|---|---|
+| `startup_ms` | Start to Docker ready and, if enabled, node ready |
+| `idle_memory_bytes` | Median Wisp subtree memory during five idle minutes |
+| `idle_cpu_usec_300s` | Change in subtree CPU usage over the same 300 seconds |
+| `disk_bytes` | Allocated guest disk after startup |
+| `workload_memory_bytes` | Median subtree memory with the same application running |
+
+Use matching sample intervals, images and workloads, including the Docker-only
+baseline. Each reported value is the median of the three within-run differences.
+Retain raw results and host working-set samples to inspect variation.
+
+### Test environment
+
 Run on an isolated disposable guest. Compare Docker alone, each runtime with one ready node and no user pods, and each with the same small deployment. Record cold start, five-minute idle memory and CPU, disk use, and resources after disable. Sample the whole Wisp subtree and the VM working-set delta. Repeat three times and report medians with versions and hardware. Verify `kubectl --context wisp get nodes` from Windows, restart, port conflicts, a pre-existing context of the same name, certificate rotation and disabling with an edited kubeconfig. Check the host and sibling networking remain unchanged.
 
 This is a source review and experiment plan. No cluster was started, no kubeconfig was read or written and no local memory figures are claimed.

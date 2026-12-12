@@ -7,6 +7,7 @@ mod distro;
 mod download;
 mod fetch_cli;
 mod integration;
+mod k3s;
 mod package;
 mod release;
 mod roadmap;
@@ -39,6 +40,8 @@ enum Command {
     AgentAcceptance(agent_acceptance::AgentAcceptanceArgs),
     /// Measure Wisp or Docker Desktop in the ADR-009 scenarios and write target/bench/
     Bench(bench::BenchArgs),
+    /// Compare three matched Docker, K3s with Docker and K3s with containerd trials offline
+    K3sReadiness(k3s::Args),
     /// Build the per-user MSI into dist/ and validate it without installing it
     #[command(alias = "dist")]
     Package(package::PackageArgs),
@@ -61,6 +64,7 @@ fn main() -> anyhow::Result<()> {
         Command::Package(args) => package::run(args),
         Command::UninstallCheck(args) => uninstall_check::run(args),
         Command::Bench(args) => bench::run(args),
+        Command::K3sReadiness(args) => k3s::run(args),
         Command::ReleaseKeygen(args) => release::keygen(args),
         Command::ReleaseManifest(args) => release::manifest(args),
     }
