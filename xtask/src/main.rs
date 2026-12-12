@@ -1,5 +1,6 @@
 mod agent_acceptance;
 mod arch;
+mod bench;
 mod check;
 mod commas;
 mod distro;
@@ -35,6 +36,8 @@ enum Command {
     FetchCli(fetch_cli::FetchCliArgs),
     /// Run wisp-agent in a throwaway wisp-test-agent distro and check GH-23's acceptance criteria
     AgentAcceptance(agent_acceptance::AgentAcceptanceArgs),
+    /// Measure Wisp or Docker Desktop in the ADR-009 scenarios and write target/bench/
+    Bench(bench::BenchArgs),
     /// Build the per-user MSI into dist/ and validate it without installing it
     #[command(alias = "dist")]
     Package(package::PackageArgs),
@@ -52,5 +55,6 @@ fn main() -> anyhow::Result<()> {
         Command::AgentAcceptance(args) => agent_acceptance::run(args),
         Command::Package(args) => package::run(args),
         Command::UninstallCheck(args) => uninstall_check::run(args),
+        Command::Bench(args) => bench::run(args),
     }
 }

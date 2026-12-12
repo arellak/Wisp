@@ -1,0 +1,122 @@
+# Benchmarks: Wisp vs Docker Desktop
+
+Measured with `cargo xtask bench` ([#42](https://github.com/arellak/Wisp/issues/42)) against the budgets of [ADR-009](adr/009-resource-budget.md). MiB is 2^20 bytes; ADR-009's "MB" budgets are compared as written (1 MB = 10^6 bytes), so 200 MB is 190.7 MiB.
+
+Status (2026-12-12): Wisp is measured, three runs per scenario. **Docker Desktop is not measured yet**: its engine did not answer during this session (see [Docker Desktop](#docker-desktop)). Run `cargo xtask bench --target docker-desktop` once it does and add its rows here.
+
+## Results against the ADR-009 budgets
+
+Medians of three runs. ✅ within budget, ❌ missed, – not measured.
+
+| ADR-009 state | Budget | Wisp (measured) | | Docker Desktop |
+|---|---|---|---|---|
+| wispd idle, engine stopped | ≤ 15 MB private WS, ~0 % CPU, 0 MB VM memory | `wispd.exe` 6.5 MiB (6.8 MB), 0.00 % CPU; distro stopped, so 0 MB in the VM | ✅ | – (host processes about 150 MiB private in a one-off reading with its engine down, see below) |
+| Engine running, 0 containers, after 5 min | ≤ 200 MB in the VM attributable to the distro | engine cgroup 235.9 MiB (247 MB), whole distro cgroup 292.1 MiB (306 MB); `vmmemWSL` delta 145.7 MiB (153 MB). Host side 13.6 MiB (`wispd` 7.1 + the agent's `wsl.exe`, `conhost.exe`, `wslhost.exe` 6.4) | ❌ | – |
+| GUI window open / closed | ≤ 60 MB / 0 MB | `wisp-gui.exe` 11.2 MiB (11.7 MB), 0.02 % CPU; after it exits, 0 | ✅ | not measured |
+| `wisp` CLI | short-lived, ≤ 10 MB | `wisp status --json`: peak working set 8.1 MiB (8.5 MB), private working set at most 0.9 MiB | ✅ | n/a |
+| Cold start (VM not running) → `docker ps` | ≤ 4 s | not measured: needs `wsl --shutdown`, which would stop every distro on the machine, and Docker Desktop keeps the VM up anyway | – | – |
+| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.94 s (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s) | ❌ | n/a |
+| Idle shutdown after the last container stops | default 5 min | the distro stopped 303 s after the last API call in all three runs | ✅ | – |
+
+The first start, which imports the distro from the bundled tarball, took 8.0 s.
+
+### Notes on the misses
+
+- **Engine at idle.** The figure varies between runs: 140 MiB engine / 179 MiB distro in run 1, 236 / 292 MiB in runs 2 and 3. The benchmark reads only `memory.current`, not `memory.stat`, so the split is not measured; it is most likely page cache the start read in. wispd's `gentle` reclaim ([ADR-012](adr/012-resource-limits-and-reclaim.md)) runs only after a pull, build, load or prune, not after a start. After the build, the same reclaim brought the engine down to 128 MiB (distro 165 MiB), which is within the budget. The `vmmemWSL` delta (153 MB) is within the budget but shares the VM with Docker Desktop and is noisy (run deltas 22, 290 and 146 MiB).
+- **Warm start.** Already tracked in [#36](https://github.com/arellak/Wisp/issues/36), which measured 2.1–2.9 s with the iptables firewall backend.
+
+## All scenarios (Wisp)
+
+`a / b` is median / peak over the window. Memory in MiB, CPU in % of all 12 logical processors. "Distro cgroup" is the root of the test distro's cgroup namespace; "Engine cgroup" is its `/wisp` subtree. VHDX is the allocated size of the distro's disk.
+
+| Scenario | Runs | Host processes MiB | Host CPU % | vmmemWSL MiB | VM Δ vs idle MiB | VM CPU % | Distro cgroup MiB | Engine cgroup MiB | Engine CPU % | VHDX MiB | Other |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 idle | 3 | 6.5 / 6.6 | 0.00 | 959.5 / 1050.6 | - | 0.28 | - | - | - | 981.6 | distro stopped; wispd.exe 6.5 |
+| 2 engine running, 0 containers | 3 | 13.6 / 13.8 | 0.00 | 1144.2 / 1145.0 | 145.7 | 0.48 | 292.1 / 292.7 | 235.9 / 236.2 | 0.02 | 982.4 | 3.1 s; conhost.exe 1.9; wispd.exe 7.1; wsl.exe 2.9; wslhost.exe 1.6 |
+| 3 compose stack | 3 | 13.8 / 14.1 | 0.00 | 1132.3 / 1410.8 | 136.2 | 0.77 | 316.1 / 575.1 | 278.2 / 520.1 | 0.19 | 1005.9 | containers 59.9 MiB; conhost.exe 2.0; wispd.exe 7.3; wsl.exe 2.9; wslhost.exe 1.6 |
+| 4a large build | 3 | 14.9 / 17.7 | 0.01 | 2132.6 / 2137.9 | - | 10.00 | 1424.1 / 1427.4 | 1387.5 / 1389.8 | 9.63 | 1898.8 | 95.2 s; conhost.exe 2.0; wispd.exe 8.3; wsl.exe 2.9; wslhost.exe 1.6 |
+| 4b idle after the build | 3 | 13.8 / 13.8 | 0.00 | 1000.3 / 1001.5 | 27.7 | 0.45 | 165.4 / 165.9 | 128.3 / 128.7 | 0.02 | 1900.4 | idle shutdown after 303 s; VM right after build 2132 MiB; distro right after build 1421 MiB; conhost.exe 2.0; wispd.exe 7.3; wsl.exe 2.9; wslhost.exe 1.6 |
+| 5 warm start to docker ps | 3 | - | - | - | - | - | - | - | - | - | docker ps 2939 ms |
+| 6 GUI open on the dashboard | 3 | 25.8 / 25.9 | 0.02 | 1155.4 / 1168.2 | - | 0.57 | 223.7 / 224.3 | 185.4 / 185.4 | 0.02 | 1904.4 | conhost.exe 2.0; wisp-gui.exe 11.2; wispd.exe 8.0; wsl.exe 3.0; wslhost.exe 1.7 |
+| 6b GUI closed | 3 | 14.0 / 14.0 | 0.00 | 1154.9 / 1154.9 | - | 0.70 | 223.4 / 223.7 | 185.1 / 185.1 | 0.02 | 1904.4 | conhost.exe 1.9; wispd.exe 7.4; wsl.exe 2.9; wslhost.exe 1.7 |
+| wisp CLI (status --json) | 3 | - | - | - | - | - | - | - | - | - | CLI private 0.9 MiB; CLI peak WS 8.1 MiB |
+
+Observations:
+
+- `wispd` alone stays at 6–8 MiB in every state. While the engine runs, the `wsl.exe` that carries the agent and its `conhost.exe` and `wslhost.exe` add about 6.4 MiB on the host.
+- Compose stack: the three containers report 60 MiB in `docker stats`; the engine cgroup holds 278 MiB, the `vmmemWSL` delta is 136 MiB. The 520 MiB peak is postgres' first `initdb`.
+- Build: 95 s; the engine cgroup peaks at 1.39 GiB, almost all page cache of the 1 GiB layer. 60 s after the build, `gentle` reclaim returns it: the engine is back at 128 MiB and `vmmemWSL` within 28 MiB of its idle level. WSL itself did not shrink the VM, as ADR-012 expects.
+- Disk: the VHDX grew from 982 MiB (images pulled) to 1.9 GiB with the build and did not shrink after the image was removed ([#35](https://github.com/arellak/Wisp/issues/35)).
+- With the GUI open, the engine's metrics stream to the dashboard; `wisp-gui.exe` is 11.2 MiB and the host CPU of the whole tree 0.02 %.
+
+## Docker Desktop
+
+Docker Desktop 4.26.1 (build 131620) was running, but its engine did not answer through `\\.\pipe\dockerDesktopLinuxEngine` for the whole session: every API call returned HTTP 500, and its backend log reports `connect tcp 192.168.65.7:2375: no route to host` from 2026-12-11 23:32 UTC on. The benchmark never restarts or reconfigures Docker Desktop, so `--target docker-desktop` stops at its first check and no Docker Desktop scenario is measured.
+
+One-off reading (Performance counter `Working Set - Private`, engine unreachable), for orientation only: `Docker Desktop.exe` ×4 97 MiB, `com.docker.backend.exe` 45 MiB, `com.docker.build.exe` 9 MiB, together about 150 MiB, with its window closed. Its VM part cannot be separated from `vmmemWSL` while it runs.
+
+## Machine
+
+- AMD Ryzen 5 3600 (6 cores, 12 logical processors), 32 GiB RAM, Windows 11 Pro 10.0.26300.
+- WSL 3.0.5.0, kernel 6.18.58.1-1, default `.wslconfig` (not read or changed by the benchmark).
+- Engine in the test distro: Docker Engine 29.10.2 from `wisp-distro-0.1.1`. Docker CLI 29.10.2 with the bundled compose and buildx.
+- Docker Desktop 4.26.1.131620, running throughout (its two distros run in the same VM).
+- Load: the benchmark waited 22 min for other builds to finish; none ran during the measurement. Other agents may have used the machine otherwise.
+
+## Caveats
+
+- **Shared VM.** Docker Desktop's distros ran in the same WSL VM all the time, so `vmmemWSL` was about 0.85–1.0 GiB before Wisp started anything, and the VM floor "with no other distro running" that ADR-013 asks for could not be measured. The `vmmemWSL` deltas include whatever Docker Desktop did in between.
+- **Cold start** is not measured (see the table). Measuring it needs `wsl --shutdown` with no other distro running.
+- **Durations.** The scenarios use the issue's durations (5 min engine, 10 min compose, 5 min idle after the build). The idle scenario is 60 s; the engine and build-idle results are their last 60 s.
+- **Idle shutdown** is off (`engine.idle_timeout = 0`) except after the build, so that the engine stays up for the 5-minute scenario. The engine therefore ran with a non-default setting in scenarios 2, 3 and 6; the setting does not change its memory.
+- **GUI close** is simulated by ending `wisp-gui.exe`; the 0 MB row only shows that nothing of it stays behind.
+- **The CLI** lives about 50 ms; its private working set is read every 2 ms and can miss the last allocations, so the peak working set (which includes shared DLL pages) is the number compared with the budget.
+- **The Docker Desktop target** (`--target docker-desktop`) is implemented but has not yet run against a working engine.
+- **Release build** of the commit under test, with the distro tarball built the day before from the same agent sources.
+
+
+## Method
+
+`cargo xtask bench --target wisp|docker-desktop` runs each scenario three times (`--runs`) and reports the median run. A sampler thread reads, once a second:
+
+- **Host processes:** the private working set (`PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`, the "Memory" column of Task Manager) and the CPU time of the product's process tree. For Wisp, the tree is `wispd.exe` and everything it started (the `wsl.exe` that carries the agent, its `conhost.exe` and `wslhost.exe`), plus `wisp-gui.exe` while it is open. For Docker Desktop, it is `Docker Desktop.exe`, the `com.docker.*` processes, `vpnkit*` and their children.
+- **The WSL VM:** private working set, working set and CPU time of `vmmemWSL`.
+- **The engine inside the VM (Wisp only):** one long-lived `wsl.exe -d <test distro>` prints the distro's `memory.current` (the root of its cgroup namespace) and the engine's `/sys/fs/cgroup/wisp/memory.current` and `cpu.stat` once a second. It runs only while the engine runs, so it never keeps a stopped distro alive.
+- **Disk:** the allocated size of the engine's VHDX (`GetCompressedFileSizeW`).
+
+CPU is the share of all logical processors (Task Manager's convention), averaged over the window. Memory is the median over the window; the "peak" columns are the maximum sample.
+
+### What "attributable" means on a shared VM
+
+All WSL distros run in one utility VM, so `vmmemWSL` contains Docker Desktop's distros, the user's distros and Wisp's together. The report gives two views:
+
+1. **The engine's own cgroup** (Wisp): the distro's `memory.current` and the engine's `/wisp` subtree. This is what ADR-012 caps and reclaims, and what ADR-009 calls "attributable to the `wisp` distro".
+2. **The `vmmemWSL` delta:** the median of the scenario minus the median of the idle scenario of the same run, taken a few minutes apart. Any other activity in the VM in between (here: Docker Desktop and other agents' builds) lands in the delta too, so it is noisy and can be negative.
+
+### Scenarios
+
+| # | Wisp | Docker Desktop |
+|---|---|---|
+| 1 idle | `wispd` running, engine stopped and its distro terminated; 60 s | Docker Desktop idle, no benchmark containers; 60 s |
+| 2 engine running | `wisp start`, 0 containers; result = the last 60 s of 5 min | same state as 1 (Docker Desktop's engine always runs) |
+| 3 compose | `postgres:16-alpine` + `redis:7-alpine` + a `node:22-alpine` app that pings both every second; 30 s settle, then 9.5 min | same |
+| 4 build + idle | `docker build` of a 1 GiB random layer plus a gzip pass; then 5 min idle, result = the last 60 s. Idle shutdown is set to the default 5 min here and the time to the distro stopping is recorded | same, no idle shutdown |
+| 5 warm start | `wisp stop` (VM stays up because other distros run), then the time of the first `docker ps`, 5 per run | not measured: Docker Desktop is never restarted by the benchmark |
+| 6 GUI | `wisp-gui --page dashboard` with the engine running; 15 s settle, 60 s; then the process is ended and the tree is sampled again | not measured: the benchmark does not open Docker Desktop's window. Its UI processes run in the background anyway and are part of row 1 |
+| CLI | `wisp status --json`, its private and peak working set read every 2 ms while it runs, 5 per run | – |
+
+Everything the benchmark creates is named `wisp-bench-*` (compose project, volumes, network, build tag) and removed by exact name; on Docker Desktop, pulled images are removed only if the engine did not have them before, and build cache records are removed by their IDs. Wisp runs from a release `wispd` in a disposable `wisp-test-bench-*` distro with its own `WISP_HOME`, pipes and `DOCKER_CONFIG`; the distro is unregistered at the end, also on failure.
+
+Before measuring, the benchmark waits up to 90 min (`--wait-minutes`) for other `cargo`, `rustc` and `link` processes to finish, and records the ones still running.
+
+## Reproduce
+
+```powershell
+cargo build --release -p wispd -p wisp-cli -p wisp-gui
+cargo xtask fetch-cli
+cargo xtask build-distro
+cargo xtask bench --target wisp
+cargo xtask bench --target docker-desktop   # Docker Desktop must already be running
+```
+
+Shorter runs: `--idle`, `--engine`, `--compose`, `--build-idle`, `--gui` and `--tail` take seconds, `--runs` and `--warm-starts` counts. Results go to `target/bench/<target>-<unix time>.json` (every run and window) and `.md` (the summary table).

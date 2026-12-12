@@ -23,7 +23,7 @@ The roadmap and all planned work live in GitHub issues: start at [#1](https://gi
 | GUI open / closed | ≤ 60 MB / 0 MB |
 | Warm / cold start to the first `docker ps` | ≤ 1.5 s / ≤ 4 s |
 
-Measured numbers are in [docs/benchmarks.md](docs/benchmarks.md) once [#42](https://github.com/arellak/Wisp/issues/42) lands.
+Measured numbers, the method and the comparison with Docker Desktop are in [docs/benchmarks.md](docs/benchmarks.md) (`cargo xtask bench`). In short: `wispd` idles at 6.5 MiB with the engine stopped and the GUI uses 11 MiB, but the engine's cgroup (236 MiB after 5 min idle) and the warm start (2.9 s) miss their budgets for now.
 
 ## Architecture
 
