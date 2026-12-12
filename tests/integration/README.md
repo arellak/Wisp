@@ -47,8 +47,12 @@ scenario variables unset.
   BusyBox. Set `WISP_TEST_DISTRO_TARBALL` to the distro bundle and point
   `WISP_TEST_DIST` at the matching CLI and plugin bundle. Run
   `cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture`.
-  The offline case checks Windows bind paths, stdin, log cancellation, exec, TTY
-  output and a relative Compose mount. The full integration suite still requires
+  The offline case checks parallel pings, Windows bind paths, stdin, log cancellation,
+  exec, TTY output, a relative Compose mount and the BuildKit host aliases.
+  Set `WISP_TEST_OFFLINE_TRANSFER=1` to also build a 512 MiB image, save it,
+  remove it and verify that the reloaded image has the original ID. The private
+  network can check alias mappings but cannot reach the Windows HTTP server.
+  The full integration suite still requires
   a networked test host and ignores the offline override.
 - For the GUI, include the terminal tools below in the root filesystem.
   Leave `WISP_TEST_TTY_IMAGE` unset and run the same GUI command as below.
