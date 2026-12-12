@@ -74,6 +74,14 @@ impl EngineMemory {
 pub struct ResourceState {
     inner: Mutex<Known>,
     memory: watch::Sender<Option<EngineMemory>>,
+    pub usage: watch::Sender<Option<UsageSample>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UsageSample {
+    pub at: Instant,
+    pub cpu_usec: u64,
+    pub memory: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -271,6 +279,13 @@ impl<H: EngineHost> ResourceMonitor<H> {
             match polled {
                 Ok(stats) => {
                     self.state.set_engine_memory(Some(EngineMemory::of(&stats)));
+                    if self.state.usage.receiver_count() > 0 {
+                        let _ = self.state.usage.send(Some(UsageSample {
+                            at: Instant::now(),
+                            cpu_usec: stats.cpu.usage_usec,
+                            memory: stats.memory.current,
+                        }));
+                    }
                     if let Some(event) = oom.observe(&stats) {
                         warn!(
                             kills = event.kills,

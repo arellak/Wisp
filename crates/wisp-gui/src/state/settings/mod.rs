@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, Timer, V
 use wisp_core::{ByteSize, Config, resources::DEFAULT_MEMORY_MAX_MIN};
 
 use crate::{
-    services::{SettingsRequest, docker::Request},
+    services::{SettingsRequest, docker::Request, ipc::SettingsSave},
     state::{bindings::Requests, dashboard, store::theme_preference},
     ui::{
         self, AppWindow, ApplyState, EditableEntry, LockedEntry, RestartNotice, SettingKey,
@@ -89,6 +89,7 @@ pub fn field(key: SettingKey) -> Field {
     match key {
         SettingKey::StartAtLogin => Field::StartAtLogin,
         SettingKey::Theme => Field::Theme,
+        SettingKey::Telemetry => Field::Telemetry,
         SettingKey::Notifications => Field::Notifications,
         SettingKey::Tray => Field::Tray,
         SettingKey::NotifyIdleStop => Field::NotifyIdleStop,
@@ -137,6 +138,7 @@ fn base_value(draft: &Draft, field: Field) -> SettingValue {
     match field {
         Field::StartAtLogin => on(draft.start_at_login),
         Field::Theme => choice(draft.theme),
+        Field::Telemetry => on(draft.telemetry),
         Field::Notifications => on(draft.notifications),
         Field::Tray => on(draft.tray),
         Field::NotifyIdleStop => on(draft.notify_idle_stop),
@@ -216,6 +218,7 @@ pub fn view(model: &SettingsModel) -> View {
     let form = ui::SettingsForm {
         start_at_login: value(Field::StartAtLogin),
         theme: value(Field::Theme),
+        telemetry: value(Field::Telemetry),
         notifications: value(Field::Notifications),
         tray: value(Field::Tray),
         notify_idle_stop: value(Field::NotifyIdleStop),
@@ -332,14 +335,17 @@ fn submit(
     requests: &Requests,
     build: impl FnOnce(&mut SettingsModel) -> Option<Config>,
 ) {
-    let config = with(app, |store| {
+    let save = with(app, |store| {
         let config = build(&mut store.model.borrow_mut());
         render(app, store);
-        config
+        config.map(|config| SettingsSave {
+            telemetry_changed: Field::Telemetry.differs(store.model.borrow().saved(), &config),
+            config: Box::new(config),
+        })
     })
     .flatten();
-    if let Some(config) = config {
-        requests(Request::Settings(SettingsRequest::Apply(Box::new(config))));
+    if let Some(save) = save {
+        requests(Request::Settings(SettingsRequest::Apply(save)));
     }
 }
 

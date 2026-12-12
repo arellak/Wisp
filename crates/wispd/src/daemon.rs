@@ -28,6 +28,8 @@ pub struct Daemon<H> {
     engine: Arc<H>,
     config: Arc<watch::Sender<Config>>,
     config_path: PathBuf,
+    config_write: tokio::sync::Mutex<()>,
+    reporting: watch::Sender<bool>,
     shutdown: Arc<Notify>,
     resources: Arc<ResourceState>,
     disk: Option<Arc<dyn DiskApi>>,
@@ -46,8 +48,11 @@ impl<H: EngineHost> Daemon<H> {
         resources: Arc<ResourceState>,
         gui: Arc<dyn OpenGui>,
     ) -> Self {
+        let reporting = watch::Sender::new(config.borrow().general.telemetry);
         Self {
             engine,
+            reporting,
+            config_write: tokio::sync::Mutex::new(()),
             config,
             config_path,
             shutdown,
@@ -98,14 +103,27 @@ impl<H: EngineHost> Daemon<H> {
         })
     }
 
-    async fn set_config(&self, config: Config) -> Result<(), ErrorPayload> {
+    pub fn reporting(&self) -> watch::Receiver<bool> {
+        self.reporting.subscribe()
+    }
+
+    async fn set_config(&self, mut config: Config, explicit: bool) -> Result<(), ErrorPayload> {
+        let guard = self.config_write.lock().await;
+        // A stale client, or one predating the telemetry field, must not undo an opt-out.
+        if !explicit {
+            config.general.telemetry = self.config.borrow().general.telemetry;
+        }
         config
             .validate()
             .and_then(|()| Ok(self.resources.check(&config.resources).map(drop)?))
             .and_then(|()| config.save(&self.config_path))
             .map_err(|e| ErrorPayload::from_error(&e))?;
         let daemon = config.docker.daemon.clone();
+        if config.general.telemetry != self.config.borrow().general.telemetry {
+            self.reporting.send_replace(config.general.telemetry);
+        }
         let old = self.config.send_replace(config);
+        drop(guard);
         info!(path = %self.config_path.display(), "config saved");
         self.apply_daemon(&old.docker.daemon, daemon).await;
         Ok(())
@@ -204,7 +222,10 @@ impl<H: EngineHost> Handler for Daemon<H> {
             Method::ResetEngine(text) => self.erase(text, true).await,
             Method::PurgeEngine(text) => self.erase(text, false).await,
             Method::GetConfig => Ok(Reply::Config(Box::new(self.config.borrow().clone()))),
-            Method::SetConfig(config) => self.set_config(*config).await.map(|()| Reply::Ok),
+            Method::SetConfig(config) => self.set_config(*config, false).await.map(|()| Reply::Ok),
+            Method::SetConfigWithTelemetry(config) => {
+                self.set_config(*config, true).await.map(|()| Reply::Ok)
+            }
             Method::GetVersion => Ok(Reply::Version(VersionInfo::current())),
             Method::GetStats => self.stats().await.map(|s| Reply::Stats(Box::new(s))),
             Method::GetEngineVersions => self.engine_versions().await.map(Reply::EngineVersions),
@@ -511,6 +532,38 @@ mod tests {
         );
         let saved = Config::load(&dir.path().join("config.toml")).unwrap();
         assert_eq!(saved.config, config);
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_action_can_change_reporting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _) = daemon(&dir, StubEngine::new(false));
+        let mut reporting = daemon.reporting();
+        assert!(*reporting.borrow_and_update());
+        let mut off = Config::default();
+        off.general.telemetry = false;
+        daemon
+            .handle(Method::SetConfigWithTelemetry(Box::new(off)))
+            .await
+            .unwrap();
+        assert!(!*reporting.borrow_and_update());
+        daemon
+            .handle(Method::SetConfig(Box::default()))
+            .await
+            .unwrap();
+        assert!(!reporting.has_changed().unwrap());
+        assert!(
+            !Config::load(&dir.path().join("config.toml"))
+                .unwrap()
+                .config
+                .general
+                .telemetry,
+        );
+        daemon
+            .handle(Method::SetConfigWithTelemetry(Box::default()))
+            .await
+            .unwrap();
+        assert!(*reporting.borrow_and_update());
     }
 
     #[tokio::test]

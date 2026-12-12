@@ -173,15 +173,26 @@ pub async fn modify<F>(session: &Session, change: F) -> anyhow::Result<Config>
 where
     F: FnOnce(&Config) -> anyhow::Result<Option<Config>>,
 {
+    modify_settings(session, false, change).await
+}
+
+async fn modify_settings<F>(session: &Session, telemetry: bool, change: F) -> anyhow::Result<Config>
+where
+    F: FnOnce(&Config) -> anyhow::Result<Option<Config>>,
+{
     let client = session.connect().await?;
     let current = match &client {
         Some(client) => client.get_config().await?,
         None => Config::load(&session.paths.config_file())?.config,
     };
-    let Some(updated) = change(&current)? else {
+    let Some(mut updated) = change(&current)? else {
         return Ok(current);
     };
+    if !telemetry {
+        updated.general.telemetry = current.general.telemetry;
+    }
     match client {
+        Some(client) if telemetry => client.set_config_with_telemetry(updated.clone()).await?,
         Some(client) => client.set_config(updated.clone()).await?,
         None => updated.save(&session.paths.config_file())?,
     }
@@ -189,7 +200,10 @@ where
 }
 
 pub async fn run_set(session: &Session, key: &str, raw: &str) -> anyhow::Result<()> {
-    let updated = modify(session, |current| Ok(Some(set(current, key, raw)?))).await?;
+    let updated = modify_settings(session, key == "general.telemetry", |current| {
+        Ok(Some(set(current, key, raw)?))
+    })
+    .await?;
     let shown = render(&get(&updated, Some(key))?);
     print(&format!("{key} = {shown}"));
     Ok(())

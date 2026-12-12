@@ -72,6 +72,9 @@ impl SettingsModel {
     /// A config read from wispd. Unsaved edits stay; without any, the page shows it.
     pub fn load(&mut self, config: Config) {
         let dirty = self.is_dirty();
+        if self.draft.telemetry == self.saved.general.telemetry {
+            self.draft.telemetry = config.general.telemetry;
+        }
         self.saved = config;
         if !dirty {
             self.draft = Draft::from_config(&self.saved);
@@ -192,10 +195,11 @@ impl SettingsModel {
         self.submit(config)
     }
 
-    /// The defaults, keeping the window geometry, which is not a setting.
+    /// Keep window geometry and the saved telemetry preference across resets.
     pub fn reset(&mut self) -> Option<Config> {
         let mut defaults = Config::default();
         defaults.ui.window = self.saved.ui.window;
+        defaults.general.telemetry = self.saved.general.telemetry;
         self.submit(defaults)
     }
 
@@ -305,6 +309,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_picks_up_remote_opt_out_without_discarding_an_unrelated_edit() {
+        let mut model = SettingsModel::new(Config::default());
+        model.edit(Edit::Toggle(Field::Notifications, false));
+        let mut remote = Config::default();
+        remote.general.telemetry = false;
+        model.load(remote);
+        assert!(!model.draft().telemetry);
+        assert_eq!(model.note(Field::Telemetry), None);
+        let config = model.apply().unwrap();
+        assert!(!config.general.telemetry);
+        assert!(!config.general.notifications);
+    }
+
+    #[test]
     fn apply_maps_the_verdict_and_tracks_a_pending_restart() {
         let mut model = SettingsModel::new(Config::default());
         model.engine_active(true);
@@ -355,8 +373,9 @@ mod tests {
     }
 
     #[test]
-    fn reset_sends_the_defaults_but_keeps_the_window() {
+    fn reset_sends_the_defaults_but_keeps_the_window_and_telemetry_preference() {
         let mut saved = Config::default();
+        saved.general.telemetry = false;
         saved.resources.cpus = Some(4.0);
         saved.ui.window = Some(wisp_core::config::WindowGeometry {
             x: 0,
@@ -367,6 +386,7 @@ mod tests {
         let mut model = SettingsModel::new(saved.clone());
         let defaults = model.reset().unwrap();
         assert_eq!(defaults.resources.cpus, None);
+        assert!(!defaults.general.telemetry);
         assert_eq!(defaults.ui.window, saved.ui.window);
         model.applied(defaults);
         assert_eq!(model.last_verdict().now, ["CPU limit"]);

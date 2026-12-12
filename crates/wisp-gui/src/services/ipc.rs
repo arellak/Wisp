@@ -58,10 +58,17 @@ impl EngineAction {
     }
 }
 
+/// A stale settings form must not override an opt-out saved by another client.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsSave {
+    pub config: Box<Config>,
+    pub telemetry_changed: bool,
+}
+
 /// What the Settings page asks of wispd.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsRequest {
-    Apply(Box<Config>),
+    Apply(SettingsSave),
     RestartEngine,
 }
 
@@ -102,14 +109,13 @@ pub enum Command {
     WatchMetrics(bool),
     /// Shut wispd down and start it again.
     RestartDaemon,
-    /// Write the default config, keeping the window geometry.
+    /// Write the defaults, keeping the window geometry and telemetry preference.
     ResetSettings,
     EraseEngine {
         reinstall: bool,
         confirmation: String,
     },
-    /// Save the Settings page's config with `set_config`.
-    ApplyConfig(Box<Config>),
+    ApplyConfig(SettingsSave),
     Update(UpdateCommand),
     SaveWindow {
         geometry: WindowGeometry,
@@ -153,7 +159,7 @@ pub enum Update {
 impl From<SettingsRequest> for Command {
     fn from(request: SettingsRequest) -> Self {
         match request {
-            SettingsRequest::Apply(config) => Self::ApplyConfig(config),
+            SettingsRequest::Apply(save) => Self::ApplyConfig(save),
             SettingsRequest::RestartEngine => Self::Engine(EngineAction::Restart),
         }
     }
@@ -362,7 +368,7 @@ async fn session(
                 Some(Command::EraseEngine { reinstall, confirmation }) => {
                     spawn_erase(client.clone(), sink.clone(), reinstall, confirmation);
                 }
-                Some(Command::ApplyConfig(config)) => spawn_apply(client.clone(), *config, sink.clone()),
+                Some(Command::ApplyConfig(save)) => spawn_apply(client.clone(), save, sink.clone()),
                 Some(Command::Update(command)) => spawn_update(client.clone(), command, sink.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
@@ -576,15 +582,15 @@ fn spawn_reset(client: Arc<Client>, sink: Sink) {
             let current = client.get_config().await?;
             let mut config = Config::default();
             config.ui.window = current.ui.window;
-            client.set_config(config.clone()).await?;
-            Ok::<_, ClientError>(config)
+            config.general.telemetry = current.general.telemetry;
+            save_settings(&client, config, false).await
         };
         match reset.await {
             Ok(config) => {
                 sink(Update::Config(Box::new(config)));
                 sink(Update::Action(ActionUpdate::Succeeded {
                     title: "Settings reset".to_owned(),
-                    message: "config.toml has the defaults now.".to_owned(),
+                    message: "Your telemetry preference is unchanged.".to_owned(),
                 }));
             }
             Err(error) => sink(Update::Action(ActionUpdate::Failed {
@@ -595,10 +601,28 @@ fn spawn_reset(client: Arc<Client>, sink: Sink) {
     });
 }
 
-fn spawn_apply(client: Arc<Client>, config: Config, sink: Sink) {
+async fn save_settings(
+    client: &Client,
+    config: Config,
+    telemetry_changed: bool,
+) -> Result<Config, ClientError> {
+    if telemetry_changed {
+        client.set_config_with_telemetry(config.clone()).await?;
+    } else {
+        client.set_config(config.clone()).await?;
+        // The daemon preserves its current telemetry preference on unrelated saves.
+        match client.get_config().await {
+            Ok(saved) => return Ok(saved),
+            Err(error) => warn!(%error, "cannot refresh settings after saving"),
+        }
+    }
+    Ok(config)
+}
+
+fn spawn_apply(client: Arc<Client>, save: SettingsSave, sink: Sink) {
     tokio::spawn(async move {
-        let update = match client.set_config(config.clone()).await {
-            Ok(()) => {
+        let update = match save_settings(&client, *save.config, save.telemetry_changed).await {
+            Ok(config) => {
                 info!("saved the settings");
                 SettingsUpdate::Applied(Box::new(config))
             }

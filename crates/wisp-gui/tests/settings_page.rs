@@ -18,7 +18,10 @@ fn applied(recorded: &Recorded) -> wisp_core::Config {
     let mut sent = recorded.take();
     assert_eq!(sent.len(), 1, "{sent:?}");
     match sent.pop() {
-        Some(Request::Settings(SettingsRequest::Apply(config))) => *config,
+        Some(Request::Settings(SettingsRequest::Apply(save))) => {
+            assert!(!save.telemetry_changed);
+            *save.config
+        }
         other => panic!("expected an apply, got {other:?}"),
     }
 }
@@ -45,6 +48,23 @@ fn settings_and_about_pages_edit_apply_and_show_the_notices() {
 
     assert!(!data.get_apply_state().dirty);
     check(&render(&window), "settings-general", snapshots.as_deref());
+
+    assert!(data.get_form().telemetry.on);
+    data.invoke_toggled(SettingKey::Telemetry, false);
+    assert_eq!(data.get_form().telemetry.note, "Applies at once");
+    data.invoke_apply();
+    let changes = recorded.take();
+    let [Request::Settings(SettingsRequest::Apply(save))] = &changes[..] else {
+        panic!("expected an explicit telemetry update, got {changes:?}");
+    };
+    assert!(save.telemetry_changed);
+    assert!(!save.config.general.telemetry);
+    store::apply(
+        &app,
+        &context,
+        Update::Settings(SettingsUpdate::Applied(save.config.clone())),
+    );
+    assert!(!data.get_form().telemetry.on);
 
     app.set_settings_tab(1);
     data.invoke_edited(SettingKey::IdleTimeout, "10m".into());
@@ -103,6 +123,7 @@ fn settings_and_about_pages_edit_apply_and_show_the_notices() {
     data.invoke_apply();
     assert!(data.get_apply_state().busy);
     let config = applied(&recorded);
+    assert!(!config.general.telemetry);
     assert_eq!(config.engine.idle_timeout, Duration::from_secs(600));
     assert_eq!(config.engine.transport, EngineTransport::Stdio);
     assert_eq!(
@@ -146,6 +167,7 @@ fn settings_and_about_pages_edit_apply_and_show_the_notices() {
 
     data.invoke_reset_defaults();
     let defaults = applied(&recorded);
+    assert!(!defaults.general.telemetry);
     assert_eq!(defaults.engine.transport, EngineTransport::Auto);
     store::apply(
         &app,

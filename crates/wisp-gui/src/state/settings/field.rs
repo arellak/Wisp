@@ -9,6 +9,7 @@ use wisp_core::{
 pub enum Field {
     StartAtLogin,
     Theme,
+    Telemetry,
     Notifications,
     Tray,
     NotifyIdleStop,
@@ -45,9 +46,10 @@ pub enum Apply {
 }
 
 impl Field {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::StartAtLogin,
         Self::Theme,
+        Self::Telemetry,
         Self::Notifications,
         Self::Tray,
         Self::NotifyIdleStop,
@@ -75,6 +77,7 @@ impl Field {
         match self {
             Self::StartAtLogin => "Start at login",
             Self::Theme => "Theme",
+            Self::Telemetry => "Performance telemetry",
             Self::Notifications => "Notifications",
             Self::Tray => "Tray icon",
             Self::NotifyIdleStop => "Idle stop notice",
@@ -108,6 +111,7 @@ impl Field {
             Self::Transport | Self::Daemon => Apply::EngineStart,
             Self::StartAtLogin
             | Self::Theme
+            | Self::Telemetry
             | Self::Notifications
             | Self::NotifyIdleStop
             | Self::UpdateCheck
@@ -129,6 +133,7 @@ impl Field {
         match self {
             Self::StartAtLogin => a.general.start_at_login != b.general.start_at_login,
             Self::Theme => a.ui.theme != b.ui.theme,
+            Self::Telemetry => a.general.telemetry != b.general.telemetry,
             Self::Notifications => a.general.notifications != b.general.notifications,
             Self::Tray => a.ui.tray != b.ui.tray,
             Self::NotifyIdleStop => a.ui.notify_idle_stop != b.ui.notify_idle_stop,
@@ -203,6 +208,7 @@ mod tests {
         let mut changed = base.clone();
         changed.general.start_at_login = true;
         changed.ui.theme = Theme::Dark;
+        changed.general.telemetry = false;
         changed.general.notifications = false;
         changed.ui.tray = false;
         changed.ui.notify_idle_stop = true;

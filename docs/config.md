@@ -46,6 +46,7 @@ With the engine running, `wisp doctor` and Troubleshoot check bind sources such 
 [general]
 start_at_login = false         # start wispd (tray only) at Windows login; see `wisp autostart`
 notifications = true           # toast notifications
+telemetry = true               # share performance reports with Wisp when a receiver is configured
 
 [engine]
 lazy_start = true              # the first Docker API connection starts the engine
@@ -84,9 +85,22 @@ channel = "stable"             # stable | beta
 interval = "1d"                # time between automatic checks (min 1h)
 ```
 
+### Performance telemetry
+
+`general.telemetry` defaults to `true`, including for older configuration files that omit this key. Reports group startup and resource measurements by Wisp version and broad machine characteristics such as CPU count, memory range, Windows version and WSL version. Reports exclude identifiers, logs, commands and workload names. See [Performance telemetry](telemetry.md) for the fields, destination and retention policy.
+
+To opt out, turn off **Settings → General → Privacy → Share performance telemetry** and click **Apply**, or run the first command below. The second command checks your saved choice. You can also set the option before starting Wisp for the first time.
+
+```powershell
+wisp config set general.telemetry false
+wisp config get general.telemetry
+```
+
+Applying the change stops future reports immediately and discards pending reports. Resetting settings from Settings or Troubleshoot preserves this preference. To opt back in, turn the switch on and apply it, or run `wisp config set general.telemetry true`. Automatic update checks have a separate setting.
+
 ### Updates
 
-With `updates.check = true`, the installed wispd reads the signed release manifest from `https://github.com/arellak/Wisp/releases` two minutes after it starts and then every `updates.interval` (default one day, at least one hour; a failed check is retried after an hour). `channel = "beta"` follows the release tagged `beta` instead of the latest one. With `check = false`, no request leaves the PC unless you press **Check now** in Settings → About. A test instance (custom `WISP_HOME`, endpoint, pipe, distro or bundle) and a wispd that does not run from `%LOCALAPPDATA%\Wisp\bin` never update. See [install.md](install.md#automatic-updates) for what an update does.
+With `updates.check = true`, the installed wispd reads the signed release manifest from `https://github.com/arellak/Wisp/releases` two minutes after it starts and then every `updates.interval` (default one day, minimum one hour). A failed check is retried after an hour. `channel = "beta"` follows the release tagged `beta` instead of the latest one. With `check = false`, Wisp checks for updates only when you press **Check now** in Settings → About. A test instance (custom `WISP_HOME`, endpoint, pipe, distro or bundle) and a wispd that does not run from `%LOCALAPPDATA%\Wisp\bin` never update. See [install.md](install.md#automatic-updates) for what an update does.
 
 wispd keeps its update files in `%LOCALAPPDATA%\Wisp\updates`: `downloads\` (the verified MSI of the offered version, and of the installed one until its engine passed a start), `logs\` (the msiexec logs), `checked.json`, and while an update is in progress `pending.json`, `plan.json`, `result.json` and `wisp-updater.exe` (a copy of wispd that runs msiexec while wispd is closed).
 

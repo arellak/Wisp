@@ -14,6 +14,8 @@ The [release security review](https://github.com/arellak/Wisp/issues/77) is stil
 
 ## User guide
 
+**Performance reporting is on by default.** Builds with a configured receiver share coarse hardware and Wisp performance measurements. Opt out in setup, in Settings → General → Privacy or with `wisp config set general.telemetry false`. See [what is sent and retained](docs/telemetry.md).
+
 - [Getting started](docs/guide/getting-started.md): requirements, install, first run, the `wisp` docker context, the tray and the app
 - [Switching from Docker Desktop](docs/guide/switching-from-docker-desktop.md): `wisp migrate`, credentials, contexts and running both side by side
 - [FAQ](docs/guide/faq.md): memory and idle stop, disk, bind mounts, ports, `host.docker.internal`, `.wslconfig`, autostart

@@ -26,6 +26,7 @@ pub enum Edit {
 pub struct Draft {
     pub start_at_login: bool,
     pub theme: Theme,
+    pub telemetry: bool,
     pub notifications: bool,
     pub tray: bool,
     pub notify_idle_stop: bool,
@@ -153,6 +154,7 @@ impl Draft {
         Self {
             start_at_login: config.general.start_at_login,
             theme: config.ui.theme,
+            telemetry: config.general.telemetry,
             notifications: config.general.notifications,
             tray: config.ui.tray,
             notify_idle_stop: config.ui.notify_idle_stop,
@@ -207,6 +209,7 @@ impl Draft {
     fn flag(&mut self, field: Field) -> Option<&mut bool> {
         Some(match field {
             Field::StartAtLogin => &mut self.start_at_login,
+            Field::Telemetry => &mut self.telemetry,
             Field::Notifications => &mut self.notifications,
             Field::Tray => &mut self.tray,
             Field::NotifyIdleStop => &mut self.notify_idle_stop,
@@ -262,6 +265,7 @@ impl Draft {
         let mut errors = FormErrors::default();
         let mut config = base.clone();
         config.general.start_at_login = self.start_at_login;
+        config.general.telemetry = self.telemetry;
         config.general.notifications = self.notifications;
         config.ui.theme = self.theme;
         config.ui.tray = self.tray;

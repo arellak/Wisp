@@ -271,6 +271,9 @@ mod tests {
         assert!(main.contains("<ComponentGroupRef Id=\"WispFiles\" />"));
         assert!(main.contains("uninstall --keep-data --yes\""));
         assert!(main.contains("Condition=\"NOT WISP_REMOVE_DATA\""));
+        assert!(main.contains("Condition=\"NOT REMOVE AND WISP_NO_TELEMETRY\""));
+        assert!(main.contains("config set general.telemetry false"));
+        assert!(!main.contains("config set general.telemetry true"));
         for id in InstallDir::ALL.map(InstallDir::directory_id) {
             assert!(
                 main.contains(&format!("Id=\"{id}\"")),

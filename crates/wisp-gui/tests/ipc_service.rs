@@ -22,7 +22,8 @@ use wisp_core::{
 };
 use wisp_gui::{
     services::{
-        Command, EngineAction, IpcOptions, MetricsUpdate, SettingsUpdate, Sink, Update, ipc,
+        Command, EngineAction, IpcOptions, MetricsUpdate, SettingsUpdate, Sink, Update,
+        ipc::{self, SettingsSave},
     },
     state::{Connection, OfflineReason},
 };
@@ -54,7 +55,13 @@ impl Handler for FakeDaemon {
         match method {
             Method::GetState => Ok(Reply::State(self.state.lock().unwrap().clone())),
             Method::GetConfig => Ok(Reply::Config(Box::new(self.config.lock().unwrap().clone()))),
-            Method::SetConfig(config) => {
+            Method::SetConfig(mut config) => {
+                let mut current = self.config.lock().unwrap();
+                config.general.telemetry = current.general.telemetry;
+                *current = *config;
+                Ok(Reply::Ok)
+            }
+            Method::SetConfigWithTelemetry(config) => {
                 *self.config.lock().unwrap() = *config;
                 Ok(Reply::Ok)
             }
@@ -403,9 +410,15 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
 
     let mut config = Config::default();
     config.engine.lazy_start = false;
+    // Another client opted out while this GUI was open.
+    server.daemon.config.lock().unwrap().general.telemetry = false;
     commands
-        .send(Command::ApplyConfig(Box::new(config.clone())))
+        .send(Command::ApplyConfig(SettingsSave {
+            config: Box::new(config.clone()),
+            telemetry_changed: false,
+        }))
         .unwrap();
+    config.general.telemetry = false;
     loop {
         if let Update::Settings(update) = next(&mut updates).await {
             assert_eq!(update, SettingsUpdate::Applied(Box::new(config.clone())));
@@ -414,10 +427,37 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
     }
     assert_eq!(*server.daemon.config.lock().unwrap(), config);
 
+    commands.send(Command::ResetSettings).unwrap();
+    loop {
+        if let Update::Config(reset) = next(&mut updates).await {
+            assert!(reset.engine.lazy_start);
+            assert!(!reset.general.telemetry);
+            break;
+        }
+    }
+    commands
+        .send(Command::ApplyConfig(SettingsSave {
+            config: Box::default(),
+            telemetry_changed: true,
+        }))
+        .unwrap();
+    loop {
+        if let Update::Settings(update) = next(&mut updates).await {
+            assert_eq!(update, SettingsUpdate::Applied(Box::default()));
+            break;
+        }
+    }
+    assert!(server.daemon.config.lock().unwrap().general.telemetry);
+
     let _ = server.stop.send(());
     timeout(WAIT, server.task).await.unwrap().unwrap();
     next_connection(&mut updates).await;
-    commands.send(Command::ApplyConfig(Box::default())).unwrap();
+    commands
+        .send(Command::ApplyConfig(SettingsSave {
+            config: Box::default(),
+            telemetry_changed: false,
+        }))
+        .unwrap();
     loop {
         if let Update::Settings(update) = next(&mut updates).await {
             assert!(

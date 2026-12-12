@@ -4,6 +4,8 @@ Wisp ships as a per-user MSI, `Wisp-<version>-x64.msi` ([#58](https://github.com
 
 ## Requirements
 
+**Performance reports are enabled by default.** To opt out before launch, check **Turn off sharing Wisp performance and PC specs** in setup or pass `WISP_NO_TELEMETRY=1` to a silent install. Upgrades keep a saved opt-out. See [the report contents and privacy controls](telemetry.md). Local builds without a configured receiver send nothing.
+
 - 64-bit Windows 10 or 11.
 - WSL 2.0.0 or later, with the Virtual Machine Platform feature, and hardware virtualization enabled in the firmware.
 

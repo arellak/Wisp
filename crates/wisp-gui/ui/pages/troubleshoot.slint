@@ -101,7 +101,7 @@ export component TroubleshootPage inherits Rectangle {
                 }
                 ActionRow {
                     title: "Reset settings";
-                    description: "Writes the default config.toml. Images, containers and volumes stay.";
+                    description: "Keeps your telemetry preference, images, containers and volumes.";
                     action: "Reset settings";
                     kind: ButtonKind.danger;
                     enabled: root.engine.daemon-online;
@@ -259,8 +259,8 @@ export component TroubleshootPage inherits Rectangle {
     if root.confirm-reset: ConfirmDialog {
         width: parent.width;
         height: parent.height;
-        title: "Reset all settings?";
-        message: "config.toml gets the defaults: memory and CPU limits, idle shutdown, theme and engine options. The engine picks them up at its next start.";
+        title: "Reset settings?";
+        message: "Restore default limits, idle shutdown, theme and engine options. Your telemetry preference stays unchanged. Engine changes take effect at the next start.";
         confirm-text: "Reset settings";
         confirm-kind: ButtonKind.danger;
         confirmed => {
