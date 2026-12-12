@@ -241,15 +241,15 @@ async fn create_checks_the_draft_then_runs_the_saved_file_in_its_project_directo
             assert!(args.ends_with(&["up".into(), "--detach".into()]));
             assert!(
                 args.windows(2)
-                    .any(|p| p[0] == "--project-name" && p[1] == "shop")
+                    .any(|p| p[0] == "--project-name" && p[1] == "shop"),
             );
             assert!(
                 args.windows(2)
-                    .any(|p| p[0] == "--project-directory" && p[1] == dir.to_string_lossy())
+                    .any(|p| p[0] == "--project-directory" && p[1] == dir.to_string_lossy()),
             );
             assert!(
                 args.windows(2)
-                    .any(|p| p[0] == "--file" && p[1] == file.to_string_lossy())
+                    .any(|p| p[0] == "--file" && p[1] == file.to_string_lossy()),
             );
             assert_eq!(std::fs::read_to_string(file).unwrap(), original);
             assert!(!tmp.exists());

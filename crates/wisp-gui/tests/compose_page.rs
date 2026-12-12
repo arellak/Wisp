@@ -325,7 +325,7 @@ fn compose_projects_actions_and_detail() {
     let sent = recorded.take();
     assert!(
         matches!(sent.as_slice(), [Request::Compose(ComposeCommand::Create {draft, ..})]
-        if draft.name == "new-stack" && draft.yaml == yaml && draft.directory == std::path::Path::new(dest.as_str()))
+        if draft.name == "new-stack" && draft.yaml == yaml && draft.directory == std::path::Path::new(dest.as_str())),
     );
     store::apply(
         &app,
