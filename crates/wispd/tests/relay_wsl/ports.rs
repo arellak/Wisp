@@ -93,12 +93,8 @@ fn target(mapping: &str, requested: IpAddr) -> Result<SocketAddr, String> {
 }
 
 fn command(docker: &Docker, args: &[&str]) -> Result<String, String> {
-    let output = tokio::task::block_in_place(|| {
-        wait(
-            docker.command(args).spawn().unwrap(),
-            Duration::from_secs(60),
-        )
-    });
+    let output =
+        tokio::task::block_in_place(|| wait(docker.command(args), Duration::from_secs(60)));
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
