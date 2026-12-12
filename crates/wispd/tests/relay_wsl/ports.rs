@@ -159,11 +159,32 @@ pub(super) async fn loopback(docker: &Docker) {
         .unwrap();
 }
 
-pub(super) async fn check(docker: &Docker, mode: &str) {
-    assert!(
-        matches!(mode, "nat" | "mirrored"),
-        "set WISP_TEST_PORT_MATRIX to the host's actual mode (nat or mirrored)",
-    );
+fn verified_mode<'a>(requested: &str, observed: &'a str) -> Result<&'a str, String> {
+    let actual = observed.trim();
+    if !matches!(actual, "nat" | "mirrored") {
+        return Err(format!(
+            "cannot record port results for WSL mode {actual:?}",
+        ));
+    }
+    if requested != actual {
+        return Err(format!(
+            "WISP_TEST_PORT_MATRIX requested {requested:?} but WSL is running in {actual:?} mode",
+        ));
+    }
+    Ok(actual)
+}
+
+pub(super) async fn check(
+    docker: &Docker,
+    distro: &wisp_platform::wsl::DistroName,
+    requested: &str,
+) {
+    // A mirrored-mode request in .wslconfig can fall back to NAT (GH-21).
+    assert!(distro.is_test());
+    let observed = wisp_platform::wsl::cli::exec(distro, "/bin/wslinfo", &["--networking-mode"])
+        .await
+        .expect("the port matrix requires wslinfo in the disposable distro");
+    let mode = verified_mode(requested, &observed).unwrap_or_else(|error| panic!("{error}"));
     tokio::task::block_in_place(|| docker.run(&["pull", "python:3-alpine"]));
     let mut failures = Vec::new();
     for host in ["0.0.0.0", "127.0.0.1", "::", "::1"] {
@@ -177,6 +198,19 @@ pub(super) async fn check(docker: &Docker, mode: &str) {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn port_results_require_a_matching_active_wsl_mode() {
+    assert_eq!(verified_mode("nat", "nat\r\n").unwrap(), "nat");
+    assert_eq!(verified_mode("mirrored", "mirrored\n").unwrap(), "mirrored");
+    let fallback = verified_mode("mirrored", "nat\n").unwrap_err();
+    assert!(fallback.contains("mirrored") && fallback.contains("nat"));
+    assert!(verified_mode("nat", "mirrored").is_err());
+    for unsupported in ["", "none", "virtioproxy", "bridged", "nat\nmirrored"] {
+        assert!(verified_mode(unsupported, unsupported).is_err());
+        assert!(verified_mode("nat", unsupported).is_err());
+    }
 }
 
 #[test]

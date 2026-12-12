@@ -23,6 +23,7 @@ The longer standalone relay benchmark still runs both transports and a 1 GiB ima
 - Set `WISP_TEST_DISTRO_TARBALL` to override the bundled archive.
 - Set `WISP_TEST_PORT_MATRIX` to the actual mode (`nat` or `mirrored`) for the full
   TCP/UDP and IPv4/IPv6 matrix, including wildcard publishes, instead of loopback TCP.
+  The matrix requires a matching `wslinfo --networking-mode` result in the test distro.
 - Set `WISP_TEST_HOST_HTTP_PORT` to an already allowed test port for the additional
   [Windows host HTTP check](../../docs/config.md#hostdockerinternal).
 
