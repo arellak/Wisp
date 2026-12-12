@@ -66,7 +66,7 @@ pub async fn gather(session: &Target) -> Facts {
                 ..Default::default()
             })
         });
-    let (wsl_info, registration, daemon) = tokio::join!(
+    let (wsl_info, registration, daemon, firewall) = tokio::join!(
         wsl::detect(),
         async {
             let dir =
@@ -74,6 +74,7 @@ pub async fn gather(session: &Target) -> Facts {
             registration(&session.distro, &dir).await
         },
         daemon(session),
+        tokio::task::spawn_blocking(wisp_platform::firewall::active_profiles),
     );
     let processes: HashMap<u32, String> = probe::processes()
         .unwrap_or_default()
@@ -120,6 +121,7 @@ pub async fn gather(session: &Target) -> Facts {
         },
         bind_mounts,
         published_ports,
+        firewall: firewall.ok().and_then(Result::ok),
         disk,
         config: config
             .map(|loaded| loaded.unknown_keys)

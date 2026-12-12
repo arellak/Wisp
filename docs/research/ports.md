@@ -2,6 +2,8 @@
 
 Run `wisp doctor` while the engine and the container are running. The Published ports row also appears in Troubleshoot. Look up the container for a reported address with `docker --context wisp ps` and check its mappings with `docker --context wisp port <container>`.
 
+The separate Windows Firewall row shows [active profile policies](../config.md#hostdockerinternal). It cannot tell which profile handles a connection, evaluate individual rules or inspect the Hyper-V firewall. A warning on one profile can coexist with a successful loopback probe.
+
 ## What the check measures
 
 The check opens a TCP connection from Windows and closes it without sending application data. A successful connection proves that a listener accepted the handshake. Another process can own the port, so confirm the response with the application's client. A failed connection may also mean that the application is still starting. Check its logs, its listening address inside the container, WSL forwarding and firewall policy.

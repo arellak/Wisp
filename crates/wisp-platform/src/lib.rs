@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod disk;
 pub mod drives;
 pub mod engine;
+pub mod firewall;
 pub mod host_path;
 #[cfg(windows)]
 pub mod hvsock;

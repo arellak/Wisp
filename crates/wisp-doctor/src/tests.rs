@@ -68,6 +68,55 @@ fn gateway_checks_settings_without_claiming_reachability_or_waking_the_engine() 
 }
 
 #[test]
+fn firewall_distinguishes_block_all_from_the_normal_inbound_default() {
+    use wisp_platform::firewall::{FirewallProfile, InboundPolicy};
+
+    let mut facts = healthy();
+    let id = CheckId::WindowsFirewall;
+    let check = find(&facts, id);
+    assert_eq!(check.status, Status::Ok);
+    assert!(check.summary.contains("Private: blocks inbound by default"));
+    facts.firewall.as_mut().unwrap().push(FirewallProfile {
+        name: "Public",
+        inbound: InboundPolicy::BlockAll,
+    });
+    let check = find(&facts, id);
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.summary.contains("Private: blocks inbound by default"));
+    assert!(check.summary.contains("Public: blocks all inbound"));
+    assert!(check.hint.unwrap().contains("WSL interface"));
+    assert_eq!(status_of(&facts, CheckId::PublishedPorts), Status::Ok);
+}
+
+#[test]
+fn firewall_reports_only_known_policy_even_with_the_engine_stopped() {
+    use wisp_platform::firewall::{FirewallProfile, InboundPolicy};
+
+    let mut facts = healthy();
+    facts.daemon = DaemonFacts::NotRunning;
+    facts.inject_host_names = Some(false);
+    let id = CheckId::WindowsFirewall;
+    facts.firewall = Some(vec![
+        FirewallProfile {
+            name: "Domain",
+            inbound: InboundPolicy::Disabled,
+        },
+        FirewallProfile {
+            name: "Public",
+            inbound: InboundPolicy::AllowByDefault,
+        },
+    ]);
+    let check = find(&facts, id);
+    assert_eq!(check.status, Status::Ok);
+    assert!(check.summary.contains("Domain: firewall disabled"));
+    assert!(check.summary.contains("Public: allows inbound by default"));
+    facts.firewall = Some(vec![]);
+    assert_eq!(status_of(&facts, id), Status::Skipped);
+    facts.firewall = None;
+    assert_eq!(status_of(&facts, id), Status::Skipped);
+}
+
+#[test]
 fn a_healthy_machine_passes_every_check() {
     let report = Report::new(evaluate(&healthy()));
     let failing: Vec<_> = report
@@ -415,6 +464,7 @@ fn json_output_is_stable() {
             "bind_mounts",
             "published_ports",
             "host_gateway",
+            "windows_firewall",
             "disk",
             "wsl_settings",
         ],
