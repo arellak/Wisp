@@ -7,6 +7,9 @@ use crate::{
     ui::{AppWindow, RegistryRow, RegistryState},
 };
 
+#[cfg(all(test, windows))]
+mod acceptance;
+
 pub(crate) struct Job {
     app: slint::Weak<AppWindow>,
     request: Request,
