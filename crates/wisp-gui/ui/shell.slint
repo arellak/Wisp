@@ -21,6 +21,7 @@ import { ContainersPage } from "pages/containers.slint";
 import { DashboardPage } from "pages/dashboard.slint";
 import { GalleryPage } from "pages/gallery.slint";
 import { BuildsPage } from "pages/builds.slint";
+import { ToolsPage } from "pages/tools.slint";
 import { ImagesPage } from "pages/images.slint";
 import { MigratePage } from "pages/migrate.slint";
 import { NetworksPage } from "pages/networks.slint";
@@ -151,6 +152,7 @@ export component AppWindow inherits Window {
         { page: Page.builds, label: "Builds", icon: Icons.compose },
         { page: Page.volumes, label: "Volumes", icon: Icons.volumes },
         { page: Page.networks, label: "Networks", icon: Icons.networks },
+        { page: Page.tools, label: "Tools", icon: Icons.gallery },
         { page: Page.settings, label: "Settings", icon: Icons.settings },
         { page: Page.troubleshoot, label: "Troubleshoot", icon: Icons.troubleshoot },
     ];
@@ -461,6 +463,7 @@ export component AppWindow inherits Window {
                             root.start-engine();
                         }
                     }
+                    if root.page == Page.tools: ToolsPage { }
                     if root.page == Page.settings: SettingsPage {
                         tab <=> root.settings-tab;
                     }

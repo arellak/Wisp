@@ -23,6 +23,9 @@ bollard = { version = "=0.22.0", default-features = false, features = ["pipe"] }
 bytes = "1"
 clap.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 slint = { version = "~1.19", default-features = false, features = [
     "std",
     "compat-1-2",
@@ -40,6 +43,7 @@ tokio = { workspace = true, features = [
     "fs",
     "io-util",
     "macros",
+    "net",
     "process",
     "rt",
     "sync",
@@ -67,9 +71,7 @@ slint-build = "~1.19"
 [dev-dependencies]
 flate2.workspace = true
 bollard = { version = "=0.22.0", default-features = false, features = ["http", "pipe"] }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["server"] }
 wisp-doctor = { workspace = true, features = ["fixtures"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 

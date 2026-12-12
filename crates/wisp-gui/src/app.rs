@@ -141,6 +141,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let explorer = Arc::new(Shown::default());
     let closing = watch_close(&app);
     start_migration(&app, &options, &endpoint);
+    crate::tools::bind(&app, options.paths.clone());
 
     let launcher = install_dir
         .filter(|_| options.start_daemon)
