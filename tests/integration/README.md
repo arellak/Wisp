@@ -29,7 +29,10 @@ Both the runner and the standalone relay use `dist` on x64 and `dist/arm64` on
   TCP/UDP and IPv4/IPv6 matrix, including wildcard publishes, instead of loopback TCP.
   The matrix requires a matching `wslinfo --networking-mode` result in the test distro.
 - Set `WISP_TEST_HOST_HTTP_PORT` to an already allowed test port for the additional
-  [Windows host HTTP check](../../docs/config.md#hostdockerinternal).
+  [Windows host HTTP check](../../docs/config.md#hostdockerinternal). The fixture
+  records the active mode from the guest's `wslinfo` even on an HTTP-only run.
+  If a matrix cell fails, the HTTP check still runs. The combined result fails
+  if either check reports an error.
 
 The runner creates a separate random directory and distro name per case. Each test
 signals completion in its scratch directory so an empty test filter cannot pass.
