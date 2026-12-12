@@ -188,7 +188,14 @@ wisp context use
 
 Docker Desktop's context is usually `desktop-linux` or `default`; `docker context ls` lists them. To use Docker Desktop for one command, pass `--context` with its name.
 
-Each start of Docker Desktop resets `credsStore` and `currentContext` in `config.json`. If you start Docker Desktop again, check `wisp context show` afterwards.
+Docker Desktop can reset `currentContext` in `config.json` when it starts **or quits**. It can also change `credsStore` at startup. If `docker ps` suddenly shows different containers or cannot find the `docker_engine` pipe, check which context Docker uses.
+
+```powershell
+wisp context show
+docker --context wisp ps
+```
+
+The second command uses Wisp for that command only. If Wisp previously selected its context and the selection has changed, `wisp doctor` and the tray warn you. Wisp leaves your selection alone. To switch back, run `wisp context use wisp`. If `wisp context show` reports `DOCKER_HOST` or `DOCKER_CONTEXT`, check that override first. It takes precedence over the saved selection.
 
 ## Running both side by side
 

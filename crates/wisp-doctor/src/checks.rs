@@ -544,6 +544,17 @@ fn docker_context(context: &Result<ContextReport, Problem>) -> Check {
             .hint("Run `wisp context use` to repair it."),
         };
     }
+    if report.changed_from_wisp {
+        return Check::warn(
+            CheckId::DockerContext,
+            format!(
+                "docker context changed from `{WISP_CONTEXT}` to `{}` ({})",
+                report.name,
+                report.source.describe(),
+            ),
+        )
+        .hint("Docker Desktop can reset the context when it starts or quits. Run `wisp context use wisp` to switch back.");
+    }
     let summary = format!(
         "docker uses `{}` ({}), not `{WISP_CONTEXT}`",
         report.name,

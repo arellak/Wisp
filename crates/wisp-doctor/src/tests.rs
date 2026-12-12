@@ -379,6 +379,40 @@ fn engine_states_are_judged() {
 }
 
 #[test]
+fn doctor_explains_a_reset_after_selecting_wisp_and_preserves_the_profile() {
+    use wisp_engine::context::{self, EnvOverrides, WISP_CONTEXT};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(context::CONFIG_FILE);
+    let reset = r#"{"currentContext":"default","credsStore":"desktop"}"#;
+    std::fs::write(&path, reset).unwrap();
+    let env = EnvOverrides::default();
+    let check = |env: &EnvOverrides| {
+        let list = context::list_contexts(dir.path(), env).unwrap();
+        let mut facts = healthy();
+        facts.context = Ok(ContextReport::from_list(&list, dir.path().to_owned(), env));
+        find(&facts, CheckId::DockerContext)
+    };
+    context::ensure_wisp_context(dir.path()).unwrap();
+    assert!(!check(&env).summary.contains("changed"));
+    context::use_context(dir.path(), WISP_CONTEXT, &env).unwrap();
+    assert_eq!(check(&env).status, Status::Ok);
+    std::fs::write(&path, reset).unwrap();
+    let warning = check(&env);
+    assert_eq!(warning.status, Status::Warn);
+    assert!(warning.summary.contains("changed"));
+    assert!(warning.summary.contains("`default`"));
+    assert!(warning.hint.unwrap().contains("wisp context use wisp"));
+    let overridden = check(&EnvOverrides {
+        docker_context: Some("other".to_owned()),
+        ..env
+    });
+    assert!(!overridden.summary.contains("changed"));
+    assert!(overridden.hint.unwrap().contains("DOCKER_CONTEXT"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), reset);
+}
+
+#[test]
 fn environment_overrides_of_the_context_are_warned_about() {
     let facts = Facts {
         context: Ok(ContextReport {
@@ -386,6 +420,7 @@ fn environment_overrides_of_the_context_are_warned_about() {
             source: Source::DockerHostEnv,
             host: Some("tcp://localhost:2375".to_owned()),
             is_wisp: false,
+            changed_from_wisp: false,
             wisp_context_host: Some(WISP_ENGINE_HOST.to_owned()),
             config_dir: PathBuf::from("."),
         }),
