@@ -14,7 +14,7 @@ Medians of three runs. ✅ within budget, ❌ missed, – not measured.
 | Engine running, 0 containers, after 5 min | ≤ 200 MB in the VM attributable to the distro | engine cgroup 160.0 MiB (168 MB), whole distro cgroup 202.4 MiB (212 MB); `vmmemWSL` delta 176.8 MiB (185 MB). Host side 13.3 MiB (`wispd` 6.8 + the agent's `wsl.exe`, `conhost.exe`, `wslhost.exe` 6.4). Before #157: engine 235.9 MiB (247 MB) | ✅ | same as the idle row: its engine never stops |
 | GUI window open / closed | ≤ 60 MB / 0 MB | `wisp-gui.exe` 11.2 MiB (11.7 MB), 0.02 % CPU; after it exits, 0 | ✅ | not measured |
 | `wisp` CLI | short-lived, ≤ 10 MB | `wisp status --json`: peak working set 8.1 MiB (8.5 MB), private working set at most 0.9 MiB | ✅ | n/a |
-| Cold start (VM not running) → `docker ps` | ≤ 4 s | not measured: needs `wsl --shutdown`, which would stop every distro on the machine, and Docker Desktop keeps the VM up anyway | – | – |
+| Cold start (VM not running) → `docker ps` | ≤ 4 s | 5.55 s (runs: 5.55, 5.60, 4.78 s; measured by hand after `wsl --shutdown` with the owner's approval, see [Caveats](#caveats)), [#168](https://github.com/arellak/Wisp/issues/168) | ❌ | not measured: the benchmark never restarts Docker Desktop |
 | Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.94 s (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s), [#158](https://github.com/arellak/Wisp/issues/158) | ❌ | n/a |
 | Idle shutdown after the last container stops | default 5 min | the distro stopped 303 s after the last API call in all three runs | ✅ | – |
 
@@ -102,7 +102,7 @@ Notes:
 ## Caveats
 
 - **Shared VM.** Docker Desktop's distros ran in the same WSL VM all the time, so `vmmemWSL` was about 0.85–1.0 GiB before Wisp started anything, and the VM floor "with no other distro running" that ADR-013 asks for could not be measured. The `vmmemWSL` deltas include whatever Docker Desktop did in between.
-- **Cold start** is not measured (see the table). Measuring it needs `wsl --shutdown` with no other distro running.
+- **Cold start** was measured by hand, not by `cargo xtask bench`, at 130192a with the release build and the distro built from that commit. Each run: `wisp stop`, `wsl --shutdown`, wait until no `vmmem` process is left and no distro runs (Docker Desktop did not restart its distros), then time `docker ps` against wispd's pipe. The agent reported dockerd ready 1.36–1.81 s after its config; the rest is VM boot, distro start and the agent handshake.
 - **Durations.** The scenarios use the issue's durations (5 min engine, 10 min compose, 5 min idle after the build). The idle scenario is 60 s; the engine and build-idle results are their last 60 s.
 - **Idle shutdown** is off (`engine.idle_timeout = 0`) except after the build, so that the engine stays up for the 5-minute scenario. The engine therefore ran with a non-default setting in scenarios 2, 3 and 6; the setting does not change its memory.
 - **GUI close** is simulated by ending `wisp-gui.exe`; the 0 MB row only shows that nothing of it stays behind.
