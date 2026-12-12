@@ -104,6 +104,8 @@ pub enum PingFacts {
 pub struct DockerConfigFacts {
     pub path: PathBuf,
     pub creds_store: Option<String>,
+    /// Includes per-registry overrides without keeping registry names or login data.
+    pub uses_desktop_helper: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

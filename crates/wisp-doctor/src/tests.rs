@@ -151,8 +151,56 @@ fn a_desktop_creds_store_without_its_helper_is_an_error() {
     facts.docker_config = Ok(DockerConfigFacts {
         path: PathBuf::from("config.json"),
         creds_store: None,
+        uses_desktop_helper: false,
     });
     assert_eq!(status_of(&facts, CheckId::CredsStore), Status::Ok);
+}
+
+#[test]
+fn desktop_registry_overrides_are_reported_without_disclosing_accounts() {
+    use wisp_engine::context::{CONFIG_FILE, switch_desktop_helper};
+
+    for global in [None, Some("wincred"), Some("desktop")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = serde_json::json!({
+            "credHelpers": {"private.example.invalid": "desktop", "other.invalid": "custom"},
+            "auths": {"private.example.invalid": {"auth": "synthetic-auth-marker"}}
+        });
+        if let Some(store) = global {
+            config["credsStore"] = store.into();
+        }
+        let path = dir.path().join(CONFIG_FILE);
+        let original = config.to_string();
+        std::fs::write(&path, &original).unwrap();
+        let mut facts = healthy();
+        facts.docker_config = crate::gather::docker_config_at(dir.path());
+        for (on_path, expected) in [(false, Status::Error), (true, Status::Warn)] {
+            facts.docker_cli.desktop_helper_on_path = on_path;
+            let check = find(&facts, CheckId::CredsStore);
+            assert_eq!(check.status, expected);
+            let hint = check.hint.unwrap();
+            assert!(hint.contains("credHelpers"));
+            assert_eq!(hint.contains("\"credsStore\""), global == Some("desktop"));
+            let report = serde_json::to_string(&Report::new(evaluate(&facts))).unwrap();
+            for marker in [
+                "private.example.invalid",
+                "other.invalid",
+                "synthetic-auth-marker",
+            ] {
+                assert!(!report.contains(marker));
+                assert!(!format!("{:?}", facts.docker_config).contains(marker));
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        switch_desktop_helper(dir.path()).unwrap();
+        facts.docker_config = crate::gather::docker_config_at(dir.path());
+        facts.docker_cli.desktop_helper_on_path = false;
+        assert_eq!(status_of(&facts, CheckId::CredsStore), Status::Ok);
+        let updated: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(updated["auths"], config["auths"]);
+        assert_eq!(updated["credHelpers"]["other.invalid"], "custom");
+    }
 }
 
 #[test]

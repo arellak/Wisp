@@ -87,6 +87,7 @@ pub fn healthy() -> Facts {
         docker_config: Ok(DockerConfigFacts {
             path: PathBuf::from(r"C:\Users\me\.docker\config.json"),
             creds_store: Some("wincred".to_owned()),
+            uses_desktop_helper: false,
         }),
         default_pipe: PipeFacts {
             name: "docker_engine".to_owned(),
@@ -120,6 +121,7 @@ pub fn with_docker_desktop_running() -> Facts {
         docker_config: Ok(DockerConfigFacts {
             path: PathBuf::from(r"C:\Users\me\.docker\config.json"),
             creds_store: Some("desktop".to_owned()),
+            uses_desktop_helper: true,
         }),
         default_pipe: PipeFacts {
             name: "docker_engine".to_owned(),

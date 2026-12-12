@@ -191,10 +191,15 @@ fn pipe(name: &str, processes: &HashMap<u32, String>) -> PipeFacts {
 
 fn docker_config() -> Result<DockerConfigFacts, Problem> {
     let dir = context::docker_config_dir().map_err(|e| Problem::new(e.code(), e.to_string()))?;
-    let file = ConfigFile::load(&dir).map_err(|e| Problem::new(e.code(), e.to_string()))?;
+    docker_config_at(&dir)
+}
+
+pub(crate) fn docker_config_at(dir: &Path) -> Result<DockerConfigFacts, Problem> {
+    let file = ConfigFile::load(dir).map_err(|e| Problem::new(e.code(), e.to_string()))?;
     Ok(DockerConfigFacts {
         path: file.path().to_path_buf(),
-        creds_store: file.config.creds_store.clone(),
+        uses_desktop_helper: context::uses_desktop_helper(&file.config),
+        creds_store: file.config.creds_store,
     })
 }
 
