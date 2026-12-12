@@ -47,7 +47,7 @@ impl Drop for Cleanup {
         }
         eprintln!(
             "Check cleanup of the disposable wincred entry for {}",
-            self.registry
+            self.registry,
         );
     }
 }
