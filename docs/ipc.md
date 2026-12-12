@@ -34,7 +34,18 @@ O:<user-sid>D:P(A;;GA;;;<user-sid>)
 - Clients check that the pipe's owner SID is their own user SID before the handshake. A pipe pre-created by another account (name squatting) fails with `ClientError::Untrusted` (`permission_denied`) instead of receiving commands or config.
 - Clients connect with the default `SECURITY_IDENTIFICATION` quality of service, so the server cannot impersonate them.
 
-Verified automatically: the integration tests create, serve and connect to real pipes; the DACL and owner shown above were read back with `Get-Acl` on a running wispd. **Pending:** opening the pipe from a second Windows account (expected: access denied) has not been verified manually yet (GH-25). To check, start wispd as user A, then as user B run `[System.IO.Directory]::GetFiles('\\.\pipe\') | sls wisp` to find the name and `New-Object System.IO.Pipes.NamedPipeClientStream '.', 'wisp-<sid-of-A>', 'InOut'` followed by `.Connect(1000)`: it must throw `UnauthorizedAccessException`.
+On Windows, `cargo test -p wisp-ipc --lib control_and_docker_pipes_remain_private_across_accepts`
+reads the owner and protected DACL from client handles on two consecutive connections to
+each listener. It uses disposable names for both the control and Docker pipes. Windows maps
+generic all to file all access on these handles.
+
+The second-account check remains pending (GH-25). On a disposable machine, start
+wispd as standard user A. As standard user B, use
+`[System.IO.Directory]::GetFiles('\\.\pipe\') | Select-String wisp` to identify
+user A's control and Docker pipes. For each name, create a client with
+`[System.IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut')` using the
+bare pipe name. Calling `.Connect(1000)` must throw `UnauthorizedAccessException`
+on both pipes. Dispose each client after the check.
 
 ## Framing
 
