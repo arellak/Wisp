@@ -53,6 +53,7 @@ wisp-ipc.workspace = true
 wisp-migrate.workspace = true
 wisp-platform.workspace = true
 wisp-volume-helper.workspace = true
+zip.workspace = true
 
 [build-dependencies]
 slint-build = "~1.19"

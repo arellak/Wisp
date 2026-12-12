@@ -9,19 +9,29 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::{
     services::docker::{
         BollardApi,
-        files::{Action, Files, Response},
+        archive::VolumeArchive,
+        files::{Action, Files, Response, explorer::Snapshot},
     },
-    ui::{AppWindow, DetailStatus, FileRow, FileState, Page},
+    ui::{
+        AppWindow, DetailStatus, FileRow, FileState, Page, StatusTone, ToastAction, ToastData,
+        VolumeState,
+    },
 };
 
 const FILES_TAB: i32 = 5;
 
-pub(crate) struct Job {
-    app: slint::Weak<AppWindow>,
-    session: i32,
-    id: String,
-    path: String,
-    action: Action,
+pub(crate) enum Job {
+    Volume {
+        app: slint::Weak<AppWindow>,
+        name: String,
+    },
+    Container {
+        app: slint::Weak<AppWindow>,
+        session: i32,
+        id: String,
+        path: String,
+        action: Action,
+    },
 }
 
 fn active(app: &AppWindow) -> bool {
@@ -46,7 +56,7 @@ fn start(app: &AppWindow, sender: &UnboundedSender<Job>, path: &str, action: Act
         return;
     }
     let detail = app.get_container_detail();
-    let job = Job {
+    let job = Job::Container {
         app: app.as_weak(),
         session: detail.session,
         id: detail.id.to_string(),
@@ -63,7 +73,39 @@ fn start(app: &AppWindow, sender: &UnboundedSender<Job>, path: &str, action: Act
 
 pub(crate) fn bind(app: &AppWindow, directory: PathBuf) -> UnboundedReceiver<Job> {
     let (sender, receiver) = unbounded_channel();
+    let (weak, send) = (app.as_weak(), sender.clone());
+    app.global::<VolumeState>().on_explore(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let state = app.global::<VolumeState>();
+        let detail = state.get_detail();
+        if state.get_exploring()
+            || detail.loading
+            || !detail.error.is_empty()
+            || detail.key.is_empty()
+        {
+            return;
+        }
+        let job = Job::Volume {
+            app: app.as_weak(),
+            name: detail.key.to_string(),
+        };
+        if send.send(job).is_ok() {
+            state.set_exploring(true);
+        } else {
+            show_volume_result(
+                &app,
+                Err(std::io::Error::other("The Docker service is unavailable.")),
+            );
+        }
+    });
     let state = app.global::<FileState>();
+    let (weak, send) = (app.as_weak(), sender.clone());
+    state.on_explore(move || {
+        if let Some(app) = weak.upgrade() {
+            let path = app.global::<FileState>().get_path();
+            start(&app, &send, &path, Action::Explore);
+        }
+    });
     let (weak, send) = (app.as_weak(), sender.clone());
     state.on_browse(move |path| {
         if let Some(app) = weak.upgrade() {
@@ -125,17 +167,66 @@ pub(crate) fn bind(app: &AppWindow, directory: PathBuf) -> UnboundedReceiver<Job
     receiver
 }
 
+fn open_snapshot(
+    snapshot: Snapshot,
+    current: &std::sync::Mutex<Option<Snapshot>>,
+) -> std::io::Result<String> {
+    crate::services::folder::open_file(&snapshot.path())?;
+    let mut message =
+        "Read-only snapshot. Reopen to refresh. The next snapshot replaces this one.".to_owned();
+    if snapshot.skipped > 0 {
+        message.push_str(&format!(
+            " Skipped {} links, special files or unsupported names.",
+            snapshot.skipped,
+        ));
+    }
+    *current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+    Ok(message)
+}
+
+fn show_volume_result(app: &AppWindow, result: std::io::Result<String>) {
+    let (tone, title, message) = match result {
+        Ok(note) => (StatusTone::Info, "Opened in Explorer", note),
+        Err(error) => (
+            StatusTone::Danger,
+            "Could not open volume",
+            error.to_string(),
+        ),
+    };
+    app.global::<VolumeState>().set_exploring(false);
+    app.invoke_show_toast(ToastData {
+        tone,
+        title: title.into(),
+        message: message.into(),
+        action: ToastAction::None,
+    });
+}
+
 pub(crate) async fn run(api: Option<BollardApi>, mut jobs: UnboundedReceiver<Job>) {
     let Some(api) = api else { return };
     let mut files = Files::default();
-    while let Some(Job {
-        app,
-        session,
-        id,
-        path,
-        action,
-    }) = jobs.recv().await
-    {
+    let current = std::sync::Arc::new(std::sync::Mutex::new(None));
+    while let Some(job) = jobs.recv().await {
+        let snapshot = current.clone();
+        let (app, session, id, path, action) = match job {
+            Job::Volume { app, name } => {
+                let result = VolumeArchive::new(api.long_requests())
+                    .snapshot(&name)
+                    .await
+                    .and_then(|view| open_snapshot(view, &snapshot));
+                let _ = app.upgrade_in_event_loop(move |app| show_volume_result(&app, result));
+                continue;
+            }
+            Job::Container {
+                app,
+                session,
+                id,
+                path,
+                action,
+            } => (app, session, id, path, action),
+        };
         let response = files
             .run(api.long_requests(), id, path.clone(), action)
             .await;
@@ -148,6 +239,9 @@ pub(crate) async fn run(api: Option<BollardApi>, mut jobs: UnboundedReceiver<Job
             state.set_busy(false);
             let note = match response {
                 Err(error) => error.to_string(),
+                Ok(Response::Snapshot(view)) => {
+                    open_snapshot(view, &snapshot).unwrap_or_else(|e| e.to_string())
+                }
                 Ok(Response::Saved(folder)) => format!("Saved in {}", folder.display()),
                 Ok(Response::Uploaded) => "Uploaded. Refresh to see the changes.".into(),
                 Ok(Response::List(items)) => {

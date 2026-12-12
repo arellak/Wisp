@@ -80,6 +80,34 @@ impl VolumeArchive {
         Ok(bytes)
     }
 
+    pub async fn snapshot(
+        &self,
+        volume: &str,
+    ) -> std::io::Result<super::files::explorer::Snapshot> {
+        use super::files::{Action, Files, Response};
+        self.docker
+            .inspect_volume(volume)
+            .await
+            .map_err(std::io::Error::other)?;
+        let helper = self
+            .helper(volume, true)
+            .await
+            .map_err(std::io::Error::other)?;
+        let result = Files::default()
+            .run(
+                self.docker.clone(),
+                helper.container.clone(),
+                MOUNT_DIR.to_owned(),
+                Action::Explore,
+            )
+            .await;
+        self.release(helper).await;
+        match result? {
+            Response::Snapshot(view) => Ok(view),
+            _ => Err(std::io::Error::other("Missing volume snapshot")),
+        }
+    }
+
     pub async fn import(&self, volume: &str, path: &Path) -> Result<u64, ApiError> {
         let file = tokio::fs::File::open(path)
             .await

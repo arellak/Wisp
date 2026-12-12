@@ -39,10 +39,20 @@ export component FileBrowser inherits Rectangle {
                 clicked => { FileState.browse(FileState.path); }
             }
         }
-        if FileState.path != "": Text {
-            text: "Current folder   " + FileState.path;
-            color: Theme.fg-muted;
-            overflow: elide;
+        if FileState.path != "": HorizontalLayout {
+            spacing: Theme.space-s;
+            Text {
+                text: "Current folder   " + FileState.path;
+                color: Theme.fg-muted;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Open in Explorer (read-only)";
+                enabled: !FileState.busy;
+                clicked => { FileState.explore(); }
+            }
         }
         Notice { text: FileState.note; }
         ListView {
