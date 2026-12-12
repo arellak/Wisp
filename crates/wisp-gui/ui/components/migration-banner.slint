@@ -1,0 +1,51 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { MigrationSummary } from "../globals/migration.slint";
+import { Icon, Icons } from "icon.slint";
+
+export component MigrationBanner inherits Rectangle {
+    in property <MigrationSummary> summary;
+    property <color> tint: Theme.tone-color(root.summary.tone);
+
+    min-height: layout.min-height;
+    border-radius: Theme.radius-m;
+    background: root.tint.with-alpha(Theme.dark ? 0.14 : 0.08);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.summary.title;
+    accessible-description: root.summary.detail;
+
+    layout := HorizontalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: start;
+            Icon {
+                data: root.summary.tone == StatusTone.success ? Icons.check
+                    : root.summary.tone == StatusTone.info || root.summary.tone == StatusTone.neutral ? Icons.info
+                    : Icons.alert;
+                color: root.tint;
+                size: 18px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.summary.title;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+            if root.summary.detail != "": Text {
+                text: root.summary.detail;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        @children
+    }
+}

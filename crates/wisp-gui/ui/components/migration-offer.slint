@@ -1,0 +1,59 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+import { Icon, Icons } from "icon.slint";
+
+export component MigrationOffer inherits Rectangle {
+    callback open();
+
+    min-height: layout.min-height;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface-raised;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Docker Desktop found";
+
+    layout := HorizontalLayout {
+        padding: Theme.space-l;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: Icons.download;
+                color: Theme.accent;
+                size: 20px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: "Docker Desktop found";
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: "Copy its images, volumes and settings to Wisp. Docker Desktop's data is only read.";
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Migrate from Docker Desktop";
+                kind: ButtonKind.primary;
+                clicked => {
+                    root.open();
+                }
+            }
+        }
+    }
+}

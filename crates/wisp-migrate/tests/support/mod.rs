@@ -178,6 +178,8 @@ pub struct FakeContainer {
     pub labels: BTreeMap<String, String>,
     pub mounts: Vec<FakeMount>,
     pub running: bool,
+    /// The create request, as `POST /containers/create` got it; inspect answers from it.
+    pub spec: Value,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -193,6 +195,11 @@ pub struct EngineState {
     pub requests: Vec<String>,
     /// A broken load: it answers success but adds nothing.
     pub load_adds_nothing: bool,
+    /// GET requests whose path contains one of these never get an answer, like a source
+    /// that died mid-copy.
+    pub stall: Vec<String>,
+    /// User-defined networks, besides the built-in ones.
+    pub networks: Vec<String>,
     clock: u64,
 }
 
@@ -284,6 +291,38 @@ fn container_json(container: &FakeContainer) -> Value {
             "Destination": m.target,
             "RW": !m.read_only,
         })).collect::<Vec<_>>(),
+    })
+}
+
+fn container_inspect(state: &EngineState, container: &FakeContainer) -> Value {
+    let spec = container.spec.as_object().cloned().unwrap_or_default();
+    let mut config = spec.clone();
+    config.remove("HostConfig");
+    config.remove("NetworkingConfig");
+    config
+        .entry("Image")
+        .or_insert_with(|| json!(container.image));
+    let image_id = state
+        .image(&container.image)
+        .map_or_else(|| container.image.clone(), |image| image.id.clone());
+    let mode = spec
+        .get("HostConfig")
+        .and_then(|h| h.get("NetworkMode"))
+        .and_then(Value::as_str)
+        .unwrap_or("bridge");
+    let networks = spec
+        .get("NetworkingConfig")
+        .and_then(|n| n.get("EndpointsConfig"))
+        .cloned()
+        .unwrap_or_else(|| json!({ mode: {} }));
+    json!({
+        "Id": container.id,
+        "Name": format!("/{}", container.name),
+        "Image": image_id,
+        "State": {"Running": container.running, "Status": if container.running { "running" } else { "created" }},
+        "Config": config,
+        "HostConfig": spec.get("HostConfig").cloned().unwrap_or_else(|| json!({})),
+        "NetworkSettings": {"Networks": networks},
     })
 }
 
@@ -420,9 +459,27 @@ async fn handle(state: &Mutex<EngineState>, request: Request<Incoming>) -> Respo
         Some(q) => format!("{method} {path}?{}", decode(q)),
         None => format!("{method} {path}"),
     };
-    let body = request.into_body().collect().await.unwrap().to_bytes();
+    let Ok(body) = request
+        .into_body()
+        .collect()
+        .await
+        .map(|body| body.to_bytes())
+    else {
+        return raw(StatusCode::BAD_REQUEST, "text/plain", Vec::new());
+    };
+    let stalled = {
+        let mut state = state.lock().unwrap();
+        state.requests.push(line);
+        method == Method::GET
+            && state
+                .stall
+                .iter()
+                .any(|stall| path.contains(stall.as_str()))
+    };
+    if stalled {
+        std::future::pending::<()>().await;
+    }
     let mut state = state.lock().unwrap();
-    state.requests.push(line);
     route(&mut state, &method, &path, &query, &body)
 }
 
@@ -542,7 +599,23 @@ fn route(
                 .collect();
             reply(StatusCode::OK, Value::Array(containers))
         }
-        (Method::POST, ["containers", "create"]) => create_container(state, body),
+        (Method::POST, ["containers", "create"]) => create_container(state, query, body),
+        (Method::GET, ["containers", id, "json"]) => match state
+            .containers
+            .iter()
+            .find(|c| c.id == *id || c.name == *id)
+        {
+            Some(container) => reply(StatusCode::OK, container_inspect(state, container)),
+            None => not_found("container"),
+        },
+        (Method::GET, ["networks", name]) => {
+            if ["bridge", "host", "none"].contains(name) || state.networks.iter().any(|n| n == name)
+            {
+                reply(StatusCode::OK, json!({"Name": name}))
+            } else {
+                not_found("network")
+            }
+        }
         (Method::DELETE, ["containers", id]) => {
             let Some(index) = state.containers.iter().position(|c| c.id == *id) else {
                 return not_found("container");
@@ -570,7 +643,11 @@ fn label_filter(query: &[(String, String)]) -> Option<String> {
         .and_then(|filters| filters["label"][0].as_str().map(str::to_owned))
 }
 
-fn create_container(state: &mut EngineState, body: &Bytes) -> Response<Full<Bytes>> {
+fn create_container(
+    state: &mut EngineState,
+    query: &[(String, String)],
+    body: &Bytes,
+) -> Response<Full<Bytes>> {
     let request: Value = serde_json::from_slice(body).unwrap();
     let Some(image) = state.image(request["Image"].as_str().unwrap()).cloned() else {
         return not_found("image");
@@ -614,13 +691,21 @@ fn create_container(state: &mut EngineState, body: &Bytes) -> Response<Full<Byte
     }
     let tick = state.tick();
     let id = format!("{tick:064x}").replacen('0', "c", 1);
+    let name = param(query, "name").map_or_else(|| format!("helper_{tick}"), str::to_owned);
+    if state.containers.iter().any(|c| c.name == name) {
+        return reply(
+            StatusCode::CONFLICT,
+            json!({"message": format!("Conflict. The container name \"/{name}\" is already in use")}),
+        );
+    }
     state.containers.push(FakeContainer {
         id: id.clone(),
-        name: format!("helper_{tick}"),
+        name,
         image: image.id.clone(),
         labels: serde_json::from_value(request["Labels"].clone()).unwrap_or_default(),
         mounts,
         running: false,
+        spec: request,
     });
     reply(StatusCode::CREATED, json!({"Id": id, "Warnings": []}))
 }

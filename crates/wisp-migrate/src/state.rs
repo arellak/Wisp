@@ -64,6 +64,18 @@ impl VolumeRecord {
     }
 }
 
+/// A standalone container recreated on the target, by source container ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerRecord {
+    pub status: ItemStatus,
+    /// The name it got on the target.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MigrationState {
     pub schema: u32,
@@ -73,6 +85,8 @@ pub struct MigrationState {
     pub images: BTreeMap<String, ImageRecord>,
     #[serde(default)]
     pub volumes: BTreeMap<String, VolumeRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub containers: BTreeMap<String, ContainerRecord>,
 }
 
 impl MigrationState {
@@ -83,6 +97,7 @@ impl MigrationState {
             target_engine_id: target_engine_id.to_owned(),
             images: BTreeMap::new(),
             volumes: BTreeMap::new(),
+            containers: BTreeMap::new(),
         }
     }
 

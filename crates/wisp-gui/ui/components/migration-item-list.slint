@@ -1,0 +1,68 @@
+import { Theme } from "../theme.slint";
+import { MigrationItem } from "../globals/migration.slint";
+import { Checkbox } from "checkbox.slint";
+
+component MigrationItemRow inherits VerticalLayout {
+    in property <MigrationItem> item;
+    callback toggled(selected: bool);
+
+    spacing: 0px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        Checkbox {
+            text: root.item.name;
+            checked: root.item.selected;
+            enabled: root.item.selectable;
+            toggled(selected) => {
+                root.toggled(selected);
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.item.detail;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+        }
+    }
+    if root.item.reason != "": HorizontalLayout {
+        padding-left: 26px;
+        Text {
+            text: root.item.reason;
+            color: Theme.tone-color(root.item.tone);
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.text;
+        }
+    }
+}
+
+export component MigrationItemList inherits VerticalLayout {
+    in property <[MigrationItem]> items;
+    in property <string> label;
+    in property <string> empty-text;
+    callback toggled(index: int, selected: bool);
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.label;
+
+    if root.items.length == 0: Text {
+        text: root.empty-text;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        accessible-role: AccessibleRole.text;
+    }
+    for item[index] in root.items: MigrationItemRow {
+        item: item;
+        toggled(selected) => {
+            root.toggled(index, selected);
+        }
+    }
+}

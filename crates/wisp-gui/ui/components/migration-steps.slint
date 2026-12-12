@@ -1,0 +1,99 @@
+import { Theme } from "../theme.slint";
+import { MigrationStep } from "../globals/migration.slint";
+import { Icon, Icons } from "icon.slint";
+
+component StepMark inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> number;
+    in property <bool> current;
+    in property <bool> done;
+
+    spacing: Theme.space-s;
+    alignment: start;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.label;
+    accessible-description: root.current ? "current step" : root.done ? "done" : "";
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            border-width: root.current || root.done ? 0px : 1px;
+            border-color: Theme.border;
+            background: root.current ? Theme.accent : root.done ? Theme.success : Theme.surface;
+
+            if root.done: Icon {
+                data: Icons.check;
+                color: Theme.fg-on-accent;
+                size: 14px;
+            }
+            if !root.done: Text {
+                text: root.number;
+                color: root.current ? Theme.fg-on-accent : Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                font-weight: Theme.weight-semibold;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+    }
+    Text {
+        text: root.label;
+        color: root.current ? Theme.fg : Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        font-weight: root.current ? Theme.weight-semibold : Theme.weight-regular;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+component StepLine inherits VerticalLayout {
+    alignment: center;
+    horizontal-stretch: 1;
+    Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component MigrationSteps inherits HorizontalLayout {
+    in property <MigrationStep> step;
+
+    property <int> index: root.step == MigrationStep.running ? 2
+        : root.step == MigrationStep.finished ? 3
+        : root.step == MigrationStep.review ? 1
+        : 0;
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Migration steps";
+
+    StepMark {
+        label: "Detect";
+        number: 1;
+        current: root.index == 0;
+        done: root.index > 0;
+    }
+    StepLine { }
+    StepMark {
+        label: "Choose";
+        number: 2;
+        current: root.index == 1;
+        done: root.index > 1;
+    }
+    StepLine { }
+    StepMark {
+        label: "Migrate";
+        number: 3;
+        current: root.index == 2;
+        done: root.index > 2;
+    }
+    StepLine { }
+    StepMark {
+        label: "Finish";
+        number: 4;
+        current: root.index == 3;
+        done: false;
+    }
+}

@@ -1,9 +1,11 @@
 import { Theme } from "../theme.slint";
 import { ButtonKind } from "../types.slint";
+import { MigrationData } from "../globals/migration.slint";
 import { SettingKey, SettingsData } from "../globals/settings.slint";
 import { ActionRow } from "action-row.slint";
 import { Card } from "card.slint";
 import { ChoiceSetting } from "choice-setting.slint";
+import { Icons } from "icon.slint";
 import { Notice } from "notice.slint";
 import { StatusBadge } from "status-badge.slint";
 import { ToggleSetting } from "toggle-setting.slint";
@@ -108,6 +110,18 @@ export component GeneralSettings inherits VerticalLayout {
             note: SettingsData.form.update-channel.note;
             selected(index) => {
                 SettingsData.chosen(SettingKey.update-channel, index);
+            }
+        }
+    }
+    Card {
+        title: "Docker Desktop";
+        ActionRow {
+            title: "Migrate from Docker Desktop…";
+            description: "Copy images, volumes, settings and, if you ask for it, stopped copies of containers. Docker Desktop's data is only read.";
+            action: "Migrate";
+            icon: Icons.download;
+            clicked => {
+                MigrationData.open();
             }
         }
     }

@@ -10,6 +10,7 @@ pub mod details;
 pub(crate) mod files;
 pub mod forms;
 pub mod logs;
+pub mod migration;
 pub mod navigation;
 pub mod networks;
 pub mod object_detail;

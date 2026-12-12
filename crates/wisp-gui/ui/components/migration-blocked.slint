@@ -1,0 +1,51 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind, EngineStatus, KeyValue } from "../types.slint";
+import { MigrationBlock, MigrationSummary } from "../globals/migration.slint";
+import { Button } from "button.slint";
+import { Card } from "card.slint";
+import { StartEngineButton } from "engine-gate.slint";
+import { Icons } from "icon.slint";
+import { KeyValueList } from "key-value-list.slint";
+import { MigrationBanner } from "migration-banner.slint";
+
+export component MigrationBlocked inherits Card {
+    in property <MigrationBlock> block;
+    in property <MigrationSummary> summary;
+    in property <[KeyValue]> found;
+    in property <EngineStatus> engine;
+    callback check-again();
+    callback start-over();
+    callback start-engine();
+
+    MigrationBanner {
+        summary: root.summary;
+    }
+    if root.found.length > 0: KeyValueList {
+        items: root.found;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.space-s;
+        if root.block == MigrationBlock.wisp: StartEngineButton {
+            engine: root.engine;
+            clicked => {
+                root.start-engine();
+            }
+        }
+        if root.block == MigrationBlock.state: Button {
+            text: "Start over";
+            kind: ButtonKind.danger;
+            clicked => {
+                root.start-over();
+            }
+        }
+        Button {
+            text: "Check again";
+            icon: Icons.refresh;
+            kind: root.block == MigrationBlock.wisp || root.block == MigrationBlock.state ? ButtonKind.secondary : ButtonKind.primary;
+            clicked => {
+                root.check-again();
+            }
+        }
+    }
+}

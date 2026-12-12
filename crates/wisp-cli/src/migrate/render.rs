@@ -2,31 +2,16 @@
 
 use std::{fmt::Write as _, time::Duration};
 
-use serde::Serialize;
 use wisp_migrate::{
-    Plan, Report,
+    Plan, Report, Space,
+    containers::ContainerSkip,
     notes::Note,
-    plan::{ImageAction, VolumeAction},
+    plan::{ContainerAction, ImageAction, VolumeAction},
     run::{ItemKind, Outcome},
     settings::{Applied, ConfigKey, SettingOutcome, SettingsPlan},
 };
 
 use crate::output::{Painter, Tone};
-
-/// How much the migration writes against what the drive that holds Wisp's disk has free.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Space {
-    pub needed_bytes: u64,
-    pub free_bytes: Option<u64>,
-}
-
-impl Space {
-    /// Wisp's disk grows on the same drive, and ext4 needs headroom: 1.2 times the data.
-    pub fn is_enough(&self) -> bool {
-        self.free_bytes
-            .is_none_or(|free| free >= self.needed_bytes.saturating_add(self.needed_bytes / 5))
-    }
-}
 
 /// One decimal in the largest binary unit, so free space does not print as an exact KiB count.
 pub fn size(bytes: u64) -> String {
@@ -60,6 +45,7 @@ fn section(out: &mut String, painter: Painter, title: &str) {
 pub fn plan(
     plan: &Plan,
     settings: Option<&SettingsPlan>,
+    switch_credentials: bool,
     space: Space,
     source_host: &str,
     painter: Painter,
@@ -81,24 +67,17 @@ pub fn plan(
     if let Some(settings) = settings {
         settings_plan(&mut out, settings, painter);
     }
+    if switch_credentials {
+        section(&mut out, painter, "Docker config");
+        let _ = writeln!(
+            out,
+            "  {}  config.json desktop credential helper -> wincred (backed up first; \
+             --keep-creds-store leaves it)",
+            painter.paint(Tone::Good, "move"),
+        );
+    }
     if !plan.containers.is_empty() || !plan.compose_projects.is_empty() {
-        section(&mut out, painter, "Containers (not migrated)");
-        for container in &plan.containers {
-            let state = if container.running {
-                "running"
-            } else {
-                "stopped"
-            };
-            let _ = writeln!(out, "  {}  {} ({state})", container.name, container.image);
-        }
-        for project in &plan.compose_projects {
-            let _ = writeln!(
-                out,
-                "  compose project {}: {}",
-                project.name,
-                project.containers.join(", "),
-            );
-        }
+        containers(&mut out, plan, painter);
     }
     if !plan.warnings.is_empty() {
         section(&mut out, painter, "Warnings");
@@ -212,6 +191,74 @@ fn volumes(out: &mut String, plan: &Plan, painter: Painter) {
     }
 }
 
+fn containers(out: &mut String, plan: &Plan, painter: Painter) {
+    let recreate = plan.containers_to_recreate().count();
+    section(
+        out,
+        painter,
+        &format!(
+            "Containers: {recreate} to recreate stopped, {} skipped",
+            plan.containers.len() - recreate,
+        ),
+    );
+    let width = plan
+        .containers
+        .iter()
+        .map(|p| p.container.name.len())
+        .max()
+        .unwrap_or(0);
+    for item in &plan.containers {
+        let container = &item.container;
+        let state = if container.running {
+            "running"
+        } else {
+            "stopped"
+        };
+        let (verb, detail) = match &item.action {
+            ContainerAction::Recreate { name, warnings } => {
+                let mut detail = format!("{} ({state})", container.image);
+                if *name != container.name {
+                    let _ = write!(detail, " as {name}");
+                }
+                for warning in warnings {
+                    let _ = write!(detail, "; {warning}");
+                }
+                (painter.paint(Tone::Good, "create"), detail)
+            }
+            ContainerAction::Skip { reason } => (
+                painter.paint(Tone::Dim, "skip  "),
+                format!("{} ({state}): {reason}", container.image),
+            ),
+        };
+        let _ = writeln!(out, "  {verb}  {:width$}  {detail}", container.name);
+    }
+    if plan.containers.iter().any(|p| {
+        matches!(
+            p.action,
+            ContainerAction::Skip {
+                reason: ContainerSkip::NotSelected,
+            },
+        )
+    }) {
+        let _ = writeln!(
+            out,
+            "  {}",
+            painter.paint(
+                Tone::Dim,
+                "--containers or --container NAME recreates them on Wisp, stopped",
+            ),
+        );
+    }
+    for project in &plan.compose_projects {
+        let _ = writeln!(
+            out,
+            "  compose project {}: {} (run it again with docker compose)",
+            project.name,
+            project.containers.join(", "),
+        );
+    }
+}
+
 fn settings_plan(out: &mut String, settings: &SettingsPlan, painter: Painter) {
     section(out, painter, "Settings");
     if settings.is_empty() {
@@ -251,6 +298,7 @@ pub fn finished(kind: ItemKind, name: &str, outcome: &Outcome, painter: Painter)
     let kind = match kind {
         ItemKind::Image => "image",
         ItemKind::Volume => "volume",
+        ItemKind::Container => "container",
     };
     match outcome {
         Outcome::Copied { bytes, elapsed } => format!(
@@ -264,6 +312,10 @@ pub fn finished(kind: ItemKind, name: &str, outcome: &Outcome, painter: Painter)
             "{} {kind} {name}: {}\n",
             painter.paint(Tone::Good, "tagged"),
             tags.join(", "),
+        ),
+        Outcome::Created { name: created } => format!(
+            "{} {kind} {name}: stopped, as {created}\n",
+            painter.paint(Tone::Good, "created"),
         ),
         Outcome::Skipped { reason } => format!(
             "{} {kind} {name}: {reason}\n",
@@ -360,17 +412,6 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn space_needs_a_fifth_of_headroom() {
-        let space = |free| Space {
-            needed_bytes: 100,
-            free_bytes: free,
-        };
-        assert!(space(Some(120)).is_enough());
-        assert!(!space(Some(119)).is_enough());
-        assert!(space(None).is_enough());
-    }
 
     #[test]
     fn outcomes_render_with_their_rate() {

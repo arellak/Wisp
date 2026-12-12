@@ -4,6 +4,7 @@
 
 mod cleanup;
 mod config_file;
+mod credentials;
 mod fs_util;
 mod installed;
 mod meta;
@@ -20,6 +21,9 @@ pub use cleanup::{
     ContextCleanup, CurrentChange, WispContextState, remove_plugin_dir, remove_wisp_context,
 };
 pub use config_file::{CONFIG_FILE, ConfigFile, DockerConfig, SaveOutcome, UPDATE_ATTEMPTS};
+pub use credentials::{
+    CredentialSwitch, DESKTOP_HELPER, WINCRED_HELPER, switch_desktop_helper, uses_desktop_helper,
+};
 pub use installed::{
     PLUGIN_RECORD_FILE, PluginCleanup, PluginRecord, RecordedPlugin, record_installed,
     remove_installed_plugins,

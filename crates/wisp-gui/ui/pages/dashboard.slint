@@ -11,6 +11,8 @@ import { DiskCard } from "../components/disk-card.slint";
 import { EmptyState } from "../components/empty-state.slint";
 import { EngineCard } from "../components/engine-card.slint";
 import { Icons } from "../components/icon.slint";
+import { MigrationData } from "../globals/migration.slint";
+import { MigrationOffer } from "../components/migration-offer.slint";
 import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
 import { RunningList } from "../components/running-list.slint";
@@ -42,6 +44,11 @@ export component DashboardPage inherits Rectangle {
             if DashboardData.coexistence != "": Notice {
                 text: DashboardData.coexistence;
                 tone: StatusTone.warning;
+            }
+            if MigrationData.offer: MigrationOffer {
+                open => {
+                    MigrationData.open();
+                }
             }
             HorizontalLayout {
                 spacing: Theme.space-l;

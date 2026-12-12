@@ -1,0 +1,63 @@
+import { Theme } from "../theme.slint";
+import { MigrationProgress } from "../globals/migration.slint";
+import { ProgressBar } from "progress-bar.slint";
+import { StatusBadge } from "status-badge.slint";
+
+component MigrationProgressRow inherits VerticalLayout {
+    in property <MigrationProgress> item;
+
+    spacing: Theme.space-xs;
+    padding-top: Theme.space-xs;
+    padding-bottom: Theme.space-xs;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.kind + " " + root.item.name + ": " + root.item.state;
+    accessible-description: root.item.detail;
+
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        Text {
+            width: 64px;
+            text: root.item.kind;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.name;
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        StatusBadge {
+            text: root.item.state;
+            tone: root.item.tone;
+        }
+    }
+    if root.item.active: ProgressBar {
+        fraction: root.item.fraction;
+        tone: root.item.tone;
+    }
+    if root.item.detail != "": Text {
+        text: root.item.detail;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component MigrationProgressList inherits VerticalLayout {
+    in property <[MigrationProgress]> items;
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Migration progress";
+
+    for item in root.items: MigrationProgressRow {
+        item: item;
+    }
+}

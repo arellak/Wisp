@@ -1,5 +1,5 @@
 //! Executes a [`Plan`]: images first, so the target has a base for its helper containers,
-//! then volumes. Every item's transition is saved to the state file before the next starts.
+//! then volumes, then the containers that use both. Every item's transition is saved to the state file before the next starts.
 //! The caller holds the [`crate::state::MigrationLock`] for the whole run.
 
 use std::{
@@ -11,11 +11,12 @@ use serde::Serialize;
 use tracing::warn;
 
 use crate::{
+    containers::{ContainerJob, ContainerOutcome, ContainerSkip},
     engine::Engine,
     error::MigrateError,
     images::{ImageJob, ImageOutcome},
-    plan::{ImageAction, ImageSkip, Plan, VolumeAction, VolumeSkip},
-    state::{ImageRecord, ItemStatus, MigrationState, StateFile, VolumeRecord},
+    plan::{ContainerAction, ImageAction, ImageSkip, Plan, VolumeAction, VolumeSkip},
+    state::{ContainerRecord, ImageRecord, ItemStatus, MigrationState, StateFile, VolumeRecord},
     volumes::{HelperImage, Prepare, Prepared, VolumeJob},
 };
 
@@ -24,6 +25,7 @@ use crate::{
 pub enum ItemKind {
     Image,
     Volume,
+    Container,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +38,10 @@ pub enum Outcome {
     },
     Tagged {
         tags: Vec<String>,
+    },
+    /// A stopped copy of a container.
+    Created {
+        name: String,
     },
     /// The target changed after the plan, and the item is left alone.
     Skipped {
@@ -51,6 +57,7 @@ pub enum Outcome {
 pub enum SkipReason {
     Image(ImageSkip),
     Volume(VolumeSkip),
+    Container(ContainerSkip),
 }
 
 impl fmt::Display for SkipReason {
@@ -58,6 +65,7 @@ impl fmt::Display for SkipReason {
         match self {
             Self::Image(reason) => reason.fmt(f),
             Self::Volume(reason) => reason.fmt(f),
+            Self::Container(reason) => reason.fmt(f),
         }
     }
 }
@@ -141,6 +149,8 @@ pub struct Migration<'a> {
     pub state_file: &'a StateFile,
     pub state: MigrationState,
     pub run_id: String,
+    /// See [`crate::stall::STALL_TIMEOUT`].
+    pub stall_timeout: Duration,
 }
 
 fn failed(error: &MigrateError) -> Outcome {
@@ -174,7 +184,80 @@ impl Migration<'_> {
         };
         self.images(plan, observer, &mut report).await?;
         self.volumes(plan, observer, &mut report).await?;
+        self.containers(plan, observer, &mut report).await?;
         Ok(report)
+    }
+
+    /// Stopped copies only: nothing is ever started.
+    async fn containers(
+        &mut self,
+        plan: &Plan,
+        observer: &(dyn Fn(Progress<'_>) + Sync),
+        report: &mut Report,
+    ) -> Result<(), MigrateError> {
+        let work: Vec<_> = plan.containers_to_recreate().collect();
+        let job = ContainerJob {
+            source: self.source,
+            target: self.target,
+        };
+        for (index, item) in work.iter().enumerate() {
+            let ContainerAction::Recreate {
+                name: target_name, ..
+            } = &item.action
+            else {
+                continue;
+            };
+            let container = &item.container;
+            let name = container.name.as_str();
+            observer(Progress::Started {
+                kind: ItemKind::Container,
+                name,
+                index,
+                total: work.len(),
+                expected_bytes: None,
+            });
+            let images = &self.state.images;
+            let image_id = |id: &str| {
+                images
+                    .get(id)
+                    .filter(|record| record.status == ItemStatus::Done)
+                    .and_then(|record| record.target_id.clone())
+            };
+            let result = job.recreate(&container.id, target_name, image_id).await;
+            let record = |status, target_id, error| ContainerRecord {
+                status,
+                name: target_name.clone(),
+                target_id,
+                error,
+            };
+            let outcome = match result {
+                Ok(ContainerOutcome::Created { id, name }) => {
+                    self.record_container(&container.id, record(ItemStatus::Done, Some(id), None))?;
+                    Outcome::Created { name }
+                }
+                Ok(ContainerOutcome::Skipped(reason)) => Outcome::Skipped {
+                    reason: SkipReason::Container(reason),
+                },
+                Err(error) => {
+                    self.record_container(
+                        &container.id,
+                        record(ItemStatus::Failed, None, Some(error.to_string())),
+                    )?;
+                    failed(&error)
+                }
+            };
+            observer(Progress::Finished {
+                kind: ItemKind::Container,
+                name,
+                outcome: &outcome,
+            });
+            report.items.push(ItemReport {
+                kind: ItemKind::Container,
+                name: name.to_owned(),
+                outcome,
+            });
+        }
+        Ok(())
     }
 
     async fn images(
@@ -211,6 +294,7 @@ impl Migration<'_> {
                     && plan.source.api_at_least(1, 48)
                     && !plan.target.arch.is_empty())
                 .then(|| plan.target.platform_json()),
+                stall: self.stall_timeout,
             };
             let result = match &item.action {
                 ImageAction::Copy => {
@@ -310,7 +394,12 @@ impl Migration<'_> {
             }
         };
         let (source_image, target_image) = &helpers;
-        let (source, target, run_id) = (self.source, self.target, self.run_id.clone());
+        let (source, target, run_id, stall) = (
+            self.source,
+            self.target,
+            self.run_id.clone(),
+            self.stall_timeout,
+        );
         for (index, item) in work.iter().enumerate() {
             let volume = &item.volume;
             let name = volume.name.as_str();
@@ -327,6 +416,7 @@ impl Migration<'_> {
                 source_image,
                 target_image,
                 run_id: &run_id,
+                stall,
             };
             let previous = self.state.volumes.get(name).cloned();
             let mode = match item.action {
@@ -452,6 +542,11 @@ impl Migration<'_> {
             Some(record) => self.state.images.insert(id.to_owned(), record),
             None => self.state.images.remove(id),
         };
+        self.state_file.save(&self.state)
+    }
+
+    fn record_container(&mut self, id: &str, record: ContainerRecord) -> Result<(), MigrateError> {
+        self.state.containers.insert(id.to_owned(), record);
         self.state_file.save(&self.state)
     }
 

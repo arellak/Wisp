@@ -1,0 +1,26 @@
+import { Theme } from "../theme.slint";
+import { MigrationItem } from "../globals/migration.slint";
+import { Card } from "card.slint";
+import { MigrationItemList } from "migration-item-list.slint";
+
+export component MigrationContainers inherits Card {
+    in property <[MigrationItem]> items;
+    in property <string> count;
+    callback toggled(index: int, selected: bool);
+
+    title: "Containers (" + root.count + ")";
+    Text {
+        text: "Ticked containers are created on Wisp from their Docker Desktop configuration, stopped. Wisp never starts them; files changed inside a container, outside its volumes, are not copied.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    MigrationItemList {
+        label: "Containers";
+        items: root.items;
+        empty-text: "Docker Desktop has no standalone containers.";
+        toggled(index, selected) => {
+            root.toggled(index, selected);
+        }
+    }
+}

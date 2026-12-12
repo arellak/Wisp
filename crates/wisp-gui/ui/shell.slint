@@ -16,6 +16,7 @@ import { DashboardPage } from "pages/dashboard.slint";
 import { GalleryPage } from "pages/gallery.slint";
 import { BuildsPage } from "pages/builds.slint";
 import { ImagesPage } from "pages/images.slint";
+import { MigratePage } from "pages/migrate.slint";
 import { NetworksPage } from "pages/networks.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { TroubleshootPage } from "pages/troubleshoot.slint";
@@ -424,6 +425,15 @@ export component AppWindow inherits Window {
                     log-lines: root.log-lines;
                     retry-connection => {
                         root.retry-connection();
+                    }
+                }
+                if root.page == Page.migrate: MigratePage {
+                    engine: root.engine;
+                    close => {
+                        root.page = Page.dashboard;
+                    }
+                    start-engine => {
+                        root.start-engine();
                     }
                 }
                 if root.page == Page.gallery && root.show-gallery: GalleryPage {

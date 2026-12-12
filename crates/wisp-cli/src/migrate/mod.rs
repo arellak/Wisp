@@ -14,23 +14,27 @@ use std::{
 use anyhow::{Context as _, bail};
 use clap::Args;
 use serde::Serialize;
-use serde_json::{Map, Value};
 use wisp_agent_proto::daemon::ApplyMode;
 use wisp_core::EngineState;
+use wisp_engine::context::{
+    ConfigFile, DockerConfig, SaveOutcome, docker_config_dir, switch_desktop_helper,
+    uses_desktop_helper,
+};
 use wisp_migrate::{
-    Engine, Host, Migration, Plan, Progress, Report, Selection, StateFile,
+    Engine, Host, Migration, Plan, Progress, Report, Selection, Space, StateFile,
+    desktop::{self, DesktopDirs},
     endpoint::DESKTOP_LINUX_ENGINE,
     notes::{self, ClientConfig, Note},
     plan::Scope,
     run::new_run_id,
-    settings::{Applied, ConfigKey, SettingsPlan, parse_object},
+    settings::{Applied, ConfigKey, SettingsPlan},
+    stall::STALL_TIMEOUT,
 };
 
 use crate::{
     output::{Painter, Tone, eprint, print, print_json},
     session::Session,
 };
-use render::Space;
 
 #[derive(Debug, Args)]
 pub struct MigrateArgs {
@@ -58,6 +62,15 @@ pub struct MigrateArgs {
     /// Leave all volumes out
     #[arg(long)]
     pub no_volumes: bool,
+    /// Recreate Docker Desktop's standalone containers on Wisp, stopped
+    #[arg(long, conflicts_with = "container")]
+    pub containers: bool,
+    /// Recreate only this standalone container, stopped; repeat for more
+    #[arg(long = "container", value_name = "NAME")]
+    pub container: Vec<String>,
+    /// Leave credsStore and credHelpers in config.json as they are
+    #[arg(long)]
+    pub keep_creds_store: bool,
     /// Leave the settings out
     #[arg(long)]
     pub no_settings: bool,
@@ -91,9 +104,15 @@ impl MigrateArgs {
             (false, true) => Scope::All,
             (false, false) => Scope::Only(names.iter().cloned().collect::<BTreeSet<_>>()),
         };
+        let containers = match (self.containers, self.container.is_empty()) {
+            (true, _) => Scope::All,
+            (false, true) => Scope::Nothing,
+            (false, false) => Scope::Only(self.container.iter().cloned().collect()),
+        };
         Selection {
             images: scope(self.no_images, &self.images),
             volumes: scope(self.no_volumes, &self.volumes),
+            containers,
             include_dangling: self.include_dangling,
             include_anonymous: self.include_anonymous,
             include_in_use: self.include_in_use,
@@ -107,6 +126,7 @@ struct PlanOutput<'a> {
     source: &'a str,
     plan: &'a Plan,
     settings: Option<&'a SettingsPlan>,
+    switch_credentials: bool,
     space: Space,
     notes: &'a [Note],
 }
@@ -162,7 +182,18 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
     } else {
         Some(settings_plan(&args)?)
     };
-    let notes = notes::notes(&plan, &client_config());
+    let docker_config = docker_config();
+    let switch_credentials = !args.keep_creds_store
+        && docker_config
+            .as_ref()
+            .is_some_and(|(_, config)| uses_desktop_helper(config));
+    let mut notes = notes::notes(
+        &plan,
+        &docker_config
+            .as_ref()
+            .map(|(_, config)| client_config(config))
+            .unwrap_or_default(),
+    );
     let space = Space {
         needed_bytes: plan.bytes_to_copy(),
         free_bytes: free_space(&session.paths.data_dir),
@@ -173,6 +204,7 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
             source: &args.from,
             plan: &plan,
             settings: settings.as_ref(),
+            switch_credentials,
             space,
             notes: &notes,
         })?;
@@ -182,6 +214,7 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
         print(&render::plan(
             &plan,
             settings.as_ref(),
+            switch_credentials,
             space,
             &args.from,
             painter,
@@ -196,7 +229,7 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
     let settings_work = settings
         .as_ref()
         .is_some_and(|s| !s.daemon.is_empty() || s.resources.apply);
-    if !plan.has_work() && !settings_work {
+    if !plan.has_work() && !settings_work && !switch_credentials {
         if !args.json {
             print("\nNothing to migrate.\n");
         }
@@ -213,6 +246,7 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
         state_file: &state_file,
         state,
         run_id: new_run_id(),
+        stall_timeout: STALL_TIMEOUT,
     };
     let expected = AtomicU64::new(0);
     let interactive = !args.json && std::io::stderr().is_terminal();
@@ -255,6 +289,24 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
             bail!("interrupted; run `wisp migrate` again to resume");
         }
     };
+
+    if let Some((dir, _)) = docker_config.as_ref().filter(|_| switch_credentials) {
+        match switch_desktop_helper(dir) {
+            Ok(switched) if switched.changed() => {
+                let backup = match switched.saved {
+                    SaveOutcome::Written { backup } => backup,
+                    SaveOutcome::Unchanged => None,
+                };
+                notes::credentials_switched(&mut notes, switched.registries, backup);
+            }
+            Ok(_) => {}
+            Err(error) => eprint(&format!(
+                "{} config.json keeps the desktop credential helper: {:#}\n",
+                painter.paint(Tone::Warn, "!"),
+                anyhow::Error::from(error),
+            )),
+        }
+    }
 
     let mut restart_hint = false;
     let applied = match settings.as_ref().filter(|_| settings_work) {
@@ -321,15 +373,16 @@ fn confirm() -> anyhow::Result<bool> {
 }
 
 fn settings_plan(args: &MigrateArgs) -> anyhow::Result<SettingsPlan> {
+    let dirs = DesktopDirs::from_env();
     let desktop = match &args.desktop_settings {
-        Some(path) => {
-            Some(read_object(path)?.with_context(|| format!("{} does not exist", path.display()))?)
-        }
-        None => default_desktop_settings()?,
+        Some(path) => Some(
+            desktop::read_object(path)?
+                .with_context(|| format!("{} does not exist", path.display()))?,
+        ),
+        None => dirs.desktop_settings()?.map(|found| found.settings),
     };
-    let daemon_path = args.daemon_json.clone().or_else(default_daemon_json);
-    let daemon_json = match daemon_path {
-        Some(path) => read_object(&path)?,
+    let daemon_json = match args.daemon_json.clone().or_else(|| dirs.daemon_json()) {
+        Some(path) => desktop::read_object(&path)?,
         None => None,
     };
     Ok(SettingsPlan::compute(
@@ -338,69 +391,19 @@ fn settings_plan(args: &MigrateArgs) -> anyhow::Result<SettingsPlan> {
     ))
 }
 
-fn read_object(path: &Path) -> anyhow::Result<Option<Map<String, Value>>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            Ok(Some(parse_object(&text).with_context(|| {
-                format!("{} is not a JSON object", path.display())
-            })?))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+/// The docker CLI's config directory and `config.json`, if it can be read.
+fn docker_config() -> Option<(PathBuf, DockerConfig)> {
+    let dir = docker_config_dir().ok()?;
+    let config = ConfigFile::load(&dir).ok()?.config;
+    Some((dir, config))
 }
 
-/// `settings-store.json` replaced `settings.json` in Docker Desktop 4.35.
-fn default_desktop_settings() -> anyhow::Result<Option<Map<String, Value>>> {
-    let Some(appdata) = std::env::var_os("APPDATA").filter(|dir| !dir.is_empty()) else {
-        return Ok(None);
-    };
-    let dir = PathBuf::from(appdata).join("Docker");
-    for name in ["settings-store.json", "settings.json"] {
-        if let Some(settings) = read_object(&dir.join(name))? {
-            return Ok(Some(settings));
-        }
-    }
-    Ok(None)
-}
-
-/// Docker Desktop's Linux engine reads `daemon.json` from `.docker` in the profile, whatever
-/// `DOCKER_CONFIG` says.
-fn default_daemon_json() -> Option<PathBuf> {
-    std::env::home_dir()
-        .filter(|home| !home.as_os_str().is_empty())
-        .map(|home| home.join(".docker").join("daemon.json"))
-}
-
-fn client_config() -> ClientConfig {
-    let Ok(dir) = wisp_engine::context::docker_config_dir() else {
-        return ClientConfig::default();
-    };
-    let Ok(file) = wisp_engine::context::ConfigFile::load(&dir) else {
-        return ClientConfig::default();
-    };
-    let config = file.config;
-    let strings = |key: &str| -> Vec<(String, String)> {
-        config
-            .other
-            .get(key)
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.iter()
-                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    ClientConfig {
-        creds_store: config.creds_store.clone(),
-        cred_helpers: strings("credHelpers").into_iter().collect(),
-        registries: strings("auths")
-            .into_iter()
-            .map(|(registry, _)| registry)
-            .collect(),
-        current_context: config.current_context().map(str::to_owned),
-    }
+fn client_config(config: &DockerConfig) -> ClientConfig {
+    ClientConfig::from_parts(
+        config.creds_store.clone(),
+        config.current_context().map(str::to_owned),
+        &config.other,
+    )
 }
 
 fn free_space(data_dir: &Path) -> Option<u64> {
@@ -452,17 +455,16 @@ mod tests {
     }
 
     #[test]
-    fn json_objects_are_read_with_a_bom_and_missing_files_are_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings-store.json");
-        std::fs::write(&path, "\u{feff}{\"Cpus\": 2}").unwrap();
-        assert_eq!(read_object(&path).unwrap().unwrap()["Cpus"], 2);
-        assert!(
-            read_object(&dir.path().join("missing.json"))
-                .unwrap()
-                .is_none(),
+    fn containers_are_recreated_only_on_request() {
+        assert_eq!(args(&[]).selection().containers, Scope::Nothing);
+        assert_eq!(args(&["--containers"]).selection().containers, Scope::All);
+        assert_eq!(
+            args(&["--container", "web"]).selection().containers,
+            Scope::Only(BTreeSet::from(["web".to_owned()])),
         );
-        std::fs::write(&path, "[]").unwrap();
-        assert!(read_object(&path).is_err());
+        assert!(!args(&[]).keep_creds_store);
+        assert!(
+            Cli::try_parse_from(["wisp", "migrate", "--containers", "--container", "x"]).is_err(),
+        );
     }
 }

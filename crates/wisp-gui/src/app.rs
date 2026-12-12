@@ -29,13 +29,14 @@ use crate::{
             DetailOptions, FeedOptions, Hooks, Request,
         },
         folder, ipc,
+        migration::{self as migration_service, MigrationCommand, MigrationOptions},
         terminal::TerminalLauncher,
         troubleshoot,
     },
     state::{
         LogModel, StoreContext,
         bindings::Requests,
-        navigation, settings, store,
+        migration, navigation, settings, store,
         window::{GeometryPolicy, WindowSnapshot, capture_geometry, restore_geometry},
     },
     ui::{AppWindow, CheckFix, DashboardData, EnginePhase, Folder, Page, TroubleshootData},
@@ -125,6 +126,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let tty = crate::state::terminal::bind(&app);
     let files = crate::state::files::bind(&app, context.downloads_dir.clone());
     let closing = watch_close(&app);
+    start_migration(&app, &options, &endpoint);
 
     let launcher = install_dir
         .filter(|_| options.start_daemon)
@@ -529,6 +531,25 @@ fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
             warn!(error = %error, dir = %dir.display(), "cannot open the folder");
         }
     });
+}
+
+fn start_migration(app: &AppWindow, options: &Options, endpoint: &Endpoint) {
+    let migration_options = match MigrationOptions::new(&options.paths, &options.docker_pipe) {
+        Ok(migration_options) => migration_options,
+        Err(error) => {
+            warn!(error = %error, "the Docker Desktop migration is not available");
+            return;
+        }
+    };
+    let wizard = migration::SharedWizard::default();
+    let sink = migration::sink(app, wizard.clone());
+    match migration_service::spawn(migration_options, endpoint.clone(), sink) {
+        Ok(commands) => {
+            let _ = commands.send(MigrationCommand::Probe);
+            migration::bind(app, wizard, commands);
+        }
+        Err(error) => warn!(error = %error, "cannot start the migration thread"),
+    }
 }
 
 fn save_window(commands: &UnboundedSender<Command>, geometry: WindowGeometry) {

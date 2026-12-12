@@ -6,18 +6,19 @@ use std::{
 use bollard::{
     Docker,
     models::{
-        ContainerSummary, ContainerSummaryStateEnum, ImageInspect, ImageSummary, SystemInfo,
-        SystemVersion,
+        ContainerInspectResponse, ContainerSummary, ContainerSummaryStateEnum, ImageInspect,
+        ImageSummary, SystemInfo, SystemVersion,
     },
     query_parameters::{
-        InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions, ListVolumesOptions,
-        RemoveImageOptions,
+        InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
+        ListContainersOptionsBuilder, ListImagesOptions, ListVolumesOptions, RemoveImageOptions,
     },
 };
 use tracing::debug;
 
 use crate::{
     MIGRATION_LABEL,
+    containers::{self, ContainerSkip, Recreation, Spec},
     endpoint::Host,
     error::MigrateError,
     inventory::{Container, EngineInfo, Image, Inventory, Volume, volume_sizes},
@@ -123,7 +124,7 @@ impl Engine {
                 created_at: v.created_at,
             })
             .collect();
-        let containers = self
+        let mut containers: Vec<Container> = self
             .api
             .list_containers(Some(ListContainersOptionsBuilder::new().all(true).build()))
             .await
@@ -131,6 +132,9 @@ impl Engine {
             .into_iter()
             .filter_map(container)
             .collect();
+        for container in containers.iter_mut().filter(|c| c.is_standalone()) {
+            container.recreation = Some(self.recreation(&container.id).await);
+        }
         Ok(Inventory {
             info,
             images,
@@ -153,6 +157,50 @@ impl Engine {
                 status_code: 404, ..
             }) => Ok(None),
             Err(source) => Err(self.api_error(format!("inspect image {reference}"))(source)),
+        }
+    }
+
+    pub async fn inspect_container(
+        &self,
+        id: &str,
+    ) -> Result<ContainerInspectResponse, MigrateError> {
+        self.api
+            .inspect_container(id, None::<InspectContainerOptions>)
+            .await
+            .map_err(self.api_error(format!("inspect container {id}")))
+    }
+
+    /// Whether a standalone container can be recreated elsewhere; reading is all it does.
+    async fn recreation(&self, id: &str) -> Recreation {
+        let spec = async {
+            let inspect = self.inspect_container(id).await?;
+            let image = match inspect.image.as_deref() {
+                Some(image) => self.inspect_image(image).await?.and_then(|i| i.config),
+                None => None,
+            };
+            Ok::<_, MigrateError>(containers::spec(&inspect, image.as_ref()))
+        };
+        match spec.await {
+            Ok(spec) => Spec::recreation(&spec),
+            Err(error) => Recreation::Impossible {
+                reason: ContainerSkip::Unreadable {
+                    error: error.to_string(),
+                },
+            },
+        }
+    }
+
+    pub async fn has_network(&self, name: &str) -> Result<bool, MigrateError> {
+        match self
+            .api
+            .inspect_network(name, None::<InspectNetworkOptions>)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(false),
+            Err(source) => Err(self.api_error(format!("inspect network {name}"))(source)),
         }
     }
 
@@ -283,6 +331,7 @@ fn container(summary: ContainerSummary) -> Option<Container> {
             .filter_map(|mount| mount.name)
             .collect(),
         labels: summary.labels.unwrap_or_default().into_iter().collect(),
+        recreation: None,
         id,
     })
 }

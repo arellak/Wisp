@@ -3,6 +3,7 @@ import { Theme, StatusTone } from "../theme.slint";
 import { ButtonKind, EngineStatus, KeyValue, LogLine } from "../types.slint";
 import { DashboardData } from "../globals/dashboard.slint";
 import { Folder, TroubleshootData } from "../globals/troubleshoot.slint";
+import { MigrationData } from "../globals/migration.slint";
 import { ActionRow } from "../components/action-row.slint";
 import { Button } from "../components/button.slint";
 import { Card } from "../components/card.slint";
@@ -126,6 +127,15 @@ export component TroubleshootPage inherits Rectangle {
                     enabled: root.engine.daemon-online && !DashboardData.disk.busy;
                     clicked => {
                         root.erase-phrase = "PURGE WISP";
+                    }
+                }
+                ActionRow {
+                    title: "Migrate from Docker Desktop";
+                    description: "Copy images, volumes and settings from Docker Desktop. Its data is only read, and an interrupted migration resumes.";
+                    action: "Migrate";
+                    icon: Icons.download;
+                    clicked => {
+                        MigrationData.open();
                     }
                 }
                 ActionRow {

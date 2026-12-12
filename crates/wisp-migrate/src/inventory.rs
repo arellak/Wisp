@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::containers::Recreation;
+
 pub const COMPOSE_PROJECT: &str = "com.docker.compose.project";
 pub const COMPOSE_WORKING_DIR: &str = "com.docker.compose.project.working_dir";
 pub const COMPOSE_CONFIG_FILES: &str = "com.docker.compose.project.config_files";
@@ -154,9 +156,17 @@ pub struct Container {
     pub volumes: Vec<String>,
     #[serde(skip)]
     pub labels: BTreeMap<String, String>,
+    /// Read for standalone containers only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recreation: Option<Recreation>,
 }
 
 impl Container {
+    /// Neither part of a compose project nor of Docker Desktop itself.
+    pub fn is_standalone(&self) -> bool {
+        self.compose_project().is_none() && !self.is_desktop_system()
+    }
+
     pub fn compose_project(&self) -> Option<&str> {
         self.labels.get(COMPOSE_PROJECT).map(String::as_str)
     }

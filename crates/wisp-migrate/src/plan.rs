@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, fmt};
 use serde::Serialize;
 
 use crate::{
+    containers::{ContainerSkip, ContainerWarning, Recreation},
     error::MigrateError,
     inventory::{
         COMPOSE_CONFIG_FILES, COMPOSE_PROJECT, COMPOSE_WORKING_DIR, Container, EngineInfo, Image,
@@ -24,10 +25,12 @@ pub enum Scope {
     Only(BTreeSet<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub images: Scope,
     pub volumes: Scope,
+    /// Standalone containers to recreate, stopped, on the target. Nothing unless asked for.
+    pub containers: Scope,
     pub include_dangling: bool,
     pub include_anonymous: bool,
     /// Copy volumes that running source containers use; the copy may be inconsistent.
@@ -35,6 +38,20 @@ pub struct Selection {
     /// Replace volumes that already exist on the target, and move tags the target gives to
     /// another image.
     pub overwrite: bool,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            images: Scope::All,
+            volumes: Scope::All,
+            containers: Scope::Nothing,
+            include_dangling: false,
+            include_anonymous: false,
+            include_in_use: false,
+            overwrite: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -226,13 +243,32 @@ impl fmt::Display for PlanWarning {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ContainerAction {
+    /// Create a stopped copy under `name`.
+    Recreate {
+        name: String,
+        warnings: Vec<ContainerWarning>,
+    },
+    Skip {
+        reason: ContainerSkip,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContainerPlan {
+    pub container: Container,
+    pub action: ContainerAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Plan {
     pub source: EngineInfo,
     pub target: EngineInfo,
     pub images: Vec<ImagePlan>,
     pub volumes: Vec<VolumePlan>,
-    /// Standalone containers; they are not migrated.
-    pub containers: Vec<Container>,
+    /// Standalone containers; only selected ones are recreated.
+    pub containers: Vec<ContainerPlan>,
     pub compose_projects: Vec<ComposeProject>,
     pub warnings: Vec<PlanWarning>,
     /// `--overwrite`: the run may also move tags it finds taken only after planning.
@@ -315,7 +351,13 @@ impl Plan {
             target: target.info.clone(),
             images,
             volumes,
-            containers: standalone.into_iter().cloned().collect(),
+            containers: standalone
+                .into_iter()
+                .map(|container| ContainerPlan {
+                    action: container_action(container, target, state, selection),
+                    container: container.clone(),
+                })
+                .collect(),
             compose_projects: compose_projects(&composed),
             warnings,
             overwrite: selection.overwrite,
@@ -344,8 +386,15 @@ impl Plan {
         images + volumes
     }
 
+    pub fn containers_to_recreate(&self) -> impl Iterator<Item = &ContainerPlan> {
+        self.containers
+            .iter()
+            .filter(|plan| matches!(plan.action, ContainerAction::Recreate { .. }))
+    }
+
     pub fn has_work(&self) -> bool {
         self.volumes_to_copy().next().is_some()
+            || self.containers_to_recreate().next().is_some()
             || self
                 .images
                 .iter()
@@ -477,6 +526,53 @@ fn volume_action(
     }
 }
 
+fn container_action(
+    container: &Container,
+    target: &Inventory,
+    state: &MigrationState,
+    selection: &Selection,
+) -> ContainerAction {
+    let skip = |reason| ContainerAction::Skip { reason };
+    let selected = match &selection.containers {
+        Scope::All => true,
+        Scope::Nothing => false,
+        Scope::Only(names) => names.contains(&container.name) || names.contains(&container.id),
+    };
+    if !selected {
+        return skip(ContainerSkip::NotSelected);
+    }
+    if let Some(record) = state
+        .containers
+        .get(&container.id)
+        .filter(|record| record.status == ItemStatus::Done)
+    {
+        return skip(ContainerSkip::Recreated {
+            name: record.name.clone(),
+        });
+    }
+    let warnings = match &container.recreation {
+        Some(Recreation::Possible { warnings }) => warnings.clone(),
+        Some(Recreation::Impossible { reason }) => return skip(reason.clone()),
+        None => {
+            return skip(ContainerSkip::Unreadable {
+                error: "it was not inspected".to_owned(),
+            });
+        }
+    };
+    let taken = |name: &str| target.containers.iter().any(|c| c.name == name);
+    let renamed = format!("{}-dd", container.name);
+    let name = match (taken(&container.name), taken(&renamed)) {
+        (false, _) => container.name.clone(),
+        (true, false) => renamed,
+        (true, true) => {
+            return skip(ContainerSkip::NameTaken {
+                name: container.name.clone(),
+            });
+        }
+    };
+    ContainerAction::Recreate { name, warnings }
+}
+
 fn compose_projects(containers: &[&Container]) -> Vec<ComposeProject> {
     let mut projects: Vec<ComposeProject> = Vec::new();
     for container in containers {
@@ -508,7 +604,7 @@ mod tests {
     use super::*;
     use crate::{
         inventory::tests::{image, volume},
-        state::VolumeRecord,
+        state::{ContainerRecord, VolumeRecord},
     };
 
     fn info(id: &str) -> EngineInfo {
@@ -549,6 +645,9 @@ mod tests {
             image: "nginx:alpine".to_owned(),
             running,
             volumes: volumes.iter().map(|v| (*v).to_owned()).collect(),
+            recreation: project.is_none().then(|| Recreation::Possible {
+                warnings: Vec::new(),
+            }),
             labels,
         }
     }
@@ -825,10 +924,16 @@ mod tests {
         assert_eq!(
             plan.containers
                 .iter()
-                .map(|c| c.name.as_str())
+                .map(|c| (c.container.name.as_str(), c.action.clone()))
                 .collect::<Vec<_>>(),
-            ["web"],
+            [(
+                "web",
+                ContainerAction::Skip {
+                    reason: ContainerSkip::NotSelected,
+                },
+            )],
         );
+        assert!(!plan.has_work());
         assert_eq!(plan.compose_projects.len(), 1);
         let demo = &plan.compose_projects[0];
         assert_eq!(demo.containers, ["demo-db-1", "demo-app-1"]);
@@ -836,6 +941,81 @@ mod tests {
             demo.up_command(),
             r#"docker compose -p demo -f "C:\src\demo\compose.yaml" up -d"#,
         );
+    }
+
+    #[test]
+    fn only_selected_containers_are_recreated_under_a_free_name() {
+        let mut source = inventory("DD", Vec::new(), Vec::new());
+        let mut bound = container("bound", false, &[], None);
+        bound.recreation = Some(Recreation::Impossible {
+            reason: ContainerSkip::AutoRemove,
+        });
+        source.containers = vec![
+            container("web", true, &[], None),
+            container("api", false, &[], None),
+            container("old", false, &[], None),
+            container("cron", false, &[], None),
+            bound,
+        ];
+        let mut target = inventory("WISP", Vec::new(), Vec::new());
+        target.containers = vec![
+            container("api", false, &[], None),
+            container("cron", false, &[], None),
+            container("cron-dd", false, &[], None),
+        ];
+        let mut state = MigrationState::new("DD", "WISP");
+        state.containers.insert(
+            "old-id".to_owned(),
+            ContainerRecord {
+                status: ItemStatus::Done,
+                name: "old".to_owned(),
+                target_id: Some("new-id".to_owned()),
+                error: None,
+            },
+        );
+        let all = Selection {
+            containers: Scope::All,
+            ..Selection::default()
+        };
+        let plan = Plan::compute(&source, &target, &state, &all).unwrap();
+        let actions: Vec<(&str, ContainerAction)> = plan
+            .containers
+            .iter()
+            .map(|c| (c.container.name.as_str(), c.action.clone()))
+            .collect();
+        let recreate = |name: &str| ContainerAction::Recreate {
+            name: name.to_owned(),
+            warnings: Vec::new(),
+        };
+        let skip = |reason| ContainerAction::Skip { reason };
+        assert_eq!(
+            actions,
+            [
+                ("web", recreate("web")),
+                ("api", recreate("api-dd")),
+                (
+                    "old",
+                    skip(ContainerSkip::Recreated {
+                        name: "old".to_owned(),
+                    }),
+                ),
+                (
+                    "cron",
+                    skip(ContainerSkip::NameTaken {
+                        name: "cron".to_owned(),
+                    }),
+                ),
+                ("bound", skip(ContainerSkip::AutoRemove)),
+            ],
+        );
+        assert!(plan.has_work());
+
+        let only_web = Selection {
+            containers: Scope::Only(BTreeSet::from(["web".to_owned()])),
+            ..Selection::default()
+        };
+        let plan = Plan::compute(&source, &target, &state, &only_web).unwrap();
+        assert_eq!(plan.containers_to_recreate().count(), 1);
     }
 
     #[test]

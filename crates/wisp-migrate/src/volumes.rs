@@ -6,9 +6,12 @@
 //! The source stays as it was: its helper is made from an image it already has (see
 //! [`wisp_volume_helper`]), and nothing is ever imported into the source.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use bollard::{
@@ -29,6 +32,7 @@ use crate::{
     error::MigrateError,
     inventory::{Inventory, Volume},
     manifest::{ChunkReader, Manifest, manifest_of},
+    stall::Watchdog,
 };
 
 const HELPER_REPO: &str = "wisp-migrate-helper";
@@ -141,6 +145,8 @@ pub struct VolumeJob<'a> {
     pub source_image: &'a HelperImage,
     pub target_image: &'a HelperImage,
     pub run_id: &'a str,
+    /// How long the source helper's archive may send nothing.
+    pub stall: Duration,
 }
 
 impl VolumeJob<'_> {
@@ -259,7 +265,9 @@ impl VolumeJob<'_> {
         let streamed = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&streamed);
         let (chunks, parser) = manifest_task();
-        let tar = archive(self.source, source_helper)
+        let mut watchdog = Watchdog::new(self.stall);
+        let tar = watchdog
+            .watch(archive(self.source, source_helper))
             .and_then(move |chunk| {
                 counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 let chunks = chunks.clone();
@@ -284,7 +292,17 @@ impl VolumeJob<'_> {
         let uploaded = loop {
             tokio::select! {
                 result = &mut upload => break result,
-                _ = ticker.tick() => on_bytes(streamed.load(Ordering::Relaxed)),
+                _ = ticker.tick() => {
+                    let bytes = streamed.load(Ordering::Relaxed);
+                    on_bytes(bytes);
+                    if watchdog.stalled(bytes) {
+                        return Err(MigrateError::Stalled {
+                            host: self.source.host().to_string(),
+                            action: format!("reading volume {}", volume.name),
+                            seconds: watchdog.limit().as_secs(),
+                        });
+                    }
+                }
             }
         };
         let bytes = streamed.load(Ordering::Relaxed);

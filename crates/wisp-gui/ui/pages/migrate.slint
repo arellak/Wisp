@@ -1,0 +1,211 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonKind, EngineStatus } from "../types.slint";
+import { MigrationData, MigrationStep } from "../globals/migration.slint";
+import { Button } from "../components/button.slint";
+import { Card } from "../components/card.slint";
+import { Checkbox } from "../components/checkbox.slint";
+import { Icons } from "../components/icon.slint";
+import { KeyValueList } from "../components/key-value-list.slint";
+import { MigrationBanner } from "../components/migration-banner.slint";
+import { MigrationBlocked } from "../components/migration-blocked.slint";
+import { MigrationContainers } from "../components/migration-containers.slint";
+import { MigrationCredentials } from "../components/migration-credentials.slint";
+import { MigrationItemList } from "../components/migration-item-list.slint";
+import { MigrationNotes } from "../components/migration-notes.slint";
+import { MigrationProgressList } from "../components/migration-progress-list.slint";
+import { MigrationSettingsList } from "../components/migration-settings-list.slint";
+import { MigrationSteps } from "../components/migration-steps.slint";
+import { PageHeader } from "../components/page-header.slint";
+import { Spinner } from "../components/spinner.slint";
+
+export component MigratePage inherits Rectangle {
+    in property <EngineStatus> engine;
+    callback close();
+    callback start-engine();
+
+    property <MigrationStep> step: MigrationData.step;
+
+    accessible-role: AccessibleRole.main;
+    accessible-label: "Migrate from Docker Desktop";
+
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.space-xl;
+            spacing: Theme.space-l;
+            alignment: start;
+
+            PageHeader {
+                title: "Migrate from Docker Desktop";
+                subtitle: "Copies images, volumes, settings and, on request, containers. Docker Desktop's data is only read.";
+                if root.step != MigrationStep.running: Button {
+                    text: "Close";
+                    icon: Icons.close;
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+            MigrationSteps {
+                step: root.step;
+            }
+
+            if root.step == MigrationStep.detecting: Card {
+                Spinner {
+                    label: "Reading Docker Desktop's and Wisp's engines";
+                }
+            }
+
+            if root.step == MigrationStep.unavailable: MigrationBlocked {
+                block: MigrationData.block;
+                summary: MigrationData.blocked;
+                found: MigrationData.found;
+                engine: root.engine;
+                check-again => {
+                    MigrationData.detect(false);
+                }
+                start-over => {
+                    MigrationData.detect(true);
+                }
+                start-engine => {
+                    root.start-engine();
+                }
+            }
+
+            if root.step == MigrationStep.review: VerticalLayout {
+                spacing: Theme.space-l;
+                Card {
+                    title: "Docker Desktop";
+                    KeyValueList {
+                        items: MigrationData.found;
+                    }
+                    for warning in MigrationData.warnings: MigrationBanner {
+                        summary: warning;
+                    }
+                }
+                Card {
+                    title: "Images (" + MigrationData.image-count + ")";
+                    MigrationItemList {
+                        label: "Images";
+                        items: MigrationData.images;
+                        empty-text: "Docker Desktop has no images.";
+                        toggled(index, selected) => {
+                            MigrationData.toggle-image(index, selected);
+                        }
+                    }
+                }
+                Card {
+                    title: "Volumes (" + MigrationData.volume-count + ")";
+                    MigrationItemList {
+                        label: "Volumes";
+                        items: MigrationData.volumes;
+                        empty-text: "Docker Desktop has no volumes.";
+                        toggled(index, selected) => {
+                            MigrationData.toggle-volume(index, selected);
+                        }
+                    }
+                }
+                if MigrationData.containers.length > 0: MigrationContainers {
+                    items: MigrationData.containers;
+                    count: MigrationData.container-count;
+                    toggled(index, selected) => {
+                        MigrationData.toggle-container(index, selected);
+                    }
+                }
+                if MigrationData.settings.length > 0: Card {
+                    title: "Settings";
+                    Checkbox {
+                        text: "Copy the settings Wisp can take over";
+                        checked: MigrationData.apply-settings;
+                        enabled: MigrationData.settings-apply-possible;
+                        toggled(checked) => {
+                            MigrationData.toggle-settings(checked);
+                        }
+                    }
+                    MigrationSettingsList {
+                        items: MigrationData.settings;
+                    }
+                }
+                if MigrationData.credentials: MigrationCredentials {
+                    checked: MigrationData.switch-credentials;
+                    toggled(checked) => {
+                        MigrationData.toggle-credentials(checked);
+                    }
+                }
+                if MigrationData.notes.length > 0: Card {
+                    title: "Not migrated";
+                    MigrationNotes {
+                        notes: MigrationData.notes;
+                        action(action) => {
+                            MigrationData.note-action(action);
+                        }
+                    }
+                }
+                MigrationBanner {
+                    summary: MigrationData.space;
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Start migration";
+                            icon: Icons.play;
+                            kind: ButtonKind.primary;
+                            enabled: MigrationData.can-start;
+                            clicked => {
+                                MigrationData.start();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.step == MigrationStep.running || root.step == MigrationStep.finished: VerticalLayout {
+                spacing: Theme.space-l;
+                MigrationBanner {
+                    summary: MigrationData.summary;
+                    if root.step == MigrationStep.running: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Cancel";
+                            icon: Icons.stop;
+                            clicked => {
+                                MigrationData.cancel();
+                            }
+                        }
+                    }
+                    if root.step == MigrationStep.finished && MigrationData.can-retry: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Retry";
+                            icon: Icons.refresh;
+                            kind: ButtonKind.primary;
+                            clicked => {
+                                MigrationData.retry();
+                            }
+                        }
+                    }
+                }
+                Card {
+                    title: "Progress";
+                    MigrationProgressList {
+                        items: MigrationData.progress;
+                    }
+                }
+                if root.step == MigrationStep.finished && MigrationData.settings.length > 0: Card {
+                    title: "Settings";
+                    MigrationSettingsList {
+                        items: MigrationData.settings;
+                    }
+                }
+                if root.step == MigrationStep.finished && MigrationData.notes.length > 0: Card {
+                    title: "Next steps";
+                    MigrationNotes {
+                        notes: MigrationData.notes;
+                        action(action) => {
+                            MigrationData.note-action(action);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

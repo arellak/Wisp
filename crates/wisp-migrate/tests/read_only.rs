@@ -7,11 +7,17 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use support::{EngineState, FakeEngine, FakeFile, FakeImage, FakeVolume};
+use serde_json::json;
+use std::time::{Duration, Instant};
+use support::{EngineState, FakeContainer, FakeEngine, FakeFile, FakeImage, FakeVolume};
+
 use wisp_migrate::{
     Migration, MigrationState, Plan, Report, Selection, StateFile,
-    plan::{ImageAction, ImageSkip, PlanWarning, Scope, VolumeAction, VolumeSkip},
+    containers::ContainerSkip,
+    plan::{ContainerAction, ImageAction, ImageSkip, PlanWarning, Scope, VolumeAction, VolumeSkip},
     run::{Outcome, SkipReason},
+    stall::STALL_TIMEOUT,
+    state::ItemStatus,
 };
 
 fn source_state() -> EngineState {
@@ -42,6 +48,7 @@ fn volumes_only() -> Selection {
 struct Run {
     _dir: tempfile::TempDir,
     state_file: StateFile,
+    stall_timeout: Duration,
 }
 
 impl Run {
@@ -51,6 +58,7 @@ impl Run {
         Self {
             _dir: dir,
             state_file,
+            stall_timeout: STALL_TIMEOUT,
         }
     }
 
@@ -76,6 +84,7 @@ impl Run {
             state_file: &self.state_file,
             state,
             run_id: "test".to_owned(),
+            stall_timeout: self.stall_timeout,
         };
         migration.execute(plan, &|_| {}).await.unwrap()
     }
@@ -428,4 +437,215 @@ async fn a_load_that_leaves_the_tag_on_another_image_fails() {
         };
         assert!(error.contains("names another image"), "{error}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_stops_sending_fails_its_items_and_a_retry_resumes() {
+    let mut source = source_state();
+    let alpine = FakeImage::new('1', &["alpine:3"], 10);
+    let alpine_id = alpine.id.clone();
+    source.images = vec![alpine];
+    source.volumes = vec![pgdata()];
+    source.stall = vec!["/images/get".to_owned(), "/archive".to_owned()];
+    let source = FakeEngine::start(source).await;
+    let target = FakeEngine::start(target_state()).await;
+    let mut run = Run::new();
+    run.stall_timeout = Duration::from_millis(300);
+
+    let plan = run.plan(&source, &target, &Selection::default()).await;
+    let started = Instant::now();
+    let report = run.execute(&source, &target, &plan).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the run did not hang",
+    );
+    let failed: Vec<(String, String)> = outcomes(&report)
+        .into_iter()
+        .filter_map(|(name, outcome)| match outcome {
+            Outcome::Failed { error } => Some((name, error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 2, "{report:#?}");
+    for (name, error) in &failed {
+        assert!(error.contains("sent nothing"), "{name}: {error}");
+    }
+    let state = run.state();
+    assert_eq!(state.images[&alpine_id].status, ItemStatus::Failed);
+    assert_eq!(state.volumes["pgdata"].status, ItemStatus::Failed);
+    assert_only_helper_writes(&source);
+
+    source.with(|s| s.stall.clear());
+    let retry = run.plan(&source, &target, &Selection::default()).await;
+    assert_eq!(retry.images[0].action, ImageAction::Copy);
+    assert!(matches!(
+        retry.volumes[0].action,
+        VolumeAction::Replace { resume: true },
+    ));
+    let report = run.execute(&source, &target, &retry).await;
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    assert!(target.with(|s| s.image("alpine:3").is_some()));
+    assert_eq!(
+        target.with(|s| s.volume("pgdata").unwrap().files.clone()),
+        pgdata().files,
+    );
+}
+
+fn standalone(id: char, name: &str, spec: serde_json::Value) -> FakeContainer {
+    FakeContainer {
+        id: id.to_string().repeat(64),
+        name: name.to_owned(),
+        image: "nginx:1.27".to_owned(),
+        labels: Default::default(),
+        mounts: Vec::new(),
+        running: true,
+        spec,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_containers_are_recreated_stopped_and_the_rest_is_explained() {
+    let mut source = source_state();
+    source.images = vec![FakeImage::new('1', &["nginx:1.27"], 10)];
+    source.volumes = vec![pgdata()];
+    source.containers = vec![
+        standalone(
+            'a',
+            "web",
+            json!({
+                "Image": "nginx:1.27",
+                "Env": ["MODE=prod"],
+                "HostConfig": {
+                    "Binds": ["/run/desktop/mnt/host/c/site:/usr/share/nginx/html:ro", "pgdata:/data"],
+                    "PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]},
+                    "RestartPolicy": {"Name": "always", "MaximumRetryCount": 0},
+                    "NetworkMode": "bridge",
+                },
+            }),
+        ),
+        standalone(
+            'b',
+            "scratch",
+            json!({"Image": "nginx:1.27", "HostConfig": {"AutoRemove": true}}),
+        ),
+        standalone(
+            'c',
+            "usb",
+            json!({
+                "Image": "nginx:1.27",
+                "HostConfig": {"Devices": [{"PathOnHost": "/dev/ttyUSB0", "PathInContainer": "/dev/ttyUSB0", "CgroupPermissions": "rwm"}]},
+            }),
+        ),
+        standalone(
+            'd',
+            "shop-api",
+            json!({"Image": "nginx:1.27", "HostConfig": {"NetworkMode": "shop"}}),
+        ),
+    ];
+    let source = FakeEngine::start(source).await;
+    let target = FakeEngine::start(target_state()).await;
+    let source_before = source.with(|s| s.lists());
+    let run = Run::new();
+
+    let default = run.plan(&source, &target, &Selection::default()).await;
+    assert!(default.containers.iter().all(|c| c.action
+        == ContainerAction::Skip {
+            reason: ContainerSkip::NotSelected,
+        }));
+
+    let all = Selection {
+        containers: Scope::All,
+        ..Selection::default()
+    };
+    let plan = run.plan(&source, &target, &all).await;
+    let actions: Vec<(&str, &ContainerAction)> = plan
+        .containers
+        .iter()
+        .map(|c| (c.container.name.as_str(), &c.action))
+        .collect();
+    assert!(
+        matches!(actions[0], ("web", ContainerAction::Recreate { name, warnings }) if name == "web" && warnings.len() == 1),
+    );
+    assert_eq!(
+        actions[1..],
+        [
+            (
+                "scratch",
+                &ContainerAction::Skip {
+                    reason: ContainerSkip::AutoRemove,
+                },
+            ),
+            (
+                "usb",
+                &ContainerAction::Skip {
+                    reason: ContainerSkip::Devices {
+                        devices: vec!["/dev/ttyUSB0".to_owned()],
+                    },
+                },
+            ),
+            (
+                "shop-api",
+                &ContainerAction::Recreate {
+                    name: "shop-api".to_owned(),
+                    warnings: Vec::new(),
+                },
+            ),
+        ],
+    );
+
+    let report = run.execute(&source, &target, &plan).await;
+
+    assert_eq!(source.with(|s| s.lists()), source_before, "source lists");
+    assert_only_helper_writes(&source);
+    let outcomes = outcomes(&report);
+    assert!(outcomes.contains(&(
+        "web".to_owned(),
+        Outcome::Created {
+            name: "web".to_owned(),
+        },
+    )));
+    assert!(outcomes.contains(&(
+        "shop-api".to_owned(),
+        Outcome::Skipped {
+            reason: SkipReason::Container(ContainerSkip::NetworkMissing {
+                network: "shop".to_owned(),
+            }),
+        },
+    )));
+    let web = target.with(|s| s.containers.iter().find(|c| c.name == "web").cloned());
+    let web = web.expect("web was created on the target");
+    assert!(!web.running);
+    assert!(
+        target.with(|s| s.requests.iter().all(|r| !r.contains("/start"))),
+        "nothing was started",
+    );
+    assert_eq!(web.spec["Env"], json!(["MODE=prod"]));
+    assert_eq!(
+        web.spec["HostConfig"]["Binds"],
+        json!([r"C:\site:/usr/share/nginx/html:ro", "pgdata:/data"]),
+    );
+    assert_eq!(
+        web.spec["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"],
+        "8080",
+    );
+    assert!(web.spec["HostConfig"].get("RestartPolicy").is_none());
+    assert_eq!(target.with(|s| s.containers.len()), 1);
+
+    let again = run.plan(&source, &target, &all).await;
+    assert_eq!(
+        again.containers[0].action,
+        ContainerAction::Skip {
+            reason: ContainerSkip::Recreated {
+                name: "web".to_owned(),
+            },
+        },
+    );
+    target.with(|s| s.networks.push("shop".to_owned()));
+    let report = run.execute(&source, &target, &again).await;
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    assert!(target.with(|s| {
+        s.containers
+            .iter()
+            .any(|c| c.name == "shop-api" && !c.running)
+    }));
 }

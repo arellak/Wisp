@@ -41,6 +41,8 @@ pub enum MigrateError {
         #[source]
         source: io::Error,
     },
+    #[error("cannot read Docker Desktop's {path}: {reason}")]
+    SettingsFile { path: PathBuf, reason: String },
     #[error("the migration state {path} is damaged ({reason}); pass --fresh to start over")]
     StateParse { path: PathBuf, reason: String },
     #[error(
@@ -55,6 +57,15 @@ pub enum MigrateError {
          never adds one to it; pull any small image there (`docker pull busybox`) and run again"
     )]
     NoHelperImage,
+    #[error(
+        "the Docker engine at {host} sent nothing for {seconds} s while {action}; it may have \
+         stopped. Start it again and retry to resume"
+    )]
+    Stalled {
+        host: String,
+        action: String,
+        seconds: u64,
+    },
     #[error("the target did not load image {image}: {reason}")]
     Load { image: String, reason: String },
     #[error(

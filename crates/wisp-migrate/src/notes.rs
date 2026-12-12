@@ -1,11 +1,12 @@
 //! What the user still has to do by hand: logins, the docker context, containers and, at the
 //! end, Docker Desktop itself.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use serde::Serialize;
+use serde_json::{Map, Value};
 
-use crate::plan::Plan;
+use crate::plan::{ContainerAction, Plan};
 
 /// The parts of the docker CLI's `config.json` the notes need. Secrets are never read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -16,6 +17,39 @@ pub struct ClientConfig {
     /// Registries with a login, from the keys of `auths`.
     pub registries: Vec<String>,
     pub current_context: Option<String>,
+}
+
+impl ClientConfig {
+    /// From `config.json`'s `credsStore` and current context, and `credHelpers` and `auths`
+    /// among its other keys.
+    pub fn from_parts(
+        creds_store: Option<String>,
+        current_context: Option<String>,
+        other: &Map<String, Value>,
+    ) -> Self {
+        let keys = |key: &str| {
+            other
+                .get(key)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+        };
+        Self {
+            creds_store,
+            cred_helpers: keys("credHelpers")
+                .map(|(registry, helper)| {
+                    (
+                        registry.clone(),
+                        helper.as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect(),
+            registries: keys("auths")
+                .map(|(registry, _)| registry.clone())
+                .collect(),
+            current_context,
+        }
+    }
 }
 
 /// Where a credential helper keeps the logins.
@@ -53,10 +87,20 @@ pub enum Note {
     CredentialsInConfig {
         registries: Vec<String>,
     },
+    /// `desktop` was replaced with `wincred` in config.json.
+    CredentialsSwitched {
+        registries: Vec<String>,
+        backup: Option<PathBuf>,
+    },
     SwitchContext {
         current: String,
     },
+    /// Standalone containers that are not recreated.
     RecreateContainers {
+        names: Vec<String>,
+    },
+    /// Standalone containers recreated, stopped.
+    StartContainers {
         names: Vec<String>,
     },
     ComposeUp {
@@ -108,6 +152,25 @@ impl fmt::Display for Note {
                 "Registry logins for {} are stored in config.json itself and keep working.",
                 registries.join(", "),
             ),
+            Self::CredentialsSwitched { registries, backup } => {
+                f.write_str(
+                    "config.json now uses Wisp's `wincred` credential helper instead of Docker \
+                     Desktop's `desktop` helper. Both keep logins in Windows Credential \
+                     Manager, so they most likely keep working",
+                )?;
+                if !registries.is_empty() {
+                    write!(
+                        f,
+                        "; if docker asks for a login, run `docker login` again for {}",
+                        registries.join(", "),
+                    )?;
+                }
+                f.write_str(".")?;
+                if let Some(backup) = backup {
+                    write!(f, " The old file is saved as {}.", backup.display())?;
+                }
+                Ok(())
+            }
             Self::SwitchContext { current } => write!(
                 f,
                 "docker still uses the `{current}` context; run `wisp context use` to switch it \
@@ -115,9 +178,16 @@ impl fmt::Display for Note {
             ),
             Self::RecreateContainers { names } => write!(
                 f,
-                "Containers are not migrated: recreate {} on Wisp with `docker run` (see \
-                 `docker inspect` on Docker Desktop for the options). Their volumes and images \
-                 are already here.",
+                "Containers {} are not recreated on Wisp; run them again with `docker run` \
+                 (see `docker inspect` on Docker Desktop for the options). Their volumes and \
+                 images are on Wisp once migrated.",
+                names.join(", "),
+            ),
+            Self::StartContainers { names } => write!(
+                f,
+                "Containers {} are created on Wisp but not started. Start them with `docker \
+                 start` once Docker Desktop has quit, so their ports are free. Files changed \
+                 inside a container, outside its volumes, stay on Docker Desktop.",
                 names.join(", "),
             ),
             Self::ComposeUp {
@@ -152,9 +222,24 @@ pub fn notes(plan: &Plan, client: &ClientConfig) -> Vec<Note> {
             current: current.to_owned(),
         });
     }
-    if !plan.containers.is_empty() {
+    let (recreated, kept): (Vec<_>, Vec<_>) = plan
+        .containers
+        .iter()
+        .partition(|c| matches!(c.action, ContainerAction::Recreate { .. }));
+    if !kept.is_empty() {
         notes.push(Note::RecreateContainers {
-            names: plan.containers.iter().map(|c| c.name.clone()).collect(),
+            names: kept.iter().map(|c| c.container.name.clone()).collect(),
+        });
+    }
+    if !recreated.is_empty() {
+        notes.push(Note::StartContainers {
+            names: recreated
+                .iter()
+                .filter_map(|c| match &c.action {
+                    ContainerAction::Recreate { name, .. } => Some(name.clone()),
+                    ContainerAction::Skip { .. } => None,
+                })
+                .collect(),
         });
     }
     notes.extend(plan.compose_projects.iter().map(|project| Note::ComposeUp {
@@ -166,6 +251,31 @@ pub fn notes(plan: &Plan, client: &ClientConfig) -> Vec<Note> {
         notes.push(Note::UninstallDockerDesktop);
     }
     notes
+}
+
+/// After `desktop` became `wincred` in config.json, its notes give way to one that says so.
+pub fn credentials_switched(
+    notes: &mut Vec<Note>,
+    registries: Vec<String>,
+    backup: Option<PathBuf>,
+) {
+    let first = notes.iter().position(is_desktop_credentials);
+    notes.retain(|note| !is_desktop_credentials(note));
+    let switched = Note::CredentialsSwitched { registries, backup };
+    match first {
+        Some(index) => notes.insert(index, switched),
+        None => notes.insert(0, switched),
+    }
+}
+
+fn is_desktop_credentials(note: &Note) -> bool {
+    matches!(
+        note,
+        Note::Credentials {
+            helper: CredentialHelper::Desktop,
+            ..
+        },
+    )
 }
 
 /// One note for `credsStore` and one per helper named in `credHelpers`, each with the
@@ -325,5 +435,52 @@ mod tests {
             )
             .is_empty(),
         );
+    }
+
+    #[test]
+    fn a_switched_desktop_helper_replaces_its_notes() {
+        let client = ClientConfig {
+            creds_store: Some("desktop".to_owned()),
+            cred_helpers: BTreeMap::from([("ghcr.io".to_owned(), "desktop".to_owned())]),
+            registries: vec!["https://index.docker.io/v1/".to_owned()],
+            current_context: Some("wisp".to_owned()),
+        };
+        let mut notes = notes(&plan("Ubuntu"), &client);
+        assert_eq!(notes.len(), 2, "{notes:#?}");
+        credentials_switched(
+            &mut notes,
+            vec!["ghcr.io".to_owned()],
+            Some(PathBuf::from("config.json.wisp-backup-1")),
+        );
+        assert_eq!(notes.len(), 1, "{notes:#?}");
+        let text = notes[0].to_string();
+        assert!(
+            text.contains("wincred")
+                && text.contains("docker login")
+                && text.contains("ghcr.io")
+                && text.contains("config.json.wisp-backup-1"),
+            "{text}",
+        );
+    }
+
+    #[test]
+    fn client_config_comes_from_config_json_keys() {
+        let other = serde_json::json!({
+            "auths": {"ghcr.io": {}, "registry.example": {}},
+            "credHelpers": {"123.dkr.ecr.eu-west-1.amazonaws.com": "ecr-login"},
+            "plugins": {},
+        });
+        let config = ClientConfig::from_parts(
+            Some("desktop".to_owned()),
+            Some("default".to_owned()),
+            other.as_object().unwrap(),
+        );
+        assert_eq!(config.registries, ["ghcr.io", "registry.example"]);
+        assert_eq!(
+            config.cred_helpers["123.dkr.ecr.eu-west-1.amazonaws.com"],
+            "ecr-login",
+        );
+        assert_eq!(config.creds_store.as_deref(), Some("desktop"));
+        assert_eq!(config.current_context.as_deref(), Some("default"));
     }
 }

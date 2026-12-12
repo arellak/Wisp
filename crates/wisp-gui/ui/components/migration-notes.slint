@@ -1,0 +1,60 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { MigrationNote, MigrationNoteAction } from "../globals/migration.slint";
+import { Button } from "button.slint";
+import { CodeBlock } from "code-block.slint";
+
+component MigrationNoteItem inherits VerticalLayout {
+    in property <MigrationNote> note;
+    callback action(action: MigrationNoteAction);
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.note.title;
+    accessible-description: root.note.text;
+
+    Text {
+        text: root.note.title;
+        color: Theme.fg;
+        font-size: Theme.font-size-m;
+        font-weight: Theme.weight-semibold;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        text: root.note.text;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+    if root.note.command != "": CodeBlock {
+        text: root.note.command;
+        label: root.note.title;
+    }
+    if root.note.action != MigrationNoteAction.none: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: root.note.action-label;
+            kind: ButtonKind.secondary;
+            clicked => {
+                root.action(root.note.action);
+            }
+        }
+    }
+}
+
+export component MigrationNotes inherits VerticalLayout {
+    in property <[MigrationNote]> notes;
+    callback action(action: MigrationNoteAction);
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Next steps";
+
+    for note in root.notes: MigrationNoteItem {
+        note: note;
+        action(action) => {
+            root.action(action);
+        }
+    }
+}

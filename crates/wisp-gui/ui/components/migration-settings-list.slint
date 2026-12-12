@@ -1,0 +1,51 @@
+import { Theme } from "../theme.slint";
+import { MigrationSetting } from "../globals/migration.slint";
+import { StatusBadge } from "status-badge.slint";
+
+component MigrationSettingRow inherits HorizontalLayout {
+    in property <MigrationSetting> item;
+
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.key + ": " + root.item.outcome;
+    accessible-description: root.item.detail;
+
+    VerticalLayout {
+        width: 96px;
+        alignment: start;
+        StatusBadge {
+            text: root.item.outcome;
+            tone: root.item.tone;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.item.key;
+            color: Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.item.source + (root.item.detail != "" ? ": " + root.item.detail : "");
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component MigrationSettingsList inherits VerticalLayout {
+    in property <[MigrationSetting]> items;
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Docker Desktop settings";
+
+    for item in root.items: MigrationSettingRow {
+        item: item;
+    }
+}

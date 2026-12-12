@@ -1,0 +1,86 @@
+import { StatusTone } from "../theme.slint";
+import { KeyValue } from "../types.slint";
+
+export enum MigrationStep { detecting, unavailable, review, running, finished }
+
+export enum MigrationBlock { none, desktop, wisp, state, refused }
+
+export enum MigrationNoteAction { none, use-context }
+
+export struct MigrationItem {
+    name: string,
+    detail: string,
+    reason: string,
+    selectable: bool,
+    selected: bool,
+    tone: StatusTone,
+}
+
+export struct MigrationProgress {
+    kind: string,
+    name: string,
+    state: string,
+    detail: string,
+    fraction: float,
+    active: bool,
+    tone: StatusTone,
+}
+
+export struct MigrationSetting {
+    key: string,
+    source: string,
+    outcome: string,
+    detail: string,
+    tone: StatusTone,
+}
+
+export struct MigrationNote {
+    title: string,
+    text: string,
+    command: string,
+    action: MigrationNoteAction,
+    action-label: string,
+}
+
+export struct MigrationSummary {
+    title: string,
+    detail: string,
+    tone: StatusTone,
+}
+
+export global MigrationData {
+    in property <bool> offer;
+    in property <MigrationStep> step;
+    in property <MigrationBlock> block;
+    in property <MigrationSummary> blocked;
+    in property <[KeyValue]> found;
+    in property <[MigrationItem]> images;
+    in property <[MigrationItem]> volumes;
+    in property <string> image-count;
+    in property <string> volume-count;
+    in property <[MigrationItem]> containers;
+    in property <string> container-count;
+    in property <bool> credentials;
+    in property <bool> switch-credentials;
+    in property <[MigrationSetting]> settings;
+    in property <bool> apply-settings;
+    in property <bool> settings-apply-possible;
+    in property <[MigrationSummary]> warnings;
+    in property <MigrationSummary> space;
+    in property <bool> can-start;
+    in property <[MigrationProgress]> progress;
+    in property <MigrationSummary> summary;
+    in property <bool> can-retry;
+    in property <[MigrationNote]> notes;
+    callback open();
+    callback detect(fresh: bool);
+    callback toggle-image(index: int, selected: bool);
+    callback toggle-volume(index: int, selected: bool);
+    callback toggle-container(index: int, selected: bool);
+    callback toggle-credentials(selected: bool);
+    callback toggle-settings(selected: bool);
+    callback start();
+    callback cancel();
+    callback retry();
+    callback note-action(action: MigrationNoteAction);
+}

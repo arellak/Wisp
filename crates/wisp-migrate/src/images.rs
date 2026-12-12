@@ -2,9 +2,12 @@
 //! nothing touches the disk on Windows, and memory stays at a few chunks. Tags are checked on
 //! the target right before the load, because a load moves a tag away from any other image.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use bollard::{
@@ -13,7 +16,9 @@ use bollard::{
 };
 use futures_util::{StreamExt, TryStreamExt};
 
-use crate::{engine::Engine, error::MigrateError, inventory::Image, plan::ImageSkip};
+use crate::{
+    engine::Engine, error::MigrateError, inventory::Image, plan::ImageSkip, stall::Watchdog,
+};
 
 const LOADED_ID: &str = "Loaded image ID: ";
 
@@ -27,6 +32,8 @@ pub struct ImageJob<'a> {
     pub overwrite: bool,
     /// The OCI platform to export from a multi-platform source image.
     pub platform: Option<String>,
+    /// How long the export may send nothing.
+    pub stall: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,13 +156,15 @@ impl ImageJob<'_> {
             names: None,
             platform: self.platform.clone().map(|platform| vec![platform]),
         };
-        let tar = self
-            .source
-            .streams
-            .export_images(&refs, Some(options))
-            .inspect_ok(move |chunk| {
-                counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            });
+        let mut watchdog = Watchdog::new(self.stall);
+        let tar = watchdog.watch(
+            self.source
+                .streams
+                .export_images(&refs, Some(options))
+                .inspect_ok(move |chunk| {
+                    counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                }),
+        );
         let options = ImportImageOptions {
             quiet: true,
             platform: None,
@@ -189,7 +198,17 @@ impl ImageJob<'_> {
                     }
                     None => break,
                 },
-                _ = ticker.tick() => on_bytes(streamed.load(Ordering::Relaxed)),
+                _ = ticker.tick() => {
+                    let bytes = streamed.load(Ordering::Relaxed);
+                    on_bytes(bytes);
+                    if watchdog.stalled(bytes) {
+                        return Err(MigrateError::Stalled {
+                            host: self.source.host().to_string(),
+                            action: format!("exporting image {}", image.display_name()),
+                            seconds: watchdog.limit().as_secs(),
+                        });
+                    }
+                }
             }
         }
         let total = streamed.load(Ordering::Relaxed);
