@@ -126,6 +126,7 @@ const STATUS_MENU_CHARS: usize = 60;
 pub fn menu(state: &EngineState, paused: bool) -> Vec<MenuEntry> {
     let item = |action: Action| MenuEntry::Item {
         id: action.id(),
+        target: None,
         label: action.label().to_owned(),
         enabled: action.enabled(state),
         default: action == Action::Open,

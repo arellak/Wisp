@@ -47,6 +47,43 @@ pub enum ContainerError {
 struct Listed {
     #[serde(rename = "Id")]
     id: String,
+    #[serde(rename = "Names", default)]
+    names: Option<Vec<String>>,
+    #[serde(rename = "State", default)]
+    state: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct RunningContainer {
+    pub name: String,
+    pub id: String,
+}
+
+fn running(list: &[Listed]) -> Vec<RunningContainer> {
+    let mut result: Vec<_> = list
+        .iter()
+        .filter(|c| {
+            c.state == "running" && c.id.len() == 64 && c.id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(|c| {
+            let name = c
+                .names
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|name| name.trim_start_matches('/'))
+                .find(|name| {
+                    !name.is_empty() && !name.contains('/') && !name.contains(char::is_control)
+                })
+                .unwrap_or(&c.id[..12]);
+            RunningContainer {
+                name: name.to_owned(),
+                id: c.id.clone(),
+            }
+        })
+        .collect();
+    result.sort_unstable();
+    result
 }
 
 #[derive(Deserialize)]
@@ -78,6 +115,7 @@ impl RestartPolicy {
 pub struct DockerContainers<H> {
     engine: Arc<H>,
     restart_policies: Mutex<HashMap<String, bool>>,
+    running: tokio::sync::watch::Sender<Vec<RunningContainer>>,
 }
 
 impl<H: EngineHost> DockerContainers<H> {
@@ -85,7 +123,12 @@ impl<H: EngineHost> DockerContainers<H> {
         Self {
             engine,
             restart_policies: Mutex::default(),
+            running: tokio::sync::watch::Sender::new(Vec::new()),
         }
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Vec<RunningContainer>> {
+        self.running.subscribe()
     }
 
     async fn restarts(&self, id: &str) -> Result<bool, ContainerError> {
@@ -116,7 +159,12 @@ impl<H: EngineHost> DockerContainers<H> {
 
 impl<H: EngineHost> ContainerSource for DockerContainers<H> {
     async fn active(&self) -> Result<ActiveContainers, ContainerError> {
-        let listed: Vec<Listed> = self.get("/containers/json").await?;
+        let listed = self.get::<Vec<Listed>>("/containers/json").await;
+        if self.running.receiver_count() > 0 {
+            let next = running(listed.as_deref().unwrap_or_default());
+            self.running.send_replace(next);
+        }
+        let listed = listed?;
         let mut with_restart_policy = 0;
         for container in &listed {
             if self.restarts(&container.id).await? {
@@ -277,6 +325,24 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ContainerError::Status { status: 500, .. }));
+    }
+
+    #[test]
+    fn tray_only_lists_running_containers_with_full_ids() {
+        let list: Vec<Listed> = serde_json::from_value(serde_json::json!([
+            {"Id": "a".repeat(64), "Names": ["/db"], "State": "running"},
+            {"Id": "b".repeat(64), "Names": ["/a"], "State": "paused"},
+            {"Id": "c".repeat(64), "Names": ["/db/link", "/api"], "State": "running"},
+            {"Id": "--help", "State": "running"},
+            {"Id": "f".repeat(64), "State": "running", "Names": null},
+        ]))
+        .unwrap();
+        let items = running(&list);
+        assert_eq!(
+            items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["api", "db", "ffffffffffff"]
+        );
+        assert_eq!(items[0].id, "c".repeat(64));
     }
 
     #[test]

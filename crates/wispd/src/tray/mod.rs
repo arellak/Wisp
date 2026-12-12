@@ -1,6 +1,7 @@
 //! The tray icon (#44): engine state at a glance, engine control, the way into the GUI, and
 //! notifications for failures, slow starts, OOM kills and (opt-in) idle stops.
 
+mod containers;
 mod icon;
 mod notices;
 mod view;
@@ -25,6 +26,8 @@ use wisp_platform::{
 
 use crate::{gui::OpenGui, idle::IdlePause, resources::EngineMemory};
 
+use crate::containers::RunningContainer;
+pub use containers::ContainerCli;
 pub use notices::{NoticeSettings, Notifier, SLOW_START};
 pub use view::{Action, IconKind};
 
@@ -70,6 +73,8 @@ pub fn model(
 
 /// What the tray follows besides the engine state.
 pub struct TraySources {
+    pub running: watch::Receiver<Vec<RunningContainer>>,
+    pub cli: Option<ContainerCli>,
     pub pause: IdlePause,
     pub idle_stops: watch::Receiver<u64>,
     pub memory: watch::Receiver<Option<EngineMemory>>,
@@ -86,6 +91,8 @@ pub struct TrayController<H, S> {
     notifier: Notifier,
     confirm: Confirm,
     state: EngineState,
+    running: Vec<RunningContainer>,
+    cli: Option<ContainerCli>,
     pause: IdlePause,
     memory: Option<EngineMemory>,
 }
@@ -110,18 +117,24 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             notifier,
             confirm,
             state,
+            running: Vec::new(),
+            cli: None,
             pause: IdlePause::default(),
             memory: None,
         }
     }
 
     fn redraw(&self) {
-        self.shell.update(model(
+        let mut model = model(
             &self.state,
             self.memory,
             self.shell.icon_size(),
             self.pause.deadline().is_some(),
-        ));
+        );
+        if self.state == EngineState::Running && self.cli.is_some() && !self.running.is_empty() {
+            model.menu.insert(3, containers::menu(&self.running));
+        }
+        self.shell.update(model);
     }
 
     fn settings(&self) -> NoticeSettings {
@@ -129,6 +142,9 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     }
 
     pub fn on_state(&mut self, state: &EngineState) {
+        if state != &EngineState::Running {
+            self.running.clear();
+        }
         self.state = state.clone();
         self.redraw();
         if let Some(notice) = self
@@ -159,6 +175,14 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
 
     pub fn on_event(&self, event: TrayEvent) {
         let action = match event {
+            TrayEvent::Target(action, target) => {
+                if self.engine.state() == EngineState::Running
+                    && let Some(cli) = &self.cli
+                {
+                    cli.run(action, &target, &self.running);
+                }
+                None
+            }
             TrayEvent::Activate => Some(Action::Open),
             TrayEvent::Command(id) => Action::from_id(id),
         };
@@ -242,6 +266,8 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         mut sources: TraySources,
     ) {
         let mut states = self.engine.subscribe();
+        self.cli = sources.cli;
+        self.running = sources.running.borrow_and_update().clone();
         self.pause = sources.pause;
         self.memory = *sources.memory.borrow_and_update();
         let current = states.borrow_and_update().clone();
@@ -273,6 +299,13 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                         && let Some(warning) = desktop.observe(&processes)
                     {
                         self.shell.notify(warning);
+                    }
+                }
+                Ok(()) = sources.running.changed() => {
+                    let running = sources.running.borrow_and_update();
+                    if self.state == EngineState::Running && self.running != *running {
+                        self.running.clone_from(&running);
+                        self.redraw();
                     }
                 }
                 Ok(()) = sources.idle_stops.changed() => self.on_idle_stop(),
@@ -606,6 +639,8 @@ mod tests {
         let (memory, memory_updates) = watch::channel(None);
         let bus = wisp_ipc::EventBus::new();
         let sources = TraySources {
+            cli: None,
+            running: watch::channel(Vec::new()).1,
             pause: IdlePause::default(),
             idle_stops,
             memory: memory_updates,
