@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, Timer, V
 use wisp_core::{ByteSize, Config, resources::DEFAULT_MEMORY_MAX_MIN};
 
 use crate::{
-    services::{SettingsRequest, docker::Request},
+    services::{ConfigChange, SettingsRequest, docker::Request},
     state::{bindings::Requests, dashboard, store::theme_preference},
     ui::{
         self, AppWindow, ApplyState, EditableEntry, LockedEntry, RestartNotice, SettingKey,
@@ -333,16 +333,16 @@ fn update(app: &AppWindow, change: impl FnOnce(&mut SettingsModel) -> bool) {
 fn submit(
     app: &AppWindow,
     requests: &Requests,
-    build: impl FnOnce(&mut SettingsModel) -> Option<Config>,
+    build: impl FnOnce(&mut SettingsModel) -> Option<ConfigChange>,
 ) {
-    let config = with(app, |store| {
-        let config = build(&mut store.model.borrow_mut());
+    let change = with(app, |store| {
+        let change = build(&mut store.model.borrow_mut());
         render(app, store);
-        config
+        change
     })
     .flatten();
-    if let Some(config) = config {
-        requests(Request::Settings(SettingsRequest::Apply(Box::new(config))));
+    if let Some(change) = change {
+        requests(Request::Settings(SettingsRequest::Apply(Box::new(change))));
     }
 }
 
@@ -476,7 +476,7 @@ fn toast(app: &AppWindow, tone: StatusTone, title: &str, message: &str) {
 pub fn applied(app: &AppWindow, config: &Config) {
     show_config(app, config);
     let verdict = with(app, |store| {
-        let verdict = store.model.borrow_mut().applied(config.clone()).clone();
+        let verdict = store.model.borrow_mut().applied(config.clone());
         render(app, store);
         render_startup(app, store);
         verdict

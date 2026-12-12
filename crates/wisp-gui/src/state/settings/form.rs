@@ -204,6 +204,48 @@ impl Draft {
         daemon::set_firewall_backend(&mut self.daemon, target);
     }
 
+    /// The values edited since `since`, on top of `onto`; every other value comes from `onto`.
+    pub fn rebase(&self, since: &Self, onto: &Self) -> Self {
+        let mut draft = onto.clone();
+        macro_rules! keep_edited {
+            ($($name:ident),+ $(,)?) => {
+                let Self { $($name: _),+ } = self;
+                $(
+                    if self.$name != since.$name {
+                        draft.$name = self.$name.clone();
+                    }
+                )+
+            };
+        }
+        keep_edited!(
+            start_at_login,
+            theme,
+            notifications,
+            tray,
+            notify_idle_stop,
+            update_check,
+            update_channel,
+            lazy_start,
+            engine_at_login,
+            keep_running,
+            idle_timeout,
+            start_timeout,
+            transport,
+            memory_max,
+            memory_high,
+            swap_max,
+            cpus,
+            reclaim,
+            manage_context,
+            default_pipe,
+            host_internal,
+            file_events,
+            daemon,
+            saved_firewall,
+        );
+        draft
+    }
+
     /// Applies one edit; `false` when the edit does not fit the field.
     pub fn edit(&mut self, edit: Edit) -> bool {
         match edit {

@@ -31,6 +31,7 @@ use crate::{
     state::{
         Connection, Offline, OfflineReason,
         resources::{Change, FeedStatus},
+        settings::field,
         window,
     },
 };
@@ -59,10 +60,27 @@ impl EngineAction {
     }
 }
 
+/// A config the Settings page saves. With a `base`, only the fields edited since `base` are
+/// written over what wispd has then, so changes from other clients survive.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConfigChange {
+    pub base: Option<Config>,
+    pub edited: Config,
+}
+
+impl ConfigChange {
+    pub fn onto(&self, current: &Config) -> Config {
+        match &self.base {
+            Some(base) => field::rebase(base, &self.edited, current),
+            None => self.edited.clone(),
+        }
+    }
+}
+
 /// What the Settings page asks of wispd.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsRequest {
-    Apply(Box<Config>),
+    Apply(Box<ConfigChange>),
     RestartEngine,
 }
 
@@ -110,7 +128,7 @@ pub enum Command {
         confirmation: String,
     },
     /// Save the Settings page's config with `set_config`.
-    ApplyConfig(Box<Config>),
+    ApplyConfig(Box<ConfigChange>),
     Update(UpdateCommand),
     SaveWindow {
         geometry: WindowGeometry,
@@ -363,7 +381,7 @@ async fn session(
                 Some(Command::EraseEngine { reinstall, confirmation }) => {
                     spawn_erase(client.clone(), sink.clone(), reinstall, confirmation);
                 }
-                Some(Command::ApplyConfig(config)) => spawn_apply(client.clone(), *config, sink.clone()),
+                Some(Command::ApplyConfig(change)) => spawn_apply(client.clone(), *change, sink.clone()),
                 Some(Command::Update(command)) => spawn_update(client.clone(), command, sink.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
@@ -596,10 +614,18 @@ fn spawn_reset(client: Arc<Client>, sink: Sink) {
     });
 }
 
-fn spawn_apply(client: Arc<Client>, config: Config, sink: Sink) {
+fn spawn_apply(client: Arc<Client>, change: ConfigChange, sink: Sink) {
     tokio::spawn(async move {
-        let update = match client.set_config(config.clone()).await {
-            Ok(()) => {
+        let save = async {
+            let config = match change.base {
+                Some(_) => change.onto(&client.get_config().await?),
+                None => change.edited,
+            };
+            client.set_config(config.clone()).await?;
+            Ok::<_, ClientError>(config)
+        };
+        let update = match save.await {
+            Ok(config) => {
                 info!("saved the settings");
                 SettingsUpdate::Applied(Box::new(config))
             }

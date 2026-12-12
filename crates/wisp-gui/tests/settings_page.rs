@@ -18,7 +18,7 @@ fn applied(recorded: &Recorded) -> wisp_core::Config {
     let mut sent = recorded.take();
     assert_eq!(sent.len(), 1, "{sent:?}");
     match sent.pop() {
-        Some(Request::Settings(SettingsRequest::Apply(config))) => *config,
+        Some(Request::Settings(SettingsRequest::Apply(change))) => change.edited,
         other => panic!("expected an apply, got {other:?}"),
     }
 }
@@ -119,6 +119,19 @@ fn settings_and_about_pages_edit_apply_and_show_the_notices() {
     assert!(restart.engine);
     assert!(restart.engine_text.contains("Transport"));
     check(&render(&window), "settings-restart", snapshots.as_deref());
+
+    data.invoke_toggled(SettingKey::Notifications, false);
+    data.invoke_apply();
+    let live = applied(&recorded);
+    assert!(!live.general.notifications);
+    store::apply(
+        &app,
+        &context,
+        Update::Settings(SettingsUpdate::Applied(Box::new(live))),
+    );
+    let restart = data.get_restart();
+    assert!(restart.engine, "a live save keeps the pending restart");
+    assert!(restart.engine_text.contains("Transport"));
 
     data.invoke_restart_engine();
     assert_eq!(
