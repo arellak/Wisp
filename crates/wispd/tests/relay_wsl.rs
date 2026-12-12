@@ -149,9 +149,7 @@ async fn connect(endpoint: &Endpoint) -> Client {
 }
 
 async fn ping_p50(pipe: &str, count: usize) -> Duration {
-    let mut client = ClientOptions::new()
-        .open(format!(r"\\.\pipe\{pipe}"))
-        .unwrap();
+    let mut client = follow_until_ready(pipe).await;
     let mut samples = Vec::with_capacity(count);
     let mut buf = vec![0; 4096];
     for _ in 0..count {
@@ -371,7 +369,12 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     assert!(hello.contains("Hello from Docker!"), "{hello}");
 
     binds_and_streams(docker, transport, integration);
+    check_build_aliases(docker, transport);
+    exec_and_compose(docker);
+    check_transfer(docker, transport, integration);
+}
 
+fn check_build_aliases(docker: &Docker, transport: EngineTransport) {
     let context = tempfile::tempdir().unwrap();
     std::fs::write(
         context.path().join("Dockerfile"),
@@ -404,7 +407,9 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         );
     }
     docker.run(&["rmi", &tag]);
+}
 
+fn check_transfer(docker: &Docker, transport: EngineTransport, integration: bool) {
     let started = Instant::now();
     if !integration {
         let saved = docker
@@ -430,8 +435,9 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         .unwrap();
     assert!(size >= 500e6, "expected at least 500 MB, got {size} bytes");
 
-    exec_and_compose(docker);
-
+    let identity = || docker.run(&["image", "inspect", BIG_IMAGE, "--format", "{{.Id}}"]);
+    let before = identity();
+    assert!(before.trim().starts_with("sha256:"), "{before}");
     let archive = tempfile::tempdir().unwrap();
     let tar = archive.path().join("big.tar");
     let tar = tar.to_str().unwrap();
@@ -443,6 +449,7 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     let loaded = docker.run(&["load", "-i", tar]);
     let load = started.elapsed();
     assert!(loaded.contains(BIG_IMAGE), "{loaded}");
+    assert_eq!(identity(), before, "loaded image differs from the original");
     eprintln!(
         "[{transport:?}] docker save -o {saved:?} ({:.0} MB/s), docker load {load:?} ({:.0} MB/s)",
         size / 1e6 / saved.as_secs_f64(),
@@ -731,23 +738,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
 
     let docker = Docker::new(&pipe);
-    if let Some(data) = rootfs {
-        tokio::task::block_in_place(|| {
-            docker.run_with_input(&["import", "-", "alpine:latest"], Some(&data));
-            binds_and_streams(&docker, EngineTransport::Hvsocket, true);
-            exec_and_compose(&docker);
-        });
-        client.shutdown().await.unwrap();
-        return;
-    }
-    if integration {
-        let listing = tokio::task::block_in_place(|| {
-            docker.run(&["run", "--rm", "alpine", "cat", "/etc/hosts"])
-        });
-        assert_eq!(
-            mapped_host(&listing, "host.docker.internal"),
-            mapped_host(&listing, "gateway.docker.internal"),
-        );
+    if integration || rootfs.is_some() {
         let mut requests = tokio::task::JoinSet::new();
         for _ in 0..4 {
             let pipe = pipe.clone();
@@ -760,6 +751,29 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         })
         .await
         .unwrap();
+    }
+    if let Some(data) = rootfs {
+        tokio::task::block_in_place(|| {
+            docker.run_with_input(&["import", "-", "alpine:latest"], Some(&data));
+            binds_and_streams(&docker, EngineTransport::Hvsocket, true);
+            exec_and_compose(&docker);
+            check_build_aliases(&docker, EngineTransport::Hvsocket);
+            if std::env::var("WISP_TEST_OFFLINE_TRANSFER").as_deref() == Ok("1") {
+                build_big_image(&docker, true);
+                check_transfer(&docker, EngineTransport::Hvsocket, true);
+            }
+        });
+        client.shutdown().await.unwrap();
+        return;
+    }
+    if integration {
+        let listing = tokio::task::block_in_place(|| {
+            docker.run(&["run", "--rm", "alpine", "cat", "/etc/hosts"])
+        });
+        assert_eq!(
+            mapped_host(&listing, "host.docker.internal"),
+            mapped_host(&listing, "gateway.docker.internal"),
+        );
         if let Ok(mode) = std::env::var("WISP_TEST_PORT_MATRIX") {
             ports::check(&docker, &mode).await;
         } else {
