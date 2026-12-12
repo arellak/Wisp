@@ -24,21 +24,25 @@ pub const MAX_LINE_LEN: usize = 16 * 1024;
 pub struct Logger {
     tx: mpsc::Sender<LogLine>,
     dropped: Arc<AtomicU64>,
-    echo: bool,
+    stderr_only: bool,
 }
 
 impl Logger {
-    /// With `echo`, the agent's own lines also go to stderr.
-    pub fn new(echo: bool) -> (Self, mpsc::Receiver<LogLine>) {
+    pub fn new(stderr_only: bool) -> (Self, mpsc::Receiver<LogLine>) {
         let (tx, rx) = mpsc::channel(QUEUE);
         (
             Self {
                 tx,
                 dropped: Arc::default(),
-                echo,
+                stderr_only,
             },
             rx,
         )
+    }
+
+    /// Switch before cloning the logger for the engine and its workers.
+    pub fn control_ready(&mut self) {
+        self.stderr_only = false;
     }
 
     pub fn forward(&self, line: LogLine) {
@@ -65,9 +69,13 @@ impl Logger {
     }
 
     pub fn log(&self, level: LogLevel, message: impl Into<String>) {
-        let message = message.into();
-        if self.echo {
-            eprintln!("wisp-agent: {}: {message}", level_name(level));
+        self.log_to(level, message.into(), std::io::stderr());
+    }
+
+    fn log_to(&self, level: LogLevel, message: String, mut stderr: impl std::io::Write) {
+        if self.stderr_only {
+            let _ = writeln!(stderr, "wisp-agent: {}: {message}", level_name(level));
+            return;
         }
         self.forward(LogLine {
             source: LogSource::Agent,
@@ -134,6 +142,28 @@ fn level_name(level: LogLevel) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_logs_use_exactly_one_destination_across_startup() {
+        let (mut logger, mut logs) = Logger::new(true);
+        let mut stderr = Vec::new();
+        logger.log_to(LogLevel::Error, "startup failed".into(), &mut stderr);
+        assert_eq!(stderr, b"wisp-agent: error: startup failed\n");
+        assert!(logs.try_recv().is_err());
+
+        logger.control_ready();
+        stderr.clear();
+        let worker = logger.clone();
+        for level in [LogLevel::Info, LogLevel::Warn, LogLevel::Error] {
+            worker.log_to(level, "engine message".into(), &mut stderr);
+            let line = logs.try_recv().unwrap();
+            assert_eq!(line.source, LogSource::Agent);
+            assert_eq!(line.level, level);
+            assert_eq!(line.message, "engine message");
+            assert!(logs.try_recv().is_err());
+            assert!(stderr.is_empty());
+        }
+    }
 
     async fn forwarded(input: &[u8]) -> Vec<LogLine> {
         let (logger, mut rx) = Logger::new(false);
