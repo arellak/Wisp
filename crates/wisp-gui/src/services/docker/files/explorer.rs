@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Read},
     path::PathBuf,
+    sync::{Mutex, PoisonError},
 };
 use tempfile::TempDir;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -34,6 +35,33 @@ impl Drop for Snapshot {
             permissions.set_readonly(false);
             let _ = std::fs::set_permissions(path, permissions);
         }
+    }
+}
+
+/// The snapshot Explorer shows, kept until the next one replaces it or the app closes.
+#[derive(Default)]
+pub struct Shown(Mutex<Slot>);
+
+#[derive(Default)]
+struct Slot {
+    snapshot: Option<Snapshot>,
+    released: bool,
+}
+
+impl Shown {
+    pub fn replace(&self, snapshot: Snapshot) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !slot.released {
+            slot.snapshot = Some(snapshot);
+        }
+    }
+
+    /// Deletes the last snapshot before the app exits; one that arrives later is deleted at
+    /// once. A file Explorer still holds open stays behind.
+    pub fn release(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.released = true;
+        slot.snapshot = None;
     }
 }
 
@@ -126,6 +154,42 @@ mod tests {
         drop(zip);
         drop(snapshot);
         assert!(!path.exists());
+    }
+
+    fn one_file() -> Snapshot {
+        let mut tar = tar::Builder::new(Vec::new());
+        append(&mut tar, "file.txt", tar::EntryType::Regular, b"value");
+        build(tar.into_inner().unwrap().as_slice()).unwrap()
+    }
+
+    #[test]
+    fn release_deletes_the_shown_snapshot_and_leaves_other_folders() {
+        let other = tempfile::Builder::new()
+            .prefix("Wisp-Explorer-")
+            .tempdir()
+            .unwrap();
+        let shown = Shown::default();
+        let first = one_file();
+        let first_path = first.path();
+        shown.replace(first);
+        let second = one_file();
+        let second_path = second.path();
+        shown.replace(second);
+        assert!(!first_path.exists(), "the next snapshot replaces the last");
+        assert!(second_path.exists());
+
+        shown.release();
+        assert!(!second_path.exists());
+        assert!(!second_path.parent().unwrap().exists());
+        assert!(other.path().exists(), "another session's folder stays");
+
+        let late = one_file();
+        let late_path = late.path();
+        shown.replace(late);
+        assert!(
+            !late_path.exists(),
+            "a snapshot finished after release is not kept",
+        );
     }
 
     #[test]

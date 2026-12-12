@@ -26,7 +26,7 @@ use crate::{
         compose::{self, ComposeCli, ComposeCommand, ComposeOptions, TokioRunner},
         docker::{
             self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
-            DetailOptions, FeedOptions, Hooks, Request,
+            DetailOptions, FeedOptions, Hooks, Request, files::explorer::Shown,
         },
         folder, ipc,
         migration::{self as migration_service, MigrationCommand, MigrationOptions},
@@ -137,6 +137,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let registries = crate::state::registry::bind(&app);
     let tty = crate::state::terminal::bind(&app);
     let files = crate::state::files::bind(&app, context.downloads_dir.clone());
+    let explorer = Arc::new(Shown::default());
     let closing = watch_close(&app);
     start_migration(&app, &options, &endpoint);
 
@@ -161,6 +162,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             registries,
             detail: detail_commands,
             files,
+            explorer: explorer.clone(),
             tty,
             compose: compose_commands,
             troubleshoot: troubleshoot_commands,
@@ -181,7 +183,9 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         folders,
     );
 
-    app.run()?;
+    let ran = app.run();
+    explorer.release();
+    ran?;
 
     if let Some(geometry) = closing.get()
         && config.ui.window != Some(geometry)
@@ -281,6 +285,7 @@ struct Channels {
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     files: UnboundedReceiver<crate::state::files::Job>,
+    explorer: Arc<Shown>,
     tty: tokio::sync::mpsc::Receiver<docker::tty::Attach>,
     compose: UnboundedReceiver<ComposeCommand>,
     troubleshoot: UnboundedReceiver<TroubleshootCommand>,
@@ -339,6 +344,7 @@ fn spawn_services(
         requests,
         detail,
         files,
+        explorer,
         tty,
         compose: compose_commands,
         troubleshoot: troubleshoot_commands,
@@ -365,7 +371,7 @@ fn spawn_services(
                 };
                 let actions = actions(api.clone(), requests, running.clone(), sink.clone(), hooks);
                 let tty = docker::tty::run(api.clone(), tty);
-                let files = crate::state::files::run(api.clone(), files);
+                let files = crate::state::files::run(api.clone(), files, explorer);
                 let details = {
                     let (api, running, sink) = (api.clone(), running.clone(), sink.clone());
                     async move {
