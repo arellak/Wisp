@@ -28,6 +28,9 @@ The longer standalone relay benchmark still runs both transports and a 1 GiB ima
 
 The runner creates a separate random directory and distro name per case. Each test
 signals completion in its scratch directory so an empty test filter cannot pass.
+The relay fixture puts its daemon and each Docker CLI invocation in a private Windows
+job. Closing the job on timeout or test process exit stops descendants too, including
+plugins holding redirected pipes. The interactive CLI still inherits the console.
 The outer runner checks for its own registration after the test process exits, including
 on failure or Ctrl+C. Cleanup errors report the exact name and path. Never unregister
 another run's distro. Record the integration step time separately from compilation and

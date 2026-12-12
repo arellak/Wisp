@@ -25,6 +25,7 @@ use tokio::{
 };
 use wisp_core::{EngineState, config::EngineTransport};
 use wisp_ipc::{Client, Endpoint, PeerInfo};
+use wisp_platform::wsl::KillOnCloseJob;
 
 const TARBALL_ENV: &str = "WISP_TEST_DISTRO_TARBALL";
 const CONFIG: &str = "[resources]\nmemory_max = \"2GiB\"\n";
@@ -32,12 +33,13 @@ const BIG_IMAGE: &str = "wisp-test-relay-big:latest";
 
 struct Guard {
     child: Child,
+    job: Option<KillOnCloseJob>,
     distro: String,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.job.take());
         let _ = self.child.wait();
         let result = cleanup_distro(
             || {
@@ -151,13 +153,7 @@ impl Docker {
         if input.is_some() {
             cmd.stdin(Stdio::piped());
         }
-        let mut child = cmd.spawn().unwrap();
-        if let Some(input) = input {
-            use std::io::Write;
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(input).unwrap();
-        }
-        let output = wait(child, Duration::from_secs(600));
+        let output = wait_with_input(cmd, input, Duration::from_secs(600)).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(
             output.status.success(),
@@ -168,21 +164,102 @@ impl Docker {
     }
 }
 
-fn wait(child: Child, limit: Duration) -> Output {
-    let id = child.id();
+fn wait(command: Command, limit: Duration) -> Output {
+    wait_with_input(command, None, limit).unwrap()
+}
+
+fn wait_with_input(
+    command: Command,
+    input: Option<&[u8]>,
+    limit: Duration,
+) -> std::io::Result<Output> {
+    let (mut child, job) = KillOnCloseJob::spawn(command)?;
     let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = done.send(child.wait_with_output());
-    });
-    match finished.recv_timeout(limit) {
-        Ok(output) => output.unwrap(),
-        Err(_) => {
-            let _ = Command::new("taskkill")
-                .args(["/F", "/PID", &id.to_string()])
-                .status();
-            panic!("a docker command did not finish within {limit:?}");
+    std::thread::scope(|scope| {
+        // A client can fill stdout before it has consumed all of stdin.
+        let writer = input.map(|bytes| {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            scope.spawn(move || stdin.write_all(bytes))
+        });
+        scope.spawn(move || {
+            let _ = done.send(child.wait_with_output());
+        });
+        let result = finished.recv_timeout(limit);
+        // Close before joining the reader. A plugin can outlive docker.exe and
+        // hold its output pipes open, even when the direct child has exited.
+        drop(job);
+        match result {
+            Ok(output) => {
+                if let Some(writer) = writer {
+                    writer.join().unwrap()?;
+                }
+                output
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("a docker command did not finish within {limit:?}"),
+            )),
+            Err(_) => Err(std::io::Error::other("docker output reader stopped")),
+        }
+    })
+}
+
+#[test]
+fn relay_timeout_closes_output_held_by_a_grandchild() {
+    // Re-enter this test in two child processes so the direct process can
+    // exit while a helper still owns the redirected stdout and stderr.
+    const ROLE: &str = "WISP_TEST_RELAY_JOB_ROLE";
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args([
+        "relay_timeout_closes_output_held_by_a_grandchild",
+        "--nocapture",
+    ]);
+    match std::env::var(ROLE).as_deref() {
+        Ok("helper") => {
+            std::fs::File::create_new("ready").unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        Ok("client") => {
+            // The outer job is responsible for this helper after the client exits.
+            drop(command.env(ROLE, "helper").spawn().unwrap());
+            std::fs::File::create_new("started").unwrap();
+        }
+        _ => {
+            let home = tempfile::tempdir().unwrap();
+            command
+                .current_dir(home.path())
+                .env("WISP_HOME", home.path())
+                .env(ROLE, "client")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let started = Instant::now();
+            let error = wait_with_input(command, None, Duration::from_secs(3)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            assert!(home.path().join("started").is_file());
+            assert!(home.path().join("ready").is_file());
+            assert!(started.elapsed() < Duration::from_secs(15));
         }
     }
+}
+
+#[test]
+fn relay_client_keeps_redirected_input_and_output() {
+    let mut command = Command::new("sort.exe");
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = wait_with_input(command, Some(b"z\r\na\r\n"), Duration::from_secs(10)).unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["a", "z"],
+    );
 }
 
 async fn connect(endpoint: &Endpoint) -> Client {
@@ -340,12 +417,13 @@ fn binds_and_streams(docker: &Docker, transport: EngineTransport, integration: b
         "-c",
         "while :; do echo tick; sleep 0.2; done",
     ]);
-    let mut follow = docker.command(&["logs", "-f", &name]).spawn().unwrap();
+    let (mut follow, follow_job) =
+        KillOnCloseJob::spawn(docker.command(&["logs", "-f", &name])).unwrap();
     let mut lines = std::io::BufRead::lines(std::io::BufReader::new(follow.stdout.take().unwrap()));
     for _ in 0..3 {
         assert_eq!(lines.next().unwrap().unwrap(), "tick");
     }
-    follow.kill().unwrap();
+    drop(follow_job);
     follow.wait().unwrap();
     let listed = docker.run(&[
         "ps",
@@ -460,11 +538,8 @@ fn check_build_aliases(docker: &Docker, transport: EngineTransport) {
 fn check_transfer(docker: &Docker, transport: EngineTransport, integration: bool) {
     let started = Instant::now();
     if !integration {
-        let saved = docker
-            .command(&["save", BIG_IMAGE])
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut saved = docker.command(&["save", BIG_IMAGE]);
+        saved.stdout(Stdio::null());
         let output = wait(saved, Duration::from_secs(600));
         assert!(
             output.status.success(),
@@ -580,12 +655,9 @@ async fn check_host_http(docker: &Docker, port: u16) {
         let url = format!("http://{alias}:{}/wisp-check/{alias}", bound.port());
         let output = tokio::task::block_in_place(|| {
             wait(
-                docker
-                    .command(&[
-                        "run", "--rm", "alpine", "wget", "-Y", "off", "-T", "10", "-qO-", &url,
-                    ])
-                    .spawn()
-                    .unwrap(),
+                docker.command(&[
+                    "run", "--rm", "alpine", "wget", "-Y", "off", "-T", "10", "-qO-", &url,
+                ]),
                 Duration::from_secs(25),
             )
         });
@@ -786,7 +858,8 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             .await
             .unwrap(),
     );
-    let child = Command::new(env!("CARGO_BIN_EXE_wispd"))
+    let mut daemon = Command::new(env!("CARGO_BIN_EXE_wispd"));
+    daemon
         .args(login.then_some("--background"))
         .args(["--endpoint", &name])
         .env_remove("WISP_AUTOSTART_NAME")
@@ -797,10 +870,13 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         .env("WISP_LOG", "info,wisp_agent=warn")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let guard = Guard { child, distro };
+        .stderr(Stdio::inherit());
+    let (child, job) = KillOnCloseJob::spawn(daemon).unwrap();
+    let guard = Guard {
+        child,
+        job: Some(job),
+        distro,
+    };
     let client = connect(&endpoint).await;
 
     let mut probe = follow_until_ready(&pipe).await;

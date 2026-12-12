@@ -44,7 +44,26 @@ unsafe impl Send for KillOnCloseJob {}
 unsafe impl Sync for KillOnCloseJob {}
 
 impl KillOnCloseJob {
-    pub fn new() -> io::Result<Self> {
+    /// Starts a synchronous command and its descendants in a private job. Keep
+    /// the returned job alive until the process tree is no longer needed.
+    pub fn spawn(mut command: std::process::Command) -> io::Result<(std::process::Child, Self)> {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+
+        let job = Self::new()?;
+        // Preserve the console and inherited handles for interactive Docker sessions.
+        let mut child = command.creation_flags(CREATE_SUSPENDED.0).spawn()?;
+        if let Err(error) = job
+            .assign(child.as_raw_handle())
+            .and_then(|()| resume_process(child.id()))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok((child, job))
+    }
+
+    fn new() -> io::Result<Self> {
         let job = Self(unsafe { CreateJobObjectW(None, PCWSTR::null()) }?);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -59,7 +78,7 @@ impl KillOnCloseJob {
         Ok(job)
     }
 
-    pub fn assign(&self, process: RawHandle) -> io::Result<()> {
+    fn assign(&self, process: RawHandle) -> io::Result<()> {
         unsafe { AssignProcessToJobObject(self.0, HANDLE(process)) }?;
         Ok(())
     }

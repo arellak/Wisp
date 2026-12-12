@@ -53,14 +53,13 @@ fn verified(record: &str) -> bool {
 
 pub(super) fn run(docker: &Docker) {
     let name = format!("wisp-test-console-{}", std::process::id());
-    let child = docker
-        .command(&["run", "--name", &name, "-it", "alpine", "sh", "-c", SESSION])
+    let mut command =
+        docker.command(&["run", "--name", &name, "-it", "alpine", "sh", "-c", SESSION]);
+    command
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let output = wait(child, Duration::from_secs(180));
+        .stderr(Stdio::inherit());
+    let output = wait(command, Duration::from_secs(180));
     assert!(
         output.status.success(),
         "docker run returned {}",
