@@ -20,7 +20,11 @@ Update [CLI pins](../cli/arm64.toml) and [distro pins](../distro/arm64.toml) tog
 
 Run `cargo test -p xtask arm64_archive_machines -- --ignored --nocapture` to check the pinned Linux archives. The test verifies their SHA256 digests, then reads the ELF headers in the archives without extracting or running the programs.
 
-On 2026-12-12 the x64 Windows trial passed both the CLI fetch and the archive test. The four Windows PE files were ARM64 (Docker CLI 29.10.2, Compose 5.8.1, Buildx 0.39.1 and wincred 0.9.14). Alpine 3.25.0 BusyBox and all eight selected Moby 29.10.2 binaries were little-endian AArch64 ELF64. The trial did not build the agent, install an MSI or boot an ARM64 distro.
+On 2026-12-12 the x64 Windows trial passed both the CLI fetch and the archive test. The four Windows PE files were ARM64 (Docker CLI 29.10.2, Compose 5.8.1, Buildx 0.39.1 and wincred 0.9.14). Alpine 3.25.0 BusyBox and all eight selected Moby 29.10.2 binaries were little-endian AArch64 ELF64. The archive test does not run these binaries.
+
+With Zig, cargo-zigbuild and the matching `aarch64-unknown-linux-musl` Rust target available, run `cargo test -p xtask arm64_agent_binary -- --ignored --nocapture`. This uses the distro builder's release-agent profile without importing a distro. It checks the AArch64 ELF header, a complete program header table, executable file data and absence of an ELF interpreter. It also checks that the x64 packaging path rejects this binary.
+
+A Windows x64 cross-build of `c5e9617` with Rust 1.100.1 passed on 2026-12-12. The agent was 1,386,168 bytes with SHA256 `17ef542630df98f9abc1f1568d21603c5f6a1e8552f5a7e0b515fee1c328a0bc`. This digest identifies that trial only. Record a fresh digest for each release candidate. No ARM64 agent was executed and no MSI was installed.
 
 ## Hardware acceptance still required
 

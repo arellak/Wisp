@@ -17,7 +17,12 @@ const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const EM_X86_64: u16 = 0x3e;
 const EM_AARCH64: u16 = 0xb7;
+const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
+const PHDR_LEN: usize = 56;
+const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
+const PF_X: u32 = 1;
 
 pub fn check_static(arch: Arch, elf: &[u8]) -> anyhow::Result<()> {
     ensure!(
@@ -36,19 +41,41 @@ pub fn check_static(arch: Arch, elf: &[u8]) -> anyhow::Result<()> {
         "built for ELF machine {machine:#x}, expected {}",
         arch.linux(),
     );
+    let kind = u16::from_le_bytes(field(elf, 16)?);
+    ensure!(
+        matches!(kind, ET_EXEC | ET_DYN),
+        "not an executable ELF image",
+    );
     let table = usize::try_from(u64::from_le_bytes(field(elf, 32)?))?;
     let entry_len = usize::from(u16::from_le_bytes(field(elf, 54)?));
     let entries = usize::from(u16::from_le_bytes(field(elf, 56)?));
-    for index in 0..entries {
-        let offset = index
-            .checked_mul(entry_len)
-            .and_then(|o| o.checked_add(table))
-            .context("program header table is out of range")?;
+    ensure!(
+        table >= ELF_HEADER_LEN && entry_len == PHDR_LEN && entries > 0,
+        "missing or invalid ELF64 program header table",
+    );
+    let headers = elf
+        .get(table..)
+        .and_then(|bytes| bytes.get(..entries * PHDR_LEN))
+        .context("truncated ELF64 program header table")?;
+    let mut executable = false;
+    for header in headers.as_chunks::<PHDR_LEN>().0 {
+        let segment = u32::from_le_bytes(field(header, 0)?);
         ensure!(
-            u32::from_le_bytes(field(elf, offset)?) != PT_INTERP,
+            segment != PT_INTERP,
             "dynamically linked (has an ELF interpreter); wisp-agent must be a static musl binary",
         );
+        if segment == PT_LOAD {
+            let flags = u32::from_le_bytes(field(header, 4)?);
+            let start = usize::try_from(u64::from_le_bytes(field(header, 8)?))?;
+            let size = usize::try_from(u64::from_le_bytes(field(header, 32)?))?;
+            ensure!(
+                start.checked_add(size).is_some_and(|end| end <= elf.len()),
+                "truncated ELF load segment",
+            );
+            executable |= flags & PF_X != 0 && size != 0;
+        }
     }
+    ensure!(executable, "no executable ELF load segment");
     Ok(())
 }
 
@@ -137,13 +164,13 @@ mod tests {
     use super::*;
 
     const PHDR_OFFSET: usize = ELF_HEADER_LEN;
-    const PHDR_LEN: usize = 56;
 
     fn elf(class: u8, machine: u16, program_headers: &[u32]) -> Vec<u8> {
         let mut bytes = vec![0; PHDR_OFFSET + PHDR_LEN * program_headers.len()];
         bytes[..4].copy_from_slice(b"\x7fELF");
         bytes[4] = class;
         bytes[5] = ELFDATA2LSB;
+        bytes[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
         bytes[18..20].copy_from_slice(&machine.to_le_bytes());
         bytes[32..40].copy_from_slice(&(PHDR_OFFSET as u64).to_le_bytes());
         bytes[54..56].copy_from_slice(&(PHDR_LEN as u16).to_le_bytes());
@@ -151,6 +178,10 @@ mod tests {
         for (index, p_type) in program_headers.iter().enumerate() {
             let at = PHDR_OFFSET + index * PHDR_LEN;
             bytes[at..at + 4].copy_from_slice(&p_type.to_le_bytes());
+            if *p_type == PT_LOAD {
+                bytes[at + 4..at + 8].copy_from_slice(&PF_X.to_le_bytes());
+                bytes[at + 32..at + 40].copy_from_slice(&1u64.to_le_bytes());
+            }
         }
         bytes
     }
@@ -180,6 +211,42 @@ mod tests {
         let err =
             check_static(Arch::X64, &elf(ELFCLASS64, EM_X86_64, &[6, PT_INTERP, 1])).unwrap_err();
         assert!(err.to_string().contains("static"), "{err}");
+    }
+
+    #[test]
+    #[ignore = "requires cargo-zigbuild, Zig and the aarch64-unknown-linux-musl target"]
+    fn arm64_agent_binary() {
+        let path = cross_build(Arch::Arm64).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(check_static(Arch::X64, &bytes).is_err());
+        println!(
+            "ARM64 wisp-agent, {} bytes, SHA256 {}",
+            bytes.len(),
+            crate::download::sha256_file(&path).unwrap(),
+        );
+    }
+
+    #[test]
+    fn arm64_requires_complete_headers_and_a_loadable_segment() {
+        let check = |bytes: &[u8]| assert!(check_static(Arch::Arm64, bytes).is_err());
+        check(&elf(ELFCLASS64, EM_AARCH64, &[]));
+        check(&elf(ELFCLASS64, EM_AARCH64, &[6]));
+        let mut bytes = elf(ELFCLASS64, EM_AARCH64, &[1]);
+        check(&bytes[..PHDR_OFFSET + 4]);
+        bytes[54..56].copy_from_slice(&0u16.to_le_bytes());
+        check(&bytes);
+    }
+
+    #[test]
+    fn executable_data_must_be_present_in_the_file() {
+        let mut bytes = elf(ELFCLASS64, EM_AARCH64, &[PT_LOAD]);
+        bytes[16..18].copy_from_slice(&ET_DYN.to_le_bytes());
+        check_static(Arch::Arm64, &bytes).unwrap();
+        bytes[PHDR_OFFSET + 4] = 0;
+        assert!(check_static(Arch::Arm64, &bytes).is_err());
+        bytes[PHDR_OFFSET + 4] = 1;
+        bytes[PHDR_OFFSET + 8..PHDR_OFFSET + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(check_static(Arch::Arm64, &bytes).is_err());
     }
 
     #[test]
