@@ -8,8 +8,8 @@ use std::{collections::HashMap, fmt};
 use bollard::{
     models::{
         ContainerConfig, ContainerCreateBody, ContainerInspectResponse, EndpointSettings,
-        HostConfig, HostConfigLogConfig, ImageConfig, Mount, MountType, NetworkingConfig,
-        RestartPolicyNameEnum,
+        HostConfig, HostConfigLogConfig, ImageConfig, ImageInspect, Mount, MountType,
+        NetworkingConfig, RestartPolicyNameEnum,
     },
     query_parameters::{CreateContainerOptions, RemoveContainerOptions},
 };
@@ -73,6 +73,11 @@ pub enum ContainerSkip {
     ImageMissing {
         image: String,
     },
+    /// The target's image of that reference is not the one the container was created from.
+    ImageConflict {
+        image: String,
+        id: String,
+    },
     NetworkMissing {
         network: String,
     },
@@ -127,6 +132,11 @@ impl fmt::Display for ContainerSkip {
             Self::ImageMissing { image } => write!(
                 f,
                 "its image {image} is not on Wisp; migrate the image as well",
+            ),
+            Self::ImageConflict { image, id } => write!(
+                f,
+                "Wisp's {image} is another image than the one it was created from ({id}); \
+                 copy image {id} to Wisp, with --overwrite if the tag is taken, and run again",
             ),
             Self::NetworkMissing { network } => write!(
                 f,
@@ -658,27 +668,20 @@ impl ContainerJob<'_> {
         }
         let inspect = self.source.inspect_container(id).await?;
         let image = match inspect.image.as_deref() {
-            Some(image) => self
-                .source
-                .inspect_image(image)
-                .await?
-                .and_then(|image| image.config),
+            Some(image) => self.source.inspect_image(image).await?,
             None => None,
         };
-        let mut spec = match spec(&inspect, image.as_ref()) {
+        let mut spec = match spec(&inspect, image.as_ref().and_then(|i| i.config.as_ref())) {
             Ok(spec) => spec,
             Err(reason) => return Ok(ContainerOutcome::Skipped(reason)),
         };
-        let reference = if spec.image.starts_with("sha256:") {
-            image_id(&spec.image).unwrap_or_else(|| spec.image.clone())
-        } else {
-            spec.image.clone()
+        let reference = match self
+            .target_image(&spec.image, image.as_ref(), image_id)
+            .await?
+        {
+            Ok(reference) => reference,
+            Err(reason) => return Ok(ContainerOutcome::Skipped(reason)),
         };
-        if self.target.inspect_image(&reference).await?.is_none() {
-            return Ok(ContainerOutcome::Skipped(ContainerSkip::ImageMissing {
-                image: spec.image,
-            }));
-        }
         if let Some(network) = spec.network.clone()
             && !self.target.has_network(&network).await?
         {
@@ -702,6 +705,67 @@ impl ContainerJob<'_> {
             name: name.to_owned(),
         })
     }
+
+    /// The reference the copy is created from, which must name the very image the source
+    /// container runs: a tag may point elsewhere on the target (GH-95), or the source may
+    /// have moved it after the container was created.
+    async fn target_image(
+        &self,
+        named: &str,
+        source: Option<&ImageInspect>,
+        image_id: impl Fn(&str) -> Option<String>,
+    ) -> Result<Result<String, ContainerSkip>, MigrateError> {
+        let Some(source_id) = source.and_then(|image| image.id.as_deref()) else {
+            return Ok(Err(ContainerSkip::ImageMissing {
+                image: named.to_owned(),
+            }));
+        };
+        let loaded_as = image_id(source_id);
+        let digests = source
+            .and_then(|image| image.repo_digests.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        let same = |found: &ImageInspect| {
+            let id = found.id.as_deref();
+            id == Some(source_id)
+                || (id.is_some() && id == loaded_as.as_deref())
+                || found
+                    .repo_digests
+                    .iter()
+                    .flatten()
+                    .any(|digest| digests.contains(digest))
+        };
+        let mut taken = false;
+        if !named.starts_with("sha256:")
+            && let Some(found) = self.target.inspect_image(named).await?
+        {
+            if same(&found) {
+                return Ok(Ok(named.to_owned()));
+            }
+            taken = true;
+        }
+        for id in loaded_as.iter().map(String::as_str).chain([source_id]) {
+            if let Some(found) = self.target.inspect_image(id).await?
+                && same(&found)
+            {
+                return Ok(Ok(found.id.unwrap_or_else(|| id.to_owned())));
+            }
+        }
+        Ok(Err(if taken {
+            ContainerSkip::ImageConflict {
+                image: named.to_owned(),
+                id: short_id(source_id),
+            }
+        } else {
+            ContainerSkip::ImageMissing {
+                image: named.to_owned(),
+            }
+        }))
+    }
+}
+
+fn short_id(id: &str) -> String {
+    id.trim_start_matches("sha256:").chars().take(12).collect()
 }
 
 #[cfg(test)]

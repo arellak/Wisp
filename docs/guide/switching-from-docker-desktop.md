@@ -8,7 +8,7 @@
 - **Start Docker Desktop**, with Linux containers. Wisp reads from its running engine on `npipe:////./pipe/dockerDesktopLinuxEngine`.
 - **Install Wisp** ([Getting started](getting-started.md)). `wisp migrate` starts Wisp's engine itself if it is stopped.
 - **Check the destination.** Run `wisp context show` and `docker context ls`. If the `wisp` context is missing, `wisp context use wisp` creates and selects it. The commands below use `--context wisp` when inspecting or changing the new copy.
-- **Check free space.** The copy goes into Wisp's engine disk under `%LOCALAPPDATA%\Wisp`. The plan shows how much space it needs, and the run refuses to start when the drive has too little.
+- **Check free space.** The copy goes into Wisp's engine disk, under `%LOCALAPPDATA%\Wisp` unless `wisp disk move` put it elsewhere. The plan shows how much space it needs, and the run refuses to start when the drive that holds the disk has too little.
 - **Pause heavy work.** Both engines share one WSL VM. In one real run, Docker Desktop stopped answering during a large copy, most likely from memory pressure. A re-run finished the rest (see [Resume after a failure](#resume-after-a-failure)).
 
 ## See the plan first
@@ -159,6 +159,7 @@ A recreated container gets the data of every volume it mounts. Files in its writ
 - **Anonymous volumes.** Many images declare a `VOLUME`, such as `postgres` for `/var/lib/postgresql`, so a container started without `-v` keeps its data in an anonymous volume. When you recreate such a container, its anonymous volumes are copied under the same name, also without `--include-anonymous`, and the plan shows them as `copy <id> <size>, used by <container>`. The copy on Wisp mounts them by name at the same path, so Wisp does not create a new, empty volume for it. Several containers that share one anonymous volume share the copy as well.
 - **A volume that is not copied** makes the container skipped, with the reason, instead of recreating it with empty data: the volume is left out (`--no-volumes`, or `--volume` without its name), a running container uses it (stop that container in Docker Desktop, or pass `--include-in-use`), or it cannot be copied at all (another driver, or a bind or network mount). A volume that already exists on Wisp is mounted as it is; `--overwrite` replaces it first.
 - **A volume whose copy fails** during the run also skips the container. Run `wisp migrate` again.
+- **Its image.** The copy is created from the very image the container runs. When Wisp has the container's tag on another image, or Docker Desktop moved the tag to a newer image after the container was created, the container is skipped with the image's ID, unless Wisp has that image under its ID. Copy that image (`--image <ID>`, with `--overwrite` if Wisp has its tag on another image) and run again.
 
 #### Containers recreated without their data
 

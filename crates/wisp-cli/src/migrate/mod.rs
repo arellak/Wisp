@@ -15,7 +15,7 @@ use anyhow::{Context as _, bail};
 use clap::Args;
 use serde::Serialize;
 use wisp_agent_proto::daemon::ApplyMode;
-use wisp_core::EngineState;
+use wisp_core::{EngineState, Paths};
 use wisp_engine::context::{
     ConfigFile, DockerConfig, SaveOutcome, docker_config_dir, switch_desktop_helper,
     uses_desktop_helper,
@@ -30,6 +30,7 @@ use wisp_migrate::{
     settings::{Applied, ConfigKey, SettingsPlan},
     stall::STALL_TIMEOUT,
 };
+use wisp_platform::wsl::{self, DistroName};
 
 use crate::{
     output::{Painter, Tone, eprint, print, print_json},
@@ -115,7 +116,11 @@ impl MigrateArgs {
             containers,
             include_dangling: self.include_dangling,
             include_anonymous: self.include_anonymous,
-            include_in_use: self.include_in_use,
+            in_use: if self.include_in_use {
+                Scope::All
+            } else {
+                Scope::Nothing
+            },
             overwrite: self.overwrite,
         }
     }
@@ -194,10 +199,12 @@ pub async fn run(session: &Session, args: MigrateArgs) -> anyhow::Result<u8> {
             .map(|(_, config)| client_config(config))
             .unwrap_or_default(),
     );
-    let space = Space {
-        needed_bytes: plan.bytes_to_copy(),
-        free_bytes: free_space(&session.paths.data_dir),
-    };
+    let space = space(
+        plan.bytes_to_copy(),
+        &session.paths,
+        &session.distro,
+        wisp_platform::disk::free_bytes,
+    );
 
     if args.json && args.dry_run {
         print_json(&PlanOutput {
@@ -406,11 +413,17 @@ fn client_config(config: &DockerConfig) -> ClientConfig {
     )
 }
 
-fn free_space(data_dir: &Path) -> Option<u64> {
-    let existing = data_dir.ancestors().find(|dir| dir.exists())?;
-    wisp_platform::disk::drive_space(existing)
-        .ok()
-        .map(|space| space.free_bytes)
+/// Checked on the drive of Wisp's disk, which grows by what the migration writes.
+fn space(
+    needed_bytes: u64,
+    paths: &Paths,
+    distro: &DistroName,
+    free_bytes: impl Fn(&Path) -> Option<u64>,
+) -> Space {
+    Space {
+        needed_bytes,
+        free_bytes: free_bytes(&wsl::disk_dir(paths, distro)),
+    }
 }
 
 #[cfg(test)]
@@ -466,5 +479,39 @@ mod tests {
         assert!(
             Cli::try_parse_from(["wisp", "migrate", "--containers", "--container", "x"]).is_err(),
         );
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// GH-187: the data directory on C:, the disk moved to D:.
+    #[test]
+    fn the_space_check_follows_the_moved_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::under(root.path().join("C").join("wisp"), PathBuf::new());
+        let distro = DistroName::new("wisp-test-migrate-space").unwrap();
+        let disk = root.path().join("D").join("wisp-disk");
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        std::fs::write(
+            paths.state_dir().join(format!("{distro}.location")),
+            disk.to_str().unwrap(),
+        )
+        .unwrap();
+        let drive = |path: &Path| {
+            if path.starts_with(root.path().join("D")) {
+                "D"
+            } else {
+                "C"
+            }
+        };
+
+        let small_d = |path: &Path| Some(if drive(path) == "D" { GIB } else { 10 * GIB });
+        let checked = space(2 * GIB, &paths, &distro, small_d);
+        assert_eq!(checked.free_bytes, Some(GIB));
+        assert!(!checked.is_enough());
+
+        let large_d = |path: &Path| Some(if drive(path) == "D" { 10 * GIB } else { GIB });
+        let checked = space(2 * GIB, &paths, &distro, large_d);
+        assert_eq!(checked.free_bytes, Some(10 * GIB));
+        assert!(checked.is_enough());
     }
 }

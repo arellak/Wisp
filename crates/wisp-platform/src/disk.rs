@@ -1,9 +1,12 @@
 //! The engine's virtual disk on the host (GH-40): its file, the drive it is on, sparse mode
 //! and compaction.
 
-use std::{future::Future, path::PathBuf};
 #[cfg(not(windows))]
-use std::{io, path::Path};
+use std::io;
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+};
 
 use wisp_core::{
     ErrorCode, HasErrorCode,
@@ -84,6 +87,13 @@ pub struct DriveSpace {
 
 #[cfg(windows)]
 pub use win32::{drive_space, file_allocation, mark_sparse};
+
+/// Free bytes for the current user on the drive of `path`, or of its closest ancestor that
+/// exists.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    let existing = path.ancestors().find(|dir| dir.exists())?;
+    drive_space(existing).ok().map(|space| space.free_bytes)
+}
 
 #[cfg(not(windows))]
 pub fn file_allocation(path: &Path) -> io::Result<FileAllocation> {
