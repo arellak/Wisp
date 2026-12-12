@@ -7,6 +7,12 @@ export global RegistryState {
     in property <[RegistryRow]> rows;
     in property <bool> busy;
     in property <string> note;
+    in property <bool> publishing;
+    in property <[string]> catalog;
+    pure callback destination(string) -> string;
+    callback publish(string, string);
+    callback cancel-publish();
+    callback browse(string, string);
     callback refresh();
     callback login(string, string, string);
     callback logout(string);

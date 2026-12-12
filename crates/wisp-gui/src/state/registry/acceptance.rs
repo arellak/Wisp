@@ -105,10 +105,10 @@ async fn gui_login_allows_private_cli_pull_until_logout() {
     let token = "wisp-test-fixture-only";
     state.invoke_login(registry.clone().into(), "wisp-test".into(), token.into());
     assert!(state.get_busy());
-    let (rows, message) = client
-        .apply(jobs.try_recv().unwrap().request)
-        .await
-        .unwrap();
+    let Work::Account(login) = jobs.try_recv().unwrap().request else {
+        panic!("expected login");
+    };
+    let (rows, message) = client.apply(login).await.unwrap();
     assert!(rows.iter().any(|row| row.managed && row.name == registry));
     assert!(!message.contains(token));
     let bytes = std::fs::read(config.join("config.json")).unwrap();
@@ -117,16 +117,37 @@ async fn gui_login_allows_private_cli_pull_until_logout() {
     assert!(saved.get("auths").is_none());
     assert!(!String::from_utf8_lossy(&bytes).contains(token));
 
-    assert!(cli(&["push", &tag]).status.success());
+    state.set_busy(false);
+    let inspect = cli(&["image", "inspect", "--format", "{{.Id}}", &tag]);
+    assert!(inspect.status.success());
+    let local_id = String::from_utf8(inspect.stdout).unwrap();
+    state.invoke_publish(tag.clone().into(), local_id.trim().into());
+    assert!(state.get_publishing());
+    let Work::Publish {
+        reference,
+        id,
+        cancel,
+    } = jobs.try_recv().unwrap().request
+    else {
+        panic!("expected push");
+    };
+    assert_eq!(reference, tag);
+    let mut progress = Vec::new();
+    client
+        .publish(&reference, &id, cancel, |n| progress.push(n))
+        .await
+        .unwrap();
+    assert_eq!(progress.first(), Some(&0));
+    state.set_publishing(false);
     assert!(cli(&["image", "rm", &tag]).status.success());
     assert!(cli(&["pull", &tag]).status.success());
 
     state.set_busy(false);
     state.invoke_logout(registry.clone().into());
-    let (rows, _) = client
-        .apply(jobs.try_recv().unwrap().request)
-        .await
-        .unwrap();
+    let Work::Account(logout) = jobs.try_recv().unwrap().request else {
+        panic!("expected logout");
+    };
+    let (rows, _) = client.apply(logout).await.unwrap();
     assert!(!rows.iter().any(|row| row.managed && row.name == registry));
     cleanup.armed = false;
     let denied = cli(&["pull", &tag]);

@@ -1,0 +1,60 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { RegistryState } from "../globals/registry-state.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { Spinner } from "spinner.slint";
+
+export component PushDialog inherits Dialog {
+    in property <string> reference;
+    in property <string> image-id;
+    in property <bool> running;
+    callback closed();
+    property <bool> submitted;
+    property <string> destination: RegistryState.destination(root.reference);
+
+    title: root.submitted ? "Image push" : "Push this tag?";
+    card-width: 560px;
+    description: root.submitted ? "" : "Anyone with access to this repository may be able to download the image. Pushing can replace the remote tag.";
+    cancelled => {
+        if !RegistryState.publishing { root.closed(); }
+    }
+    Text {
+        text: root.destination;
+        font-family: Theme.mono-family;
+        font-size: Theme.mono-size;
+        color: Theme.fg;
+        wrap: char-wrap;
+    }
+    if !root.submitted: Text {
+        text: root.running ? root.image-id : "Start the engine before pushing.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: char-wrap;
+    }
+    if RegistryState.publishing: Spinner { label: RegistryState.note; }
+    if root.submitted && !RegistryState.publishing: Text {
+        text: RegistryState.note;
+        color: Theme.fg;
+        font-size: Theme.font-size-m;
+        wrap: word-wrap;
+    }
+    DialogButtons {
+        Button {
+            text: RegistryState.publishing ? "Cancel push" : root.submitted ? "Close" : "Cancel";
+            clicked => {
+                if RegistryState.publishing { RegistryState.cancel-publish(); }
+                else { root.closed(); }
+            }
+        }
+        if !root.submitted: Button {
+            text: "Push tag";
+            kind: ButtonKind.primary;
+            enabled: root.running && !RegistryState.busy && root.destination != "" && root.image-id != "";
+            clicked => {
+                root.submitted = true;
+                RegistryState.publish(root.reference, root.image-id);
+            }
+        }
+    }
+}

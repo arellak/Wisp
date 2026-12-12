@@ -149,6 +149,17 @@ Open the app from the tray icon. It has these pages:
 
 Closing the window ends the app. wispd and the engine keep running.
 
+### Publish an image
+
+1. In **Images → Registries**, log in to the target registry. Wisp saves this login in Windows Credential Manager. Push uses the bundled Docker CLI and your Docker config.
+2. Select the local tag. To publish under a different name, use **Tag** first, for example `registry.example.com/team/app:v2`.
+3. Open **Details**. **Analysis** shows the largest layer and total size reported by Docker history. Shared layers can reduce the actual upload size.
+4. Choose **Push…** and check the full destination and image ID. **Push tag** publishes only that tag and can replace the remote version. Anyone with read access to the repository may be able to download it.
+
+**Cancel push** stops the local upload. Check the registry before retrying because some layers or the tag may already have arrived.
+
+Use **Registries → Browse** to list up to 100 repositories or tags on HTTPS registries that support the Distribution API and Basic authentication with a saved Wisp login. If the registry restricts its catalog, enter a known repository name such as `team/app` to look up tags directly. For Docker Hub or registries with other sign-in methods, browse on the registry website.
+
 ## Start at login
 
 Wisp does not start at login by default. Turn it on:

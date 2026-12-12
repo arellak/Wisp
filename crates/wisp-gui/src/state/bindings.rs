@@ -358,6 +358,7 @@ pub fn bind_actions(app: &AppWindow, requests: &Requests) {
             error: "".into(),
             layers: ModelRc::default(),
             labels: ModelRc::default(),
+            analysis: ModelRc::default(),
             containers: ModelRc::from(Rc::new(VecModel::from(users))),
         });
         send(Request::InspectImage(image.reference().to_owned()));

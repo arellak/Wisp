@@ -8,6 +8,8 @@ import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
 import { ImageToolbar } from "../components/image-toolbar.slint";
 import { PruneDialog } from "../components/prune-dialog.slint";
 import { RegistryDialog } from "../components/registry-dialog.slint";
+import { RegistryCatalog } from "../components/registry-catalog.slint";
+import { PushDialog } from "../components/push-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { RunDialog } from "../components/run-dialog.slint";
@@ -15,7 +17,7 @@ import { TableKeys } from "../components/table-keys.slint";
 import { TagDialog } from "../components/tag-dialog.slint";
 import { PullFlow } from "../globals/pull-flow.slint";
 
-export enum ImageDialog { none, run, tag, prune, remove, details, registries }
+export enum ImageDialog { none, run, tag, prune, remove, details, push, registries, catalog }
 
 export component ImagesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -51,6 +53,7 @@ export component ImagesPage inherits Rectangle {
     property <int> cursor: -1;
     property <bool> force;
     property <ImageDialog> dialog;
+    property <string> registry;
 
     function details() {
         root.inspect();
@@ -179,7 +182,25 @@ export component ImagesPage inherits Rectangle {
     if root.dialog == ImageDialog.registries: RegistryDialog {
         width: parent.width;
         height: parent.height;
+        browse(name) => {
+            root.registry = name;
+            root.dialog = ImageDialog.catalog;
+        }
         closed => { root.dialog = ImageDialog.none; }
+    }
+    if root.dialog == ImageDialog.catalog: RegistryCatalog {
+        width: parent.width;
+        height: parent.height;
+        registry: root.registry;
+        closed => { root.dialog = ImageDialog.registries; }
+    }
+    if root.dialog == ImageDialog.push: PushDialog {
+        width: parent.width;
+        height: parent.height;
+        reference: root.detail.reference;
+        image-id: root.detail.id;
+        running: root.engine.can-stop;
+        closed => { root.dialog = ImageDialog.details; }
     }
     if root.dialog == ImageDialog.run: RunDialog {
         width: parent.width;
@@ -249,6 +270,7 @@ export component ImagesPage inherits Rectangle {
         width: parent.width;
         height: parent.height;
         detail: root.detail;
+        push => { root.dialog = ImageDialog.push; }
         closed => {
             root.dialog = ImageDialog.none;
         }

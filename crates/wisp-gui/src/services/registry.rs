@@ -1,4 +1,8 @@
 //! Use an isolated CLI config for login. Save the helper route and clear replaced inline credentials.
+mod catalog;
+mod publish;
+
+pub(crate) use publish::destination;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -170,7 +174,7 @@ impl Client {
         entries(&file.config, &stored)
     }
 
-    fn login_command(&self, dir: &Path, key: &str, user: &str) -> Command {
+    fn docker(&self, dir: &Path) -> Command {
         let mut cmd = hidden(&self.bin.join("docker.exe"));
         cmd.current_dir(&self.bin)
             .env("PATH", &self.bin)
@@ -178,14 +182,13 @@ impl Client {
             .env_remove("DOCKER_CONTEXT")
             .env_remove("DOCKER_HOST")
             .env_remove("DOCKER_AUTH_CONFIG")
-            .args([
-                "--host",
-                &self.host,
-                "login",
-                "--password-stdin",
-                "--username",
-                user,
-            ]);
+            .args(["--host", &self.host]);
+        cmd
+    }
+
+    fn login_command(&self, dir: &Path, key: &str, user: &str) -> Command {
+        let mut cmd = self.docker(dir);
+        cmd.args(["login", "--password-stdin", "--username", user]);
         if key != HUB {
             cmd.arg(key);
         }

@@ -6472,6 +6472,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64",
  "bollard",
  "bytes",
  "clap",
@@ -6489,6 +6490,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "ureq",
  "vt100",
  "wisp-agent-proto",
  "wisp-core",
