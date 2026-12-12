@@ -558,7 +558,7 @@ mod tests {
         let restored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(
             restored,
-            serde_json::from_str::<serde_json::Value>(&original).unwrap()
+            serde_json::from_str::<serde_json::Value>(&original).unwrap(),
         );
         assert_eq!(fs::read(meta).unwrap(), desktop);
     }

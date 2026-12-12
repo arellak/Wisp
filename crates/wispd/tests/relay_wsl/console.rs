@@ -64,7 +64,7 @@ pub(super) fn run(docker: &Docker) {
     assert!(
         output.status.success(),
         "docker run returned {}",
-        output.status
+        output.status,
     );
     // A successful exec after detach proves the original shell is still running.
     let record = docker.run(&["exec", &name, "cat", "/tmp/console-check"]);
