@@ -52,7 +52,7 @@ Every control message is a JSON object with a `type`.
 | `request` | `id` (u64), `request` |
 
 ```json
-{"type":"config","protocol_version":{"major":1,"minor":3},"token":"5f…","vsock_port":1342177280,
+{"type":"config","protocol_version":{"major":1,"minor":4},"token":"5f…","vsock_port":1342177280,
  "engine":{"daemon":{"registry-mirrors":["https://mirror.example"]},
            "limits":{"memory_max":2147483648,"swap_max":0}}}
 ```
@@ -74,6 +74,8 @@ Every control message is a JSON object with a `type`.
 | `apply_daemon` | `daemon.json` settings as `engine.daemon` | `daemon`: `{"mode": "unchanged" \| "reload" \| "restart", "changed": [keys]}` |
 | `trim` | – | `trim`: `{"path": "/", "trimmed_bytes": u64, "elapsed_ms": u64}` |
 | `fs_usage` | – | `fs_usage`: `{"total_bytes", "used_bytes", "available_bytes"}` of `/` |
+| `watch_mounts` | `{"sources": [guest paths]}` | `mounts`: `{"pinned": u32, "truncated": bool}` (since 1.4, see [file events](#file-events)) |
+| `file_events` | `{"paths": [guest paths]}` | `file_events`: `{"touched", "skipped", "failed", "pinned"}` (since 1.4) |
 | `shutdown` | `{"timeout_ms": u64}` | `ok`, then `exiting` |
 
 ### agent → wispd
@@ -96,7 +98,7 @@ Every control message is a JSON object with a `type`.
 
 - Component states: `not_started`, `starting`, `running`, `restarting` (waiting for the backoff), `failed` (more than 5 crashes in 60 s), `stopping`, `stopped`. A `health` event is sent on every change.
 - Errors: `{"code": …, "message": …, "issue": n}` with codes `invalid_argument`, `not_ready`, `not_implemented` (`issue` names the issue that implements it), `unsupported`, `io`, `protocol`, `internal`.
-- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.3. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1.
+- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.4. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1. Likewise, wispd sends `watch_mounts` and `file_events` only to an agent that reports 1.4.
 - Closing the agent's stdin (EOF on the carrier) acts like `shutdown` with the default timeout of 30 s. So do SIGTERM and SIGINT.
 
 ## vsock control channel
@@ -140,6 +142,13 @@ On `config`:
 `apply_daemon` compares the new settings with the applied ones (`daemon::classify`) and lets `dockerd --validate` check the rendered file. When every changed key is reloadable, the agent replaces `daemon.json` as above and sends dockerd SIGHUP. Otherwise it changes nothing and answers `restart`: wispd restarts the engine after the user confirmed, and the new `config` carries the settings. Settings that Wisp or dockerd rejects are answered with `invalid_argument`; for dockerd's verdict the message starts with `dockerd rejects the settings:`. The check runs in a task of its own, so streams, pings, logs, signals and other requests keep flowing, and the answer can come after later requests' answers. `apply_daemon` requests run one at a time in the order they arrived, each compared with the result of the one before. A shutdown (including SIGTERM) during a check kills `dockerd --validate`, leaves `daemon.json` as it was and answers the request with `not_ready`.
 
 `trim` issues `FITRIM` on `/`, the distro's `ext4.vhdx`, in a task of its own, so streams and other requests keep flowing; the answer can come after later requests' answers. `trimmed_bytes` is the kernel's count of discarded free space, which after a fresh mount is all of it, not what the host file shrank by ([disk.md](research/disk.md)). `fs_usage` is `statvfs("/")`, with `used_bytes` counting root-reserved blocks as free, like `df`.
+
+### File events
+
+WSL's drive mount delivers no inotify event for changes made on Windows, and without a metadata cache it builds a new inode for a directory whenever its dentry was dropped, so a watch on a subdirectory misses even changes made in the VM ([research](research/bind-mounts.md)). Both requests run in a task of their own, one at a time in the order they arrived; the answer can come after later requests' answers.
+
+- `watch_mounts` replaces the set of bind sources. Sources must be absolute paths without `.`, `..` or empty components; others are ignored. For each new source the agent opens every directory with `openat2(O_PATH | O_DIRECTORY | O_NOFOLLOW, RESOLVE_NO_SYMLINKS)` and keeps it open, so each directory keeps one inode that later watches and touches share. It skips `node_modules` and `.git` and stops at 20,000 directories in total (`truncated`). Directories no source covers any more are closed; an empty list closes all.
+- `file_events` first opens any directory among the paths that is not open yet, with its subdirectories, then sets each path's mode to its current mode through an `O_PATH` descriptor (`chmod` on `/proc/self/fd/<n>`), which raises `IN_ATTRIB` without changing content or times. Symlinks and special files are skipped, so are paths outside the sources or under `node_modules` or `.git`. A path that no longer exists releases the directories under it.
 
 `metrics` reads, in one pass on the control loop, `memory.current`, `memory.max`, `memory.stat`, `cpu.stat`, `io.stat` and `pids.current` of `/wisp` and of each `/wisp/containers/<64 hex digits>` cgroup, the container's `Name` from `/var/lib/docker/containers/<id>/config.v2.json` (re-read only when the file's mtime changes), the interfaces except `lo` in `/proc/<pid>/net/dev` of the container's first process (none when it shares the agent's network namespace), and `MemTotal`, `MemAvailable`, `/proc/loadavg` and `/sys/devices/system/cpu/online`. `at_usec` is the agent's monotonic clock, so wispd computes CPU rates without the carrier's latency. `cgroup_id` is the inode of the cgroup's directory: a restarted container has a new cgroup and so a new id, which tells wispd not to compute a rate across the restart; wispd ignores it when it is missing. A container that exits while it is read is left out.
 

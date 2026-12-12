@@ -22,10 +22,14 @@ Restart WSL only after saving work in all distros. `wsl --shutdown` stops them a
 
 ## Windows bind mounts
 
-Windows editors can save a file on `C:\` without delivering a Linux file-change event to a container. Traversing many small files across the WSL drive mount also slows down installs and builds.
+WSL's drive mount delivers no Linux file-change event when a Windows editor saves a file on `C:\`. Traversing many small files across it also slows down installs and builds ([research](research/bind-mounts.md)).
 
-- Keep busy directories such as `node_modules` or `vendor` in a named volume. For Linux-native I/O, keep the project on the engine distro's Linux filesystem, for example `\\wsl.localhost\wisp\home\dev\project`. Back up that work before removing the distro. Wisp cannot directly bind another distro's files yet.
-- For code on a Windows drive, set `CHOKIDAR_USEPOLLING=true` or `WATCHPACK_POLLING=true` in the container environment when using the corresponding watcher. Polling costs CPU, so exclude generated directories.
+- **File events.** With `mounts.file_events = "auto"` (the default), wispd bridges the events. It watches the Windows bind sources of created and running containers with `ReadDirectoryChangesW`. For each change, the agent sets the path's mode to its current mode inside the engine, which raises `IN_ATTRIB` (a change for node's `fs.watch`, chokidar, vite and webpack). Content and times stay unchanged. With the distro's `metadata` mount option, the mode is stored as WSL metadata on the file.
+  - **What is watched.** The agent keeps each source's directories open, at most 20,000 in total. It skips `node_modules` and `.git`; changes there are not bridged. Watches start when a container is created and stop when the last container using the source stops. Without such containers, nothing is watched.
+  - **Turning it off.** `off` stops the bridge at once. Turning it on applies to dev servers started afterwards.
+  - **Start race.** A watcher that sets its watches within the first fraction of a second, in a source with hundreds of directories, can miss events in some of them until it restarts.
+  - **Polling.** Polling (`CHOKIDAR_USEPOLLING=true`, `WATCHPACK_POLLING=true`) still works, and is the fallback with `off`. It costs CPU, so exclude generated directories.
+- **Speed.** Keep busy directories such as `node_modules` or `vendor` in a named volume; `npm ci` then runs as fast as on the engine's own disk (see the [FAQ](guide/faq.md#why-is-my-bind-mount-slow)). For Linux-native I/O, keep the project on the engine distro's Linux filesystem, for example `\\wsl.localhost\wisp\home\dev\project`. Back up that work before removing the distro. Wisp cannot directly bind another distro's files yet.
 
 With the engine running, `wisp doctor` and Troubleshoot check bind sources such as `/mnt/c/src`. Set `docker.bind_mount_warn_mib` to the warning threshold in MiB per source, or to 0 to disable the scan. The default is 512 MiB. The check adds file lengths from metadata, skips reparse points and stops at the threshold. The scan budget is 50,000 entries or two seconds across all sources. An incomplete scan with no large source confirmed shows as skipped. Use `docker --context wisp inspect <container> --format '{{json .Mounts}}'` to find the sources.
 
@@ -57,6 +61,9 @@ manage_context = true          # create the `wisp` docker context and keep it up
 serve_default_pipe = false     # also serve \\.\pipe\docker_engine when no other process owns it
 inject_host_docker_internal = true   # add host.docker.internal and gateway.docker.internal to every new container and swarm service
 [docker.daemon]                # dockerd settings merged into daemon.json, see below
+
+[mounts]
+file_events = "auto"           # auto | off: bridge Windows changes under bind sources to inotify in containers
 
 [ui]
 theme = "system"               # system | light | dark

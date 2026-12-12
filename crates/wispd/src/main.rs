@@ -7,6 +7,7 @@ mod context;
 mod daemon;
 mod disk;
 mod docker;
+mod file_events;
 mod gui;
 mod idle;
 mod metrics;
@@ -43,6 +44,7 @@ use crate::{
     containers::{DockerContainers, RestartMemo},
     daemon::{Daemon, publish_engine_states, sync_daemon_settings},
     disk::{DiskApi, DiskService, TRIM_INTERVAL, spawn_maintenance},
+    file_events::FileEventBridge,
     gui::{ExeLauncher, GuiControl, OpenGui, STARTUP_GRACE},
     idle::IdleMonitor,
     metrics::{DiskSampler, History, MetricsMonitor, WindowsHost},
@@ -342,6 +344,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         distro,
         host_paths.clone(),
     ));
+    let file_events = tokio::spawn(
+        FileEventBridge::new(engine.clone(), config.subscribe(), host_paths.clone()).run(),
+    );
     let upstream = EngineUpstream::new(engine.clone(), {
         let config = config.subscribe();
         move || docker::start_policy(&config.borrow())
@@ -493,6 +498,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         let _ = tray.await;
     }
     mount_root.abort();
+    file_events.abort();
     idle.abort();
     resources.abort();
     metrics.abort();

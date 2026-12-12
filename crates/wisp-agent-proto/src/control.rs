@@ -17,13 +17,15 @@ use crate::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 4 };
 pub const NETWORK_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
 /// The first version whose agent answers a probe with a proof of the token instead of
 /// expecting the token itself (GH-24).
 pub const PROBE_PROOF_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 /// The first version whose agent answers `metrics` (GH-41); an older one ignores it.
 pub const METRICS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
+/// The first version whose agent answers `watch_mounts` and `file_events` (GH-74).
+pub const FILE_EVENTS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 4 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -201,6 +203,12 @@ pub enum Request {
     Trim,
     /// Size and free space of the filesystem that holds the engine data.
     FsUsage,
+    /// The bind sources on Windows drives that file events are bridged for. Replaces the
+    /// previous set; an empty list releases everything.
+    WatchMounts(MountSources),
+    /// Paths under the watched sources that changed on Windows. The agent produces an inotify
+    /// event for each one that exists, without changing its content or times.
+    FileEvents(ChangedPaths),
     /// Stop dockerd (it stops containers), then containerd, then exit. The reply comes first;
     /// processes still running after `timeout` are killed.
     Shutdown {
@@ -236,6 +244,8 @@ pub enum Reply {
     Daemon(DaemonChange),
     Trim(TrimReport),
     FsUsage(FsUsage),
+    Mounts(MountsReport),
+    FileEvents(FileEventsReport),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -487,6 +497,36 @@ pub struct FsUsage {
     pub available_bytes: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountSources {
+    /// Absolute guest paths, such as `/mnt/c/src/app`.
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedPaths {
+    /// Absolute guest paths under a watched source.
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountsReport {
+    /// Directories the agent holds open under all sources.
+    pub pinned: u32,
+    /// The directory limit was reached; deeper directories get no events.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEventsReport {
+    pub touched: u32,
+    /// Paths that no longer exist, or that are not under a watched source.
+    pub skipped: u32,
+    pub failed: u32,
+    pub pinned: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exit {
     pub reason: ExitReason,
@@ -639,6 +679,12 @@ mod tests {
             Request::ApplyDaemon(Box::default()),
             Request::Trim,
             Request::FsUsage,
+            Request::WatchMounts(MountSources {
+                sources: vec!["/mnt/c/src/app".to_owned()],
+            }),
+            Request::FileEvents(ChangedPaths {
+                paths: vec!["/mnt/c/src/app/index.js".to_owned()],
+            }),
             Request::Shutdown {
                 timeout: Duration::from_secs(20),
             },
@@ -757,6 +803,22 @@ mod tests {
                 available_bytes: (1 << 40) - (1 << 31),
             })),
         });
+        round_trip(&AgentMessage::Response {
+            id: 9,
+            outcome: Outcome::Result(Reply::Mounts(MountsReport {
+                pinned: 12,
+                truncated: true,
+            })),
+        });
+        round_trip(&AgentMessage::Response {
+            id: 10,
+            outcome: Outcome::Result(Reply::FileEvents(FileEventsReport {
+                touched: 2,
+                skipped: 1,
+                failed: 0,
+                pinned: 1,
+            })),
+        });
         round_trip(&AgentMessage::Event(Event::Log(LogLine {
             source: LogSource::Dockerd,
             level: LogLevel::Warn,
@@ -820,6 +882,24 @@ mod tests {
             json!({"type": "response", "id": 3, "result": {"daemon": {"mode": "reload", "changed": ["debug"]}}}),
         );
         round_trip(&applied);
+        let events = HostMessage::Request {
+            id: 4,
+            request: Request::FileEvents(ChangedPaths {
+                paths: vec!["/mnt/c/app/a.js".to_owned()],
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&events).unwrap(),
+            json!({"type": "request", "id": 4, "request": {"name": "file_events", "params": {"paths": ["/mnt/c/app/a.js"]}}}),
+        );
+        let watch = HostMessage::Request {
+            id: 5,
+            request: Request::WatchMounts(MountSources::default()),
+        };
+        assert_eq!(
+            serde_json::to_value(&watch).unwrap(),
+            json!({"type": "request", "id": 5, "request": {"name": "watch_mounts", "params": {"sources": []}}}),
+        );
     }
 
     #[test]

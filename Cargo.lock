@@ -6588,6 +6588,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "notify",
  "resvg",
  "serde",
  "serde_json",

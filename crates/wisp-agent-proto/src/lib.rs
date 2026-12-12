@@ -11,9 +11,10 @@ mod token;
 
 pub use control::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, CgroupMemory, CgroupMetrics,
-    ComponentHealth, ComponentState, ContainerMetrics, CpuStats, DiskStats, EngineSettings, Event,
-    Exit, ExitReason, FsUsage, GuestNetwork, Health, HostMessage, IoBytes, Limits, LimitsError,
-    LogLevel, LogLine, LogSource, METRICS_VERSION, MemoryStats, Metrics, NETWORK_VERSION, NetBytes,
+    ChangedPaths, ComponentHealth, ComponentState, ContainerMetrics, CpuStats, DiskStats,
+    EngineSettings, Event, Exit, ExitReason, FILE_EVENTS_VERSION, FileEventsReport, FsUsage,
+    GuestNetwork, Health, HostMessage, IoBytes, Limits, LimitsError, LogLevel, LogLine, LogSource,
+    METRICS_VERSION, MemoryStats, Metrics, MountSources, MountsReport, NETWORK_VERSION, NetBytes,
     Outcome, PROBE_PROOF_VERSION, PROTOCOL_VERSION, ProtocolVersion, Ready, ReclaimMode,
     ReclaimReport, Reply, Request, RequestId, Stats, TrimReport, Versions, VmMetrics,
 };

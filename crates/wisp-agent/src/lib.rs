@@ -15,6 +15,7 @@ pub mod logfmt;
 pub mod meminfo;
 pub mod metrics;
 pub mod mountinfo;
+pub mod mounts;
 pub mod netinfo;
 pub mod streams;
 pub mod supervisor;

@@ -21,6 +21,7 @@ pub struct Config {
     pub engine: EngineConfig,
     pub resources: ResourcesConfig,
     pub docker: DockerConfig,
+    pub mounts: MountsConfig,
     pub ui: UiConfig,
     pub updates: UpdatesConfig,
 }
@@ -104,6 +105,23 @@ impl Default for DockerConfig {
             daemon: DaemonSettings::default(),
         }
     }
+}
+
+/// Whether wispd turns changes that Windows makes under bind sources into inotify events in the
+/// engine (GH-74).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FileEvents {
+    /// Bridge events for running containers with bind mounts from Windows drives.
+    #[default]
+    Auto,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MountsConfig {
+    pub file_events: FileEvents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -392,6 +410,15 @@ mod tests {
         assert!(!loaded.config.ui.tray);
         assert!(loaded.config.ui.notify_idle_stop);
         assert!(loaded.unknown_keys.is_empty());
+    }
+
+    #[test]
+    fn file_events_are_bridged_unless_turned_off() {
+        assert_eq!(Config::default().mounts.file_events, FileEvents::Auto);
+        let loaded = Config::parse("[mounts]\nfile_events = \"off\"\n", &p()).unwrap();
+        assert_eq!(loaded.config.mounts.file_events, FileEvents::Off);
+        assert!(loaded.unknown_keys.is_empty());
+        assert!(Config::parse("[mounts]\nfile_events = \"poll\"\n", &p()).is_err());
     }
 
     #[test]

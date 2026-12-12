@@ -5,7 +5,7 @@ use std::{
     fs, io,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -28,6 +28,7 @@ use wisp_agent_proto::{
 use super::{
     disk, env,
     launcher::{DockerdValidator, EngineLauncher},
+    mounts::DriveFs,
     oom::{self, OomTarget},
     sys, vsock,
 };
@@ -42,6 +43,7 @@ use crate::{
     log::Logger,
     meminfo,
     metrics::MetricsReader,
+    mounts::Pins,
     netinfo,
     streams::{Connector, Streams},
     supervisor::{Command, Gate, RestartPolicy, Supervisor, SupervisorEvent},
@@ -294,6 +296,7 @@ struct Agent {
     events: Option<mpsc::Receiver<SupervisorEvent>>,
     send_failed: bool,
     configured_at: Option<Instant>,
+    pins: Arc<Mutex<Pins<DriveFs>>>,
 }
 
 impl Agent {
@@ -317,6 +320,7 @@ impl Agent {
             events: None,
             send_failed: false,
             configured_at: None,
+            pins: Arc::new(Mutex::new(Pins::new(DriveFs))),
         }
     }
 
@@ -380,6 +384,13 @@ impl Agent {
                 self.spawn_apply_daemon(id, *settings).await;
                 None
             }
+            HostMessage::Request {
+                id,
+                request: request @ (Request::WatchMounts(_) | Request::FileEvents(_)),
+            } => {
+                self.spawn_mounts(id, request);
+                None
+            }
             HostMessage::Request { id, request } => {
                 let result = self.handle(request).await;
                 self.respond(id, result).await;
@@ -414,6 +425,59 @@ impl Agent {
             };
             if let Err(e) = outbox.control(&message).await {
                 logger.warn(format!("cannot answer the trim request: {e}"));
+            }
+        });
+    }
+
+    /// Walking a large source over 9P takes a while; the control loop must not wait for it.
+    /// The lock keeps requests in the order wispd sent them.
+    fn spawn_mounts(&self, id: RequestId, request: Request) {
+        let outbox = self.outbox.clone();
+        let logger = self.logger.clone();
+        let pins = Arc::clone(&self.pins);
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                let mut pins = pins.lock().unwrap_or_else(PoisonError::into_inner);
+                match request {
+                    Request::WatchMounts(mounts) => {
+                        let count = mounts.sources.len();
+                        let report = pins.watch(mounts.sources);
+                        Some((Reply::Mounts(report), count))
+                    }
+                    Request::FileEvents(changed) => {
+                        Some((Reply::FileEvents(pins.changed(changed.paths)), 0))
+                    }
+                    _ => None,
+                }
+            })
+            .await;
+            let outcome = match result {
+                Ok(Some((reply, sources))) => {
+                    if let Reply::Mounts(report) = &reply {
+                        logger.info(format!(
+                            "file events: {sources} bind sources, {} directories pinned{}",
+                            report.pinned,
+                            if report.truncated {
+                                " (limit reached)"
+                            } else {
+                                ""
+                            },
+                        ));
+                    }
+                    Ok(reply)
+                }
+                Ok(None) => Err(AgentError::new(
+                    AgentErrorCode::Internal,
+                    "not a mount request",
+                )),
+                Err(e) => Err(AgentError::new(AgentErrorCode::Internal, e.to_string())),
+            };
+            let message = AgentMessage::Response {
+                id,
+                outcome: outcome.into(),
+            };
+            if let Err(e) = outbox.control(&message).await {
+                logger.warn(format!("cannot answer a file events request: {e}"));
             }
         });
     }
@@ -636,7 +700,11 @@ impl Agent {
                 .map_err(|e| {
                     AgentError::new(AgentErrorCode::Io, format!("statvfs {ROOT_FS}: {e}"))
                 }),
-            Request::Trim | Request::ApplyDaemon(_) | Request::Shutdown { .. } => Ok(Reply::Ok),
+            Request::Trim
+            | Request::ApplyDaemon(_)
+            | Request::WatchMounts(_)
+            | Request::FileEvents(_)
+            | Request::Shutdown { .. } => Ok(Reply::Ok),
         }
     }
 

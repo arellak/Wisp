@@ -138,7 +138,16 @@ Wisp rejects, with an explanation:
 
 Files on `C:\` reach the engine through WSL's drive mount. Reading or writing many small files that way is much slower than on the engine's own disk. Docker Desktop's WSL backend has the same limit.
 
-- Keep busy directories such as `node_modules` or `vendor` in a named volume:
+Measured: `npm ci` with a warm cache, for a vite + react + eslint + typescript project (4,211 files in `node_modules`), median of 3 runs ([details](../research/bind-mounts.md#2-npm-install-speed)):
+
+| Project location | `npm ci` |
+|---|---|
+| `C:\` bind mount | 19.3 s |
+| `C:\` bind mount, `node_modules` in a named volume | 5.6 s |
+| named volume | 7.0 s |
+| engine distro's disk | 6.7 s |
+
+- Keep busy directories such as `node_modules` or `vendor` in a named volume. Your sources stay on `C:\`, and file events keep working for them:
 
   ```yaml
   services:
@@ -156,12 +165,19 @@ Files on `C:\` reach the engine through WSL's drive mount. Reading or writing ma
 
 ### Why does hot reload not see my changes?
 
-When a Windows editor saves a file on `C:\`, the container does not get a Linux file-change event. Watchers based on inotify miss the change. Turn on polling in the container's environment:
+WSL's drive mount gives a container no Linux file-change event when a Windows editor saves a file on `C:\`. Wisp bridges these events by default (`mounts.file_events = "auto"`). wispd watches the bind sources on Windows, and the engine raises an inotify event for each changed path. A vite dev server saw saves in about 50 ms, new files in about 55 ms and deletions in about 155 ms; without the bridge it saw none ([measurements](../research/bind-mounts.md#measurements-with-the-bridge-m)).
 
-- `CHOKIDAR_USEPOLLING=true` for chokidar (webpack-dev-server, many Node tools);
-- `WATCHPACK_POLLING=true` for watchpack (webpack 5).
+If hot reload still misses changes:
 
-Polling costs CPU, so exclude generated directories from the watcher.
+- **Restart the dev server** after turning the bridge on, or when it started in a large project at the same moment as its container.
+- Changes under `node_modules` and `.git` are not bridged.
+- Turn on polling in the container's environment, which also works with `mounts.file_events = "off"`:
+  - `CHOKIDAR_USEPOLLING=true` for chokidar (webpack-dev-server, many Node tools);
+  - `WATCHPACK_POLLING=true` for watchpack (webpack 5).
+
+  Polling costs CPU, so exclude generated directories from the watcher.
+
+See [config.md](../config.md#windows-bind-mounts) for the details.
 
 ## Ports
 
