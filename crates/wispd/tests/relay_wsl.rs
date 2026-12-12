@@ -4,6 +4,8 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
 
+#[path = "relay_wsl/console.rs"]
+mod console;
 #[path = "../../../tests/integration/run.rs"]
 mod integration_run;
 #[path = "../../../tests/integration/offline.rs"]
@@ -627,6 +629,10 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let reset = !integration && std::env::var("WISP_TEST_RESET").as_deref() == Ok("1");
     let home = tempfile::tempdir().unwrap();
     let rootfs = offline::rootfs();
+    let interactive = !integration && console::requested();
+    if interactive {
+        assert!(rootfs.is_some(), "set the offline rootfs and checksum");
+    }
     if rootfs.is_some() {
         assert!(
             !integration && !login && !reset,
@@ -755,6 +761,10 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     if let Some(data) = rootfs {
         tokio::task::block_in_place(|| {
             docker.run_with_input(&["import", "-", "alpine:latest"], Some(&data));
+            if interactive {
+                console::run(&docker);
+                return;
+            }
             binds_and_streams(&docker, EngineTransport::Hvsocket, true);
             exec_and_compose(&docker);
             check_build_aliases(&docker, EngineTransport::Hvsocket);
