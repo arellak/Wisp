@@ -4,6 +4,36 @@ import { Checkbox } from "checkbox.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
 import { TextField } from "text-field.slint";
 
+export component CloneVolumeDialog inherits Dialog {
+    in property <string> source;
+    pure callback check(target: string) -> string;
+    callback submit(target: string);
+    property <string> target;
+    property <string> error: root.target == "" ? "" : root.target == root.source ? "Choose a different name." : root.check(root.target);
+
+    title: "Clone " + root.source;
+    description: "Copy the files to a new local volume. Stop writers first for a consistent copy. If the transfer fails, the new volume may contain a partial copy.";
+    card-width: 520px;
+    TextField {
+        label: "New volume name";
+        text <=> root.target;
+        error: root.error;
+        init => { self.focus(); }
+    }
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            clicked => { root.cancelled(); }
+        }
+        Button {
+            text: "Clone";
+            kind: ButtonKind.primary;
+            enabled: root.target != "" && root.error == "";
+            clicked => { root.submit(root.target); }
+        }
+    }
+}
+
 export component ExportVolumeDialog inherits Dialog {
     in property <string> volume;
     in property <string> suggested-path;

@@ -220,6 +220,35 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
     state.on_check_import(|path, volume| {
         error_text(forms::import_path(&path).and_then(|_| forms::volume_name(&volume)))
     });
+    state.on_check_clone(|target| error_text(forms::volume_name(&target)));
+    let (weak, send) = (app.as_weak(), requests.clone());
+    state.on_clone_volume(move |source, target| {
+        let Some(app) = weak.upgrade() else { return };
+        let Ok(target) = forms::volume_name(&target) else {
+            return;
+        };
+        let detail = app.global::<VolumeState>().get_detail();
+        if detail.key != source || detail.loading || !detail.error.is_empty() {
+            return;
+        }
+        if view(&app, |v| v.volumes.get(target).is_some()).unwrap_or(true) {
+            notice(
+                &app,
+                "Choose a new volume name".into(),
+                format!("{target} already exists."),
+            );
+            return;
+        }
+        notice(
+            &app,
+            format!("Cloning {source}"),
+            format!("Copying files to {target}…"),
+        );
+        send(Request::Volume(VolumeRequest::Clone {
+            source: source.to_string(),
+            target: target.to_owned(),
+        }));
+    });
     let send = requests.clone();
     state.on_create(move |form| {
         if let Ok(spec) = forms::volume_spec(&form.name, &form.driver, &form.labels) {

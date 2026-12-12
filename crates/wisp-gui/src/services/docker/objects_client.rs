@@ -113,6 +113,10 @@ impl DockerObjects for BollardApi {
         })
     }
 
+    async fn clone_volume(&self, source: &str, target: &str) -> Result<u64, ApiError> {
+        self.archive().clone_volume(source, target).await
+    }
+
     async fn export_volume(
         &self,
         name: &str,
