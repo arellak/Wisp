@@ -8,6 +8,7 @@ import { PullFlow } from "globals/pull-flow.slint";
 import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
 import { Icons } from "components/icon.slint";
+import { ComposeCreateDialog } from "components/compose-create-dialog.slint";
 import { PullOverlay } from "components/pull-overlay.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { Toast } from "components/toast.slint";
@@ -490,6 +491,14 @@ export component AppWindow inherits Window {
             }
         }
 
+    }
+
+    if ComposeState.creating: ComposeCreateDialog {
+        width: parent.width;
+        height: parent.height;
+        engine: root.engine;
+        feed-live: root.resource-feed.phase == FeedPhase.live;
+        start-engine => { root.start-engine(); }
     }
 
     if PullFlow.open: PullOverlay {

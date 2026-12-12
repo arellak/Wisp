@@ -1,0 +1,98 @@
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonKind, EnginePhase, EngineStatus } from "../types.slint";
+import { ComposeState } from "../globals/compose-state.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { Spinner } from "spinner.slint";
+import { TextField } from "text-field.slint";
+
+export component ComposeCreateDialog inherits Dialog {
+    in property <EngineStatus> engine;
+    in property <bool> feed-live;
+    callback start-engine();
+    private property <string> project;
+    private property <string> folder;
+    private property <string> yaml;
+    private property <string> destination: root.folder == "" ? ComposeState.default-folder(root.project) : root.folder;
+    private property <bool> checking: ComposeState.checking;
+
+    title: "New Compose project";
+    description: "Use only trusted YAML. Compose can run code and mount files from your computer.";
+    card-width: 700px;
+    dismiss-on-backdrop: false;
+    cancelled => {
+        if root.checking {
+            ComposeState.cancel-run();
+        } else {
+            ComposeState.creating = false;
+        }
+    }
+
+    if !root.checking: HorizontalLayout {
+        spacing: Theme.space-m;
+        TextField {
+            label: "Project name";
+            placeholder: "my-app";
+            text <=> root.project;
+            edited(_) => { ComposeState.create-error = ""; }
+        }
+        TextField {
+            horizontal-stretch: 2;
+            label: "Project folder";
+            placeholder: root.destination;
+            text <=> root.folder;
+            edited(_) => { ComposeState.create-error = ""; }
+        }
+    }
+
+    if !root.checking: Text {
+        text: "Wisp saves compose.yaml in this folder and resolves relative paths from it.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+
+    if !root.checking: TextEdit {
+        accessible-label: "Compose YAML";
+        font-family: Theme.mono-family;
+        font-size: Theme.mono-size;
+        wrap: no-wrap;
+        min-height: 84px;
+        preferred-height: min(240px, max(84px, root.height - 430px));
+        text <=> root.yaml;
+        placeholder-text: "services:\n  web:\n    image: nginx:alpine";
+        edited(_) => { ComposeState.create-error = ""; }
+    }
+    if root.checking: Spinner {
+        label: "Checking Compose configuration";
+    }
+    if ComposeState.create-error != "": Text {
+        text: ComposeState.create-error;
+        max-height: 50px;
+        overflow: elide;
+        color: Theme.danger;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+
+    DialogButtons {
+        Button {
+            text: "Cancel";
+            kind: ButtonKind.ghost;
+            clicked => { root.cancelled(); }
+        }
+        if !root.checking && root.engine.phase != EnginePhase.running: Button {
+            text: "Start engine";
+            kind: ButtonKind.primary;
+            enabled: root.engine.can-start;
+            clicked => { root.start-engine(); }
+        }
+        if !root.checking && root.engine.phase == EnginePhase.running: Button {
+            text: root.feed-live ? "Save and start" : "Waiting for projects…";
+            kind: ButtonKind.primary;
+            enabled: root.feed-live && root.project != "" && root.yaml != "";
+            clicked => { ComposeState.create(root.project, root.destination, root.yaml); }
+        }
+    }
+}

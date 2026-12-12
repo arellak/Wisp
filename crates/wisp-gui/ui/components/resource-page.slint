@@ -1,4 +1,7 @@
 import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+import { Icons } from "icon.slint";
 import { PageHeader } from "page-header.slint";
 import { SearchField } from "search-field.slint";
 
@@ -7,6 +10,8 @@ export component ResourcePage inherits VerticalLayout {
     in property <string> subtitle;
     in property <string> noun;
     in property <string> search;
+    in property <string> create-label;
+    callback create();
     callback search-edited(text: string);
 
     padding: Theme.space-xl;
@@ -17,6 +22,12 @@ export component ResourcePage inherits VerticalLayout {
     PageHeader {
         title: root.title;
         subtitle: root.subtitle;
+        if root.create-label != "": Button {
+            text: root.create-label;
+            icon: Icons.plus;
+            kind: ButtonKind.primary;
+            clicked => { root.create(); }
+        }
         SearchField {
             text: root.search;
             placeholder: "Search " + root.noun;

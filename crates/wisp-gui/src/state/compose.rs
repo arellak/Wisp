@@ -6,7 +6,7 @@ use tracing::warn;
 use crate::{
     services::{
         clipboard,
-        compose::{ComposeCommand, ComposeOp, ComposeUpdate, ProjectRef},
+        compose::{ComposeCommand, ComposeOp, ComposeUpdate, Draft, ProjectRef},
         docker::Request,
     },
     state::{
@@ -228,25 +228,26 @@ fn target(app: &AppWindow) -> Option<ProjectRef> {
     .flatten()
 }
 
-pub fn start(app: &AppWindow, requests: &Requests, project: ProjectRef, op: ComposeOp) {
+fn begin_run(app: &AppWindow, title: String, visible: bool) -> u64 {
     let state = app.global::<ComposeState>();
     let previous = state.get_run();
     let id = previous.id.saturating_add(1);
     with_model(&state.get_run_lines(), LogModel::clear);
     state.set_run(ComposeRun {
-        visible: true,
+        visible,
         id,
         phase: ProcessPhase::Running,
-        title: format!("{} {}", op.title(), project.name).into(),
+        title: title.into(),
         command: "".into(),
         message: "".into(),
         revision: 0,
     });
-    requests(Request::Compose(ComposeCommand::Run {
-        run: u64::try_from(id).unwrap_or_default(),
-        project,
-        op,
-    }));
+    u64::try_from(id).unwrap_or_default()
+}
+
+pub fn start(app: &AppWindow, requests: &Requests, project: ProjectRef, op: ComposeOp) {
+    let run = begin_run(app, format!("{} {}", op.title(), project.name), true);
+    requests(Request::Compose(ComposeCommand::Run { run, project, op }));
 }
 
 fn current_run(app: &AppWindow, run: u64) -> Option<ComposeRun> {
@@ -259,6 +260,11 @@ pub fn apply(app: &AppWindow, update: ComposeUpdate) {
     match update {
         ComposeUpdate::RunStarted { run, command } => {
             if let Some(mut current) = current_run(app, run) {
+                if state.get_checking() {
+                    state.set_checking(false);
+                    state.set_creating(false);
+                    current.visible = true;
+                }
                 current.command = command.into();
                 state.set_run(current);
             }
@@ -284,6 +290,14 @@ pub fn apply(app: &AppWindow, update: ComposeUpdate) {
                 Err(message) => (ProcessPhase::Failed, message.clone()),
             };
             current.phase = phase;
+            if state.get_checking() {
+                state.set_checking(false);
+                if phase != ProcessPhase::Cancelled {
+                    state.set_create_error(message.into());
+                }
+                state.set_run(current);
+                return;
+            }
             current.message = message.as_str().into();
             if !current.visible {
                 match &result {
@@ -354,6 +368,42 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
     let state = app.global::<ComposeState>();
     state.set_run_lines(LogModel::shared(RUN_CAPACITY));
     state.set_log_lines(LogModel::shared(CONTAINER_CAPACITY));
+
+    let base = downloads.join("Wisp projects");
+    state.on_default_folder(move |name| base.join(name.trim()).to_string_lossy().as_ref().into());
+    let (weak, send) = (app.as_weak(), requests.clone());
+    state.on_create(move |name, folder, yaml| {
+        let Some(app) = weak.upgrade() else { return };
+        let state = app.global::<ComposeState>();
+        if !state.get_creating() || state.get_run().phase == ProcessPhase::Running {
+            return;
+        }
+        let name = name.trim();
+        match view(&app, |v| v.projects.get(name).is_some()) {
+            Some(false) if app.get_resource_feed().phase == ui::FeedPhase::Live => {}
+            Some(true) => {
+                state.set_create_error(
+                    "This project already exists. Choose a different name.".into(),
+                );
+                return;
+            }
+            _ => {
+                state.set_create_error("Wait for the project list to refresh.".into());
+                return;
+            }
+        }
+        state.set_create_error("".into());
+        state.set_checking(true);
+        let run = begin_run(&app, format!("Up {name}"), false);
+        send(Request::Compose(ComposeCommand::Create {
+            run,
+            draft: Draft {
+                name: name.to_owned(),
+                directory: PathBuf::from(folder.trim()),
+                yaml: yaml.to_string(),
+            },
+        }));
+    });
 
     let (weak, send) = (app.as_weak(), requests.clone());
     state.on_open_project(move |kind| {

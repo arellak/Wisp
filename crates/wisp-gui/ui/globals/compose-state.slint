@@ -1,6 +1,11 @@
 import { ComposeDetail, ComposeOp, ComposeRun, ComposeSelection, ContainerRow, DetailTab, LogLine, LogSearch } from "../types.slint";
 
 export global ComposeState {
+    in-out property <bool> creating;
+    in-out property <bool> checking;
+    in-out property <string> create-error;
+    pure callback default-folder(name: string) -> string;
+    callback create(name: string, folder: string, yaml: string);
     in-out property <ComposeSelection> selection;
     in-out property <ComposeRun> run;
     in-out property <[LogLine]> run-lines;
