@@ -162,18 +162,17 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
                     busy = Instant::now();
                 }
             }
-            let timeout = self.idle_timeout();
-            if timeout.is_zero() || busy.elapsed() < timeout || self.pause.deadline().is_some() {
+            if self.stop_due(busy).is_none() {
                 continue;
             }
-            let usage = self.activity.usage();
-            if !unused_for(&usage, timeout) {
-                continue;
-            }
-            if trimmed.is_none_or(|at| at < busy.max(usage.last)) {
+            let last_use = self.activity.usage().last;
+            if trimmed.is_none_or(|at| at < busy.max(last_use)) {
                 self.trim().await;
                 trimmed = Some(Instant::now());
             }
+            let Some(timeout) = self.stop_due(busy) else {
+                continue;
+            };
             let Some(quiesced) = self.activity.quiesce(timeout) else {
                 continue;
             };
@@ -184,9 +183,9 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
                     continue;
                 }
             }
-            if self.pause.deadline().is_some() {
+            let Some(timeout) = self.stop_due(busy) else {
                 continue;
-            }
+            };
             info!(
                 idle_timeout = ?timeout,
                 "no containers and no Docker API use, stopping the idle engine",
@@ -198,6 +197,17 @@ impl<H: EngineHost, C: ContainerSource> IdleMonitor<H, C> {
             drop(quiesced);
             return true;
         }
+    }
+
+    /// The idle timeout when the engine may stop now. Read again after every await, so a
+    /// timeout changed or turned off meanwhile applies before the stop (GH-199).
+    fn stop_due(&self, busy: Instant) -> Option<Duration> {
+        let timeout = self.idle_timeout();
+        let due = !timeout.is_zero()
+            && busy.elapsed() >= timeout
+            && self.pause.deadline().is_none()
+            && unused_for(&self.activity.usage(), timeout);
+        due.then_some(timeout)
     }
 
     /// Runs before the activity gate closes, so requests are not held for the trim (GH-91).
@@ -537,6 +547,46 @@ mod tests {
             2,
             "the use since the first trim is trimmed too",
         );
+    }
+
+    /// GH-199: the timeout changes while the disk is trimmed before the idle stop.
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_changed_during_the_trim_applies_before_the_stop() {
+        for changed in [Duration::ZERO, IDLE * 10] {
+            let engine = FakeEngine::running();
+            let disk = Arc::new(SlowTrim::default());
+            let mut config = Config::default();
+            config.engine.idle_timeout = IDLE;
+            let config = watch::Sender::new(config);
+            let idle = IdleMonitor::new(
+                engine.clone(),
+                Arc::new(Activity::default()),
+                FakeContainers::default(),
+                config.subscribe(),
+                None,
+            )
+            .trim_before_stop(disk.clone());
+            let idle_stops = idle.stops();
+            let started = Instant::now();
+            let task = tokio::spawn(idle.run());
+            sleep(IDLE + Duration::from_secs(1)).await;
+            assert_eq!(disk.started(), 1, "the trim is under way");
+            config.send_modify(|c| c.engine.idle_timeout = changed);
+            sleep(SLOW_TRIM + Duration::from_secs(10)).await;
+            assert!(engine.stops().is_empty(), "{changed:?}");
+            assert_eq!(*idle_stops.borrow(), 0, "{changed:?}");
+            if changed.is_zero() {
+                sleep(Duration::from_secs(3600)).await;
+                assert!(engine.stops().is_empty(), "idle shutdown is off");
+            } else {
+                sleep(changed).await;
+                let stops = engine.stops();
+                assert_eq!(stops.len(), 1);
+                assert!(stops[0].duration_since(started) >= changed, "{stops:?}");
+                assert_eq!(*idle_stops.borrow(), 1);
+            }
+            task.abort();
+        }
     }
 
     #[tokio::test(start_paused = true)]
