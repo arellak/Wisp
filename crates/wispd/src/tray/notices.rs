@@ -26,6 +26,22 @@ impl DesktopWarning {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ContextWarning {
+    warned: bool,
+}
+
+impl ContextWarning {
+    pub(super) fn observe(&mut self, changed: bool) -> Option<Notice> {
+        let previous = std::mem::replace(&mut self.warned, changed);
+        (changed && !previous).then(|| Notice {
+            level: NoticeLevel::Warning,
+            title: "Docker context changed".to_owned(),
+            body: "Docker no longer selects Wisp. Run wisp context show to check, or wisp context use wisp to switch back.".to_owned(),
+        })
+    }
+}
+
 /// A new offer or a failed update interrupts once; checks and downloads do not.
 pub fn update_notice(
     previous: &UpdatePhase,
@@ -186,6 +202,18 @@ mod tests {
         enabled: true,
         idle_stop: false,
     };
+
+    #[test]
+    fn context_warning_rearms_only_after_recovery() {
+        let mut warning = ContextWarning::default();
+        assert!(warning.observe(false).is_none());
+        let first = warning.observe(true).unwrap();
+        assert_eq!(first.level, NoticeLevel::Warning);
+        assert!(first.body.contains("wisp context use wisp"));
+        assert!(warning.observe(true).is_none());
+        assert!(warning.observe(false).is_none());
+        assert_eq!(warning.observe(true), Some(first));
+    }
 
     #[test]
     fn desktop_warning_follows_backend_lifetime_and_ignores_the_cli() {

@@ -159,6 +159,18 @@ impl EffectiveContext {
     pub fn is_wisp(&self) -> bool {
         self.name == WISP_CONTEXT
     }
+
+    fn changed_from_wisp(&self, meta: &ContextMeta) -> bool {
+        !self.is_wisp()
+            && matches!(
+                self.source,
+                ContextSource::ConfigFile | ContextSource::Default,
+            )
+            && meta.name == WISP_CONTEXT
+            && meta.docker_host() == Some(WISP_ENGINE_HOST)
+            && meta.metadata.wisp_managed
+            && meta.metadata.previous_context.is_some()
+    }
 }
 
 /// Mirrors the docker CLI's `resolveContextName`: `DOCKER_HOST` forces `default`, then
@@ -184,6 +196,16 @@ pub fn current_context(
     env: &EnvOverrides,
 ) -> Result<EffectiveContext, ContextError> {
     Ok(resolve_context(&ConfigFile::load(config_dir)?.config, env))
+}
+
+/// Check the saved selection without enumerating every context on each tray poll.
+pub fn changed_from_wisp(config_dir: &Path, env: &EnvOverrides) -> Result<bool, ContextError> {
+    let current = current_context(config_dir, env)?;
+    if current.is_wisp() {
+        return Ok(false);
+    }
+    Ok(meta::read_context(config_dir, WISP_CONTEXT)?
+        .is_some_and(|meta| current.changed_from_wisp(&meta)))
 }
 
 /// Maintain a context for a pipe name already validated by the daemon's listener.
@@ -268,6 +290,7 @@ pub struct ContextInfo {
 pub struct ContextList {
     pub contexts: Vec<ContextInfo>,
     pub effective: EffectiveContext,
+    pub changed_from_wisp: bool,
     /// Meta files that exist but cannot be parsed. They are reported, never touched.
     pub unreadable: Vec<(PathBuf, ContextError)>,
 }
@@ -275,6 +298,9 @@ pub struct ContextList {
 pub fn list_contexts(config_dir: &Path, env: &EnvOverrides) -> Result<ContextList, ContextError> {
     let effective = current_context(config_dir, env)?;
     let stored = meta::stored_contexts(config_dir)?;
+    let changed_from_wisp = stored.contexts.iter().any(|(path, meta)| {
+        effective.changed_from_wisp(meta) && *path == meta_path(config_dir, WISP_CONTEXT)
+    });
     let default = ContextInfo {
         name: DEFAULT_CONTEXT.to_owned(),
         description: None,
@@ -304,6 +330,7 @@ pub fn list_contexts(config_dir: &Path, env: &EnvOverrides) -> Result<ContextLis
     Ok(ContextList {
         contexts,
         effective,
+        changed_from_wisp,
         unreadable: stored.unreadable,
     })
 }
@@ -398,6 +425,32 @@ mod tests {
             EnsureOutcome::Unchanged,
         );
         assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
+    }
+
+    #[test]
+    fn a_context_reset_requires_a_recorded_switch_and_no_override() {
+        let dir = desktop_dir();
+        let dir = dir.path();
+        let plain = EnvOverrides::default();
+        let check = |env: &EnvOverrides, expected| {
+            assert_eq!(changed_from_wisp(dir, env).unwrap(), expected);
+            assert_eq!(list_contexts(dir, env).unwrap().changed_from_wisp, expected);
+        };
+        ensure_wisp_context(dir).unwrap();
+        check(&plain, false);
+        use_context(dir, WISP_CONTEXT, &plain).unwrap();
+        check(&plain, false);
+        fs::write(dir.join(CONFIG_FILE), DESKTOP_FIXTURE).unwrap();
+        check(&plain, true);
+        check(&env(Some(WISP_ENGINE_HOST), None), false);
+        check(&env(None, Some("desktop-linux")), false);
+        fs::write(dir.join(CONFIG_FILE), "{}").unwrap();
+        check(&plain, true);
+        ensure_wisp_context_for_pipe(dir, "wisp-test-custom").unwrap();
+        check(&plain, false);
+        ensure_wisp_context(dir).unwrap();
+        use_context(dir, WISP_CONTEXT, &plain).unwrap();
+        check(&plain, false);
     }
 
     #[test]

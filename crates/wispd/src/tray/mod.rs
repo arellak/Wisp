@@ -22,6 +22,7 @@ use wisp_core::{
     resources::OomEvent,
     state::{ApiClient, LazyStart},
 };
+use wisp_engine::context::{self, EnvOverrides};
 use wisp_ipc::{Event, GuiPage, ShowGui, UpdatePhase, UpdateState};
 use wisp_platform::{
     EngineHost,
@@ -78,6 +79,7 @@ pub fn model(
 
 /// What the tray follows besides the engine state.
 pub struct TraySources {
+    pub docker_config: Option<(std::path::PathBuf, EnvOverrides)>,
     pub running: watch::Receiver<Vec<RunningContainer>>,
     pub cli: Option<ContainerCli>,
     pub pause: IdlePause,
@@ -313,6 +315,8 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
         let mut desktop = notices::DesktopWarning::default();
+        let mut context_warning = notices::ContextWarning::default();
+        let mut context_checks = tokio::task::JoinSet::new();
         let mut check = tokio::time::interval(std::time::Duration::from_secs(60));
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -331,12 +335,27 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                     self.on_state(&state);
                     if state != EngineState::Running {
                         desktop = notices::DesktopWarning::default();
+                    } else {
                         check.reset_immediately();
                     }
                 }
-                _ = check.tick(), if self.state == EngineState::Running && self.settings().enabled => {
-                    if let Ok(processes) = wisp_platform::probe::processes()
+                _ = check.tick(), if self.settings().enabled => {
+                    if self.state == EngineState::Running
+                        && let Ok(processes) = wisp_platform::probe::processes()
                         && let Some(warning) = desktop.observe(&processes)
+                    {
+                        self.shell.notify(warning);
+                    }
+                    if context_checks.is_empty() && self.config.borrow().docker.manage_context
+                        && let Some((dir, env)) = sources.docker_config.clone()
+                    {
+                        context_checks.spawn_blocking(move || context::changed_from_wisp(&dir, &env));
+                    }
+                }
+                Some(result) = context_checks.join_next(), if !context_checks.is_empty() => {
+                    if let Ok(Ok(changed)) = result
+                        && self.settings().enabled && self.config.borrow().docker.manage_context
+                        && let Some(warning) = context_warning.observe(changed)
                     {
                         self.shell.notify(warning);
                     }
@@ -725,6 +744,53 @@ mod tests {
         .unwrap();
     }
 
+    fn test_sources(bus: &wisp_ipc::EventBus) -> TraySources {
+        TraySources {
+            docker_config: None,
+            cli: None,
+            running: watch::channel(Vec::new()).1,
+            pause: IdlePause::default(),
+            idle_stops: watch::channel(0).1,
+            memory: watch::channel(None).1,
+            lazy_start: watch::channel(None).1,
+            oom: bus.subscribe(wisp_ipc::Topic::Oom),
+            update: watch::channel(UpdateState {
+                current: "0.1.0".to_owned(),
+                checked_at: None,
+                phase: UpdatePhase::Idle,
+            })
+            .1,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_warns_even_before_the_engine_starts() {
+        let h = harness(EngineState::Stopped, yes);
+        let dir = tempfile::tempdir().unwrap();
+        let env = EnvOverrides::default();
+        context::ensure_wisp_context(dir.path()).unwrap();
+        context::use_context(dir.path(), context::WISP_CONTEXT, &env).unwrap();
+        let path = dir.path().join(context::CONFIG_FILE);
+        let reset = r#"{"currentContext":"default"}"#;
+        std::fs::write(&path, reset).unwrap();
+        let bus = wisp_ipc::EventBus::new();
+        let (events, receiver) = mpsc::unbounded_channel();
+        let sources = TraySources {
+            docker_config: Some((dir.path().to_owned(), env)),
+            ..test_sources(&bus)
+        };
+        let task = tokio::spawn(h.controller.run_loop(receiver, sources));
+        eventually(|| !h.shell.notices.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            h.shell.notices.lock().unwrap()[0].title,
+            "Docker context changed",
+        );
+        assert!(h.engine.calls.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), reset);
+        drop(events);
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn the_loop_draws_the_current_state_and_follows_changes() {
         let h = harness(EngineState::Stopped, yes);
@@ -734,19 +800,10 @@ mod tests {
         let (lazy_start, lazy_starts) = watch::channel(None);
         let bus = wisp_ipc::EventBus::new();
         let sources = TraySources {
-            cli: None,
-            running: watch::channel(Vec::new()).1,
-            pause: IdlePause::default(),
             idle_stops,
             memory: memory_updates,
             lazy_start: lazy_starts,
-            oom: bus.subscribe(wisp_ipc::Topic::Oom),
-            update: watch::channel(UpdateState {
-                current: "0.1.0".to_owned(),
-                checked_at: None,
-                phase: UpdatePhase::Idle,
-            })
-            .1,
+            ..test_sources(&bus)
         };
         let task = tokio::spawn(h.controller.run_loop(receiver, sources));
         eventually(|| !tooltips(&h.shell).is_empty()).await;

@@ -59,7 +59,6 @@ fn default_pipe_allowed(args: &Args, config: &Config, custom_home: bool) -> bool
     config.docker.serve_default_pipe && normal_instance(args, custom_home)
 }
 
-#[cfg(windows)]
 fn normal_instance(args: &Args, custom_home: bool) -> bool {
     !custom_home
         && args.docker_pipe.is_none()
@@ -458,6 +457,15 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         shutdown.clone(),
         config.subscribe(),
         TraySources {
+            docker_config: if !docker.is_empty()
+                && normal_instance(args, std::env::var_os("WISP_HOME").is_some())
+            {
+                wisp_engine::context::docker_config_dir()
+                    .ok()
+                    .map(|dir| (dir, wisp_engine::context::EnvOverrides::from_process()))
+            } else {
+                None
+            },
             running,
             cli: if docker.is_empty() {
                 None
