@@ -107,6 +107,16 @@ fn config(distro: &DistroName, home: &tempfile::TempDir, tarball: PathBuf) -> Ws
 #[tokio::test]
 #[ignore = "needs WSL 2 and a distro tarball in WISP_TEST_DISTRO_TARBALL"]
 async fn move_stopped_disk_keeps_the_marker_and_updates_the_backend() {
+    check_move(true).await;
+}
+
+#[tokio::test]
+#[ignore = "needs WSL 2 and a fresh distro archive in WISP_TEST_DISTRO_TARBALL"]
+async fn move_before_first_boot_keeps_the_registered_disk_and_data() {
+    check_move(false).await;
+}
+
+async fn check_move(boot_first: bool) {
     let Some(tarball) = std::env::var_os(TARBALL_ENV).map(PathBuf::from) else {
         eprintln!("skipped: set {TARBALL_ENV} to a distro tarball");
         return;
@@ -123,18 +133,21 @@ async fn move_stopped_disk_keeps_the_marker_and_updates_the_backend() {
     std::fs::create_dir_all(&source).unwrap();
     cli::import(&distro, &source, &tarball).await.unwrap();
     let target = home.path().join("moved disk");
-    cli::exec(
-        &distro,
-        "/bin/sh",
-        &["-c", "echo retained > /root/move-marker"],
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        wsl::move_disk(&paths, &distro, &target).await,
-        Err(wsl::MoveError::Running)
-    ));
-    cli::terminate(&distro).await.unwrap();
+    if boot_first {
+        cli::exec(
+            &distro,
+            "/bin/sh",
+            &["-c", "echo retained > /root/move-marker"],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            wsl::move_disk(&paths, &distro, &target).await,
+            Err(wsl::MoveError::Running)
+        ));
+        cli::terminate(&distro).await.unwrap();
+    }
+    assert!(!running(&distro));
     let expected = match wsl::move_disk(&paths, &distro, &target).await {
         Ok(()) => {
             assert!(!source.join("ext4.vhdx").exists());
@@ -149,15 +162,29 @@ async fn move_stopped_disk_keeps_the_marker_and_updates_the_backend() {
         }
         Err(error) => panic!("unexpected move failure: {error}"),
     };
+    let recorded =
+        std::fs::read_to_string(paths.state_dir().join(format!("{distro}.location"))).unwrap();
+    assert_eq!(recorded.lines().count(), 1, "unfinished move intent");
+    assert!(wsl::same_dir(
+        std::path::Path::new(recorded.trim_end()),
+        &expected
+    ));
     let config = WslBackendConfig::new(distro.clone(), &paths).unwrap();
     assert!(wsl::same_dir(&config.install_dir, &expected));
     let backend = WslBackend::new(config, CarrierConnector::new(AgentSettings::default()));
     assert!(backend.is_installed().await.unwrap());
     assert!(backend.disk().path().unwrap().unwrap().is_file());
-    let marker = cli::exec(&distro, "/bin/cat", &["/root/move-marker"])
-        .await
-        .unwrap();
-    assert_eq!(marker.trim(), "retained");
+    if boot_first {
+        let marker = cli::exec(&distro, "/bin/cat", &["/root/move-marker"])
+            .await
+            .unwrap();
+        assert_eq!(marker.trim(), "retained");
+    } else {
+        let release = cli::exec(&distro, "/bin/cat", &["/etc/alpine-release"])
+            .await
+            .unwrap();
+        assert!(!release.trim().is_empty());
+    }
     drop(cleanup);
     assert!(!registered(&distro));
 }
