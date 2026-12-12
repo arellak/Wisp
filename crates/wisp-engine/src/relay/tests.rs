@@ -130,6 +130,102 @@ async fn a_chunked_create_body_is_rewritten_with_a_new_length() {
     assert_eq!(value["HostConfig"]["Binds"][0], "/mnt/c/src:/app");
 }
 
+async fn read_interim(stream: &mut DuplexStream) -> Vec<u8> {
+    let mut interim = vec![0; http::CONTINUE.len()];
+    timeout(LIMIT, stream.read_exact(&mut interim))
+        .await
+        .expect("an interim response in time")
+        .unwrap();
+    interim
+}
+
+/// GH-200: the relay buffers a create body for path translation before dockerd sees the
+/// request, so the client's `Expect: 100-continue` is answered by the relay.
+#[tokio::test]
+async fn a_rewritten_create_that_expects_100_continue_gets_it_once() {
+    let (mut client, mut dockerd) = relayed();
+    let json = br#"{"Image":"alpine","HostConfig":{"Binds":["C:\\src:/app"]}}"#;
+    let head = format!(
+        "POST /v1.47/containers/create HTTP/1.1\r\nHost: docker\r\nExpect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        json.len(),
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    assert_eq!(read_interim(&mut client).await, http::CONTINUE);
+    client.write_all(json).await.unwrap();
+
+    let (head, body) = read_message(&mut dockerd).await;
+    let head = String::from_utf8(head).unwrap();
+    assert!(!head.to_ascii_lowercase().contains("expect"), "{head}");
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["HostConfig"]["Binds"][0], "/mnt/c/src:/app");
+    dockerd
+        .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}")
+        .await
+        .unwrap();
+    let (head, body) = read_message(&mut client).await;
+    assert!(
+        head.starts_with(b"HTTP/1.1 201 Created"),
+        "one final response, no second interim",
+    );
+    assert_eq!(body, b"{}");
+}
+
+#[tokio::test]
+async fn a_streamed_body_that_expects_100_continue_gets_dockerds_answer() {
+    let (mut client, dockerd) = relayed();
+    let body = b"image tarball";
+    let head = format!(
+        "POST /images/load HTTP/1.1\r\nHost: docker\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+        body.len(),
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    let mut dockerd = BufReader::new(dockerd);
+    let received = timeout(LIMIT, http::read_head(&mut dockerd))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8(received)
+            .unwrap()
+            .contains("Expect: 100-continue"),
+    );
+    dockerd.get_mut().write_all(http::CONTINUE).await.unwrap();
+    assert_eq!(read_interim(&mut client).await, http::CONTINUE);
+    client.write_all(body).await.unwrap();
+    let received = timeout(
+        LIMIT,
+        http::read_body(Framing::Length(body.len() as u64), &mut dockerd, 1 << 20),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(received, body);
+    dockerd
+        .get_mut()
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_message(&mut client).await;
+    assert!(head.starts_with(b"HTTP/1.1 200 OK"));
+}
+
+#[tokio::test]
+async fn an_oversized_create_that_expects_100_continue_is_refused_at_once() {
+    let (mut client, _dockerd) = relayed();
+    let head = format!(
+        "POST /containers/create HTTP/1.1\r\nHost: docker\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+        MAX_REWRITE_BODY + 1,
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    let (head, _) = read_message(&mut client).await;
+    assert!(
+        head.starts_with(b"HTTP/1.1 413 "),
+        "{}",
+        String::from_utf8_lossy(&head),
+    );
+}
+
 #[tokio::test]
 async fn a_rewrite_error_is_a_docker_error_and_the_connection_stays_usable() {
     let (mut client, mut dockerd) = relayed();

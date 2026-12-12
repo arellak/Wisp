@@ -140,6 +140,9 @@ enum Exchange {
         close: bool,
         verdict: oneshot::Sender<Verdict>,
     },
+    /// The relay reads a body it rewrites before dockerd sees the request, so it answers the
+    /// client's `Expect: 100-continue` itself (GH-200).
+    Continue,
 }
 
 type ClientReader<C> = BufReader<ReadHalf<C>>;
@@ -371,7 +374,7 @@ async fn forward_requests<C: AsyncRead + Send>(
             hold_start(gate.as_ref(), &head).await;
         }
         let (verdict, mut answer) = oneshot::channel();
-        match prepare(&head, client, rewriter.as_ref()).await {
+        match prepare(&head, client, rewriter.as_ref(), &exchanges).await {
             Prepared::Local { response, close } => {
                 let _ = exchanges
                     .send(Exchange::Local {
@@ -480,6 +483,7 @@ async fn prepare<C: AsyncRead>(
     head: &[u8],
     client: &mut ClientReader<C>,
     rewriter: &dyn RequestRewriter,
+    exchanges: &mpsc::Sender<Exchange>,
 ) -> Prepared {
     let request = match http::parse_request(head) {
         Ok(request) => request,
@@ -504,6 +508,25 @@ async fn prepare<C: AsyncRead>(
     else {
         return Prepared::Streamed { framing };
     };
+    if framing != Framing::Empty && request.expects_continue() {
+        if let Framing::Length(len) = framing
+            && len > MAX_REWRITE_BODY as u64
+        {
+            let e = HttpError::BodyTooLarge {
+                limit: MAX_REWRITE_BODY,
+            };
+            return Prepared::Local {
+                response: docker_error(413, &e.to_string(), true),
+                close: true,
+            };
+        }
+        if exchanges.send(Exchange::Continue).await.is_err() {
+            return Prepared::Local {
+                response: Vec::new(),
+                close: true,
+            };
+        }
+    }
     let body = match http::read_body(framing, client, MAX_REWRITE_BODY).await {
         Ok(body) => body,
         Err(e @ HttpError::BodyTooLarge { .. }) => {
@@ -563,6 +586,11 @@ async fn forward_responses<C: AsyncWrite + Send>(
             }
         };
         let (head_request, kind, verdict) = match exchange {
+            Exchange::Continue => {
+                client.write_all(http::CONTINUE).await?;
+                client.flush().await?;
+                continue;
+            }
             Exchange::Local {
                 response,
                 close,
