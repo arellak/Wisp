@@ -289,12 +289,32 @@ fn volumes_and_networks_pages() {
     std::fs::create_dir_all(&context.downloads_dir).unwrap();
     let suggested = volumes.invoke_suggest_export("shop_data".into());
     assert!(suggested.ends_with("shop_data.tar"), "{suggested}");
-    assert!(volumes.invoke_check_export(suggested.clone()).is_empty());
+    let _ = std::fs::remove_file(suggested.as_str());
     assert!(
-        !volumes
-            .invoke_check_export("relative.tar".into())
+        volumes
+            .invoke_check_export(suggested.clone(), false)
             .is_empty(),
     );
+    assert!(
+        !volumes
+            .invoke_check_export("relative.tar".into(), false)
+            .is_empty(),
+    );
+    std::fs::write(suggested.as_str(), b"backup").unwrap();
+    assert!(
+        volumes
+            .invoke_check_export(suggested.clone(), false)
+            .contains("Replace"),
+        "GH-179: an existing backup needs consent",
+    );
+    volumes.invoke_export(suggested.clone(), false);
+    assert!(recorded.take().is_empty(), "no export without consent");
+    assert!(
+        volumes
+            .invoke_check_export(suggested.clone(), true)
+            .is_empty(),
+    );
+    std::fs::remove_file(suggested.as_str()).unwrap();
     assert!(
         !volumes
             .invoke_check_import(suggested.clone(), "".into())
@@ -314,7 +334,7 @@ fn volumes_and_networks_pages() {
         driver: "".into(),
         labels: "team=web".into(),
     });
-    volumes.invoke_export(suggested.clone());
+    volumes.invoke_export(suggested.clone(), true);
     volumes.invoke_prune(1);
     volumes.invoke_remove();
     assert_eq!(
@@ -328,6 +348,7 @@ fn volumes_and_networks_pages() {
             Request::Volume(VolumeRequest::Export {
                 name: "shop_data".to_owned(),
                 path: suggested.as_str().into(),
+                replace: true,
             }),
             Request::Volume(VolumeRequest::Prune(VolumePrune::All)),
             Request::Volume(VolumeRequest::Remove(vec!["shop_data".to_owned()])),

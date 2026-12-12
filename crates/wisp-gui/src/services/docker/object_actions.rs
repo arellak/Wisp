@@ -14,8 +14,15 @@ pub enum VolumeRequest {
     Prune(VolumePrune),
     Sizes,
     Inspect(String),
-    Export { name: String, path: PathBuf },
-    Import { name: String, path: PathBuf },
+    Export {
+        name: String,
+        path: PathBuf,
+        replace: bool,
+    },
+    Import {
+        name: String,
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +92,11 @@ pub async fn volume(
                 .map_err(|error| error_message(&error));
             Some(ActionUpdate::VolumeDetail(name, detail))
         }
-        VolumeRequest::Export { name, path } => Some(match api.export_volume(&name, &path).await {
+        VolumeRequest::Export {
+            name,
+            path,
+            replace,
+        } => Some(match api.export_volume(&name, &path, replace).await {
             Ok(bytes) => ActionUpdate::Succeeded {
                 title: format!("Exported {name}"),
                 message: format!("{} to {}", size(clamp(bytes)), path.display()),

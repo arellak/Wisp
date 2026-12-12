@@ -113,8 +113,13 @@ impl DockerObjects for BollardApi {
         })
     }
 
-    async fn export_volume(&self, name: &str, path: &std::path::Path) -> Result<u64, ApiError> {
-        self.archive().export(name, path).await
+    async fn export_volume(
+        &self,
+        name: &str,
+        path: &std::path::Path,
+        replace: bool,
+    ) -> Result<u64, ApiError> {
+        self.archive().export(name, path, replace).await
     }
 
     async fn import_volume(&self, name: &str, path: &std::path::Path) -> Result<u64, ApiError> {

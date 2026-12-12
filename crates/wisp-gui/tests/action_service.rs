@@ -166,8 +166,8 @@ impl DockerObjects for FakeControl {
         })
     }
 
-    async fn export_volume(&self, name: &str, path: &Path) -> Result<u64, ApiError> {
-        self.call(format!("volume export {name} {}", path.display()))?;
+    async fn export_volume(&self, name: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
+        self.call(format!("volume export {name} {} {replace}", path.display()))?;
         Ok(10_240)
     }
 
@@ -657,6 +657,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
             h.send(Request::Volume(VolumeRequest::Export {
                 name: "data".to_owned(),
                 path: archive.clone(),
+                replace: false,
             }))
             .await;
             h.send(Request::Volume(VolumeRequest::Import {
@@ -672,7 +673,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                     "volume create data local",
                     "system df",
                     "volume inspect data",
-                    r"volume export data C:\Users\me\Downloads\data.tar",
+                    r"volume export data C:\Users\me\Downloads\data.tar false",
                     r"volume import copy C:\Users\me\Downloads\data.tar",
                     "volume prune All",
                 ],

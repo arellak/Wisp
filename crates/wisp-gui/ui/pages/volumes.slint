@@ -203,12 +203,12 @@ export component VolumesPage inherits Rectangle {
         height: parent.height;
         volume: VolumeState.selection.name;
         suggested-path: VolumeState.suggest-export(VolumeState.selection.name);
-        check(path) => {
-            return VolumeState.check-export(path);
+        check(path, replace) => {
+            return VolumeState.check-export(path, replace);
         }
-        export(path) => {
+        export(path, replace) => {
             root.dialog = VolumeDialog.none;
-            VolumeState.export(path);
+            VolumeState.export(path, replace);
         }
         closed => {
             root.dialog = VolumeDialog.none;

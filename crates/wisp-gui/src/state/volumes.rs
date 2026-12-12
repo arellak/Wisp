@@ -216,7 +216,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
             .to_string()
             .into()
     });
-    state.on_check_export(|path| error_text(forms::export_path(&path)));
+    state.on_check_export(|path, replace| error_text(forms::export_path(&path, replace)));
     state.on_check_import(|path, volume| {
         error_text(forms::import_path(&path).and_then(|_| forms::volume_name(&volume)))
     });
@@ -271,8 +271,8 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         send(Request::Volume(VolumeRequest::Inspect(volume.name)));
     });
     let (weak, send) = (app.as_weak(), requests.clone());
-    state.on_export(move |path| {
-        let (Some(app), Ok(path)) = (weak.upgrade(), forms::export_path(&path)) else {
+    state.on_export(move |path, replace| {
+        let (Some(app), Ok(path)) = (weak.upgrade(), forms::export_path(&path, replace)) else {
             return;
         };
         let Ok([volume]) = <[Volume; 1]>::try_from(selected(&weak)) else {
@@ -286,6 +286,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         send(Request::Volume(VolumeRequest::Export {
             name: volume.name,
             path,
+            replace,
         }));
     });
     let (weak, send) = (app.as_weak(), requests.clone());

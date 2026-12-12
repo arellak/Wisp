@@ -1,22 +1,24 @@
 import { ButtonKind } from "../types.slint";
 import { Button } from "button.slint";
+import { Checkbox } from "checkbox.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
 import { TextField } from "text-field.slint";
 
 export component ExportVolumeDialog inherits Dialog {
     in property <string> volume;
     in property <string> suggested-path;
-    pure callback check(path: string) -> string;
-    callback export(path: string);
+    pure callback check(path: string, replace: bool) -> string;
+    callback export(path: string, replace: bool);
     callback closed();
 
     property <string> path: root.suggested-path;
+    property <bool> replace;
     property <string> error;
 
     function submit() {
-        root.error = root.check(root.path);
+        root.error = root.check(root.path, root.replace);
         if root.error == "" {
-            root.export(root.path);
+            root.export(root.path, root.replace);
         }
     }
 
@@ -41,6 +43,14 @@ export component ExportVolumeDialog inherits Dialog {
         }
         accepted => {
             root.submit();
+        }
+    }
+    Checkbox {
+        text: "Replace the file if it exists";
+        checked: root.replace;
+        toggled(checked) => {
+            root.replace = checked;
+            root.error = "";
         }
     }
     DialogButtons {

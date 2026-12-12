@@ -33,6 +33,10 @@ pub enum FormError {
     NoFile,
     #[error("The folder does not exist.")]
     NoFolder,
+    #[error("A file with this name exists. Tick Replace to overwrite it, or pick another name.")]
+    FileExists,
+    #[error("This is a folder. Enter the path of a .tar file.")]
+    IsFolder,
 }
 
 /// `docker volume create` with the local driver accepts `[a-zA-Z0-9][a-zA-Z0-9_.-]+`.
@@ -164,12 +168,19 @@ fn absolute(text: &str) -> Result<PathBuf, FormError> {
     }
 }
 
-/// Where an export goes: a full path whose folder exists.
-pub fn export_path(text: &str) -> Result<PathBuf, FormError> {
+/// Where an export goes: a full path whose folder exists, and no file there unless `replace`.
+pub fn export_path(text: &str, replace: bool) -> Result<PathBuf, FormError> {
     let path = absolute(text)?;
     match path.parent() {
-        Some(folder) if folder.is_dir() => Ok(path),
-        _ => Err(FormError::NoFolder),
+        Some(folder) if folder.is_dir() => {}
+        _ => return Err(FormError::NoFolder),
+    }
+    if path.is_dir() {
+        Err(FormError::IsFolder)
+    } else if path.exists() && !replace {
+        Err(FormError::FileExists)
+    } else {
+        Ok(path)
     }
 }
 
@@ -264,13 +275,18 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let text = file.display().to_string();
         assert_eq!(import_path(&format!("\"{text}\"")), Ok(file.clone()));
-        assert_eq!(export_path(&text), Ok(file));
+        assert_eq!(export_path(&text, false), Err(FormError::FileExists));
+        assert_eq!(export_path(&text, true), Ok(file));
+        assert_eq!(
+            export_path(&dir.path().display().to_string(), true),
+            Err(FormError::IsFolder),
+        );
         assert_eq!(import_path("vol.tar"), Err(FormError::PathRelative));
         assert_eq!(import_path(""), Err(FormError::PathMissing));
         let missing = dir.path().join("missing.tar").display().to_string();
         assert_eq!(import_path(&missing), Err(FormError::NoFile));
         let nowhere = dir.path().join("no").join("x.tar").display().to_string();
-        assert_eq!(export_path(&nowhere), Err(FormError::NoFolder));
+        assert_eq!(export_path(&nowhere, false), Err(FormError::NoFolder));
         assert_eq!(
             default_export_path(dir.path(), "data"),
             dir.path().join("data.tar"),
