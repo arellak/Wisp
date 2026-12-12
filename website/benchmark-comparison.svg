@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000"
+     role="img" aria-labelledby="title description" font-family="Inter, Arial, sans-serif" fill="#f7f7f8">
+  <title id="title">Wisp vs Docker Desktop on Windows 11</title>
+  <desc id="description">Medians of three runs on 12 December 2026. Windows host memory excludes the WSL VM.
+    Wisp used 6.5 MiB idle with its engine stopped versus 235.7 MiB for Docker Desktop with its engine running.
+    With Compose the two used 13.8 MiB and 260 MiB. The large image build took 95.2 s and 103 s respectively.</desc>
+  <defs>
+    <g id="grid">
+      <path d="M365 48v113" stroke="#56565d"/>
+      <path d="M612.5 48v113 M860 48v113 M1107.5 48v113 M1355 48v113" stroke="#34343b"/>
+      <g text-anchor="end" font-size="25" font-weight="650">
+        <text x="348" y="86">Wisp</text>
+        <text x="348" y="141">Docker Desktop</text>
+      </g>
+    </g>
+    <g id="memory-scale" text-anchor="middle" font-size="17" fill="#a5a5ad">
+      <text x="365" y="185">0</text>
+      <text x="612.5" y="185">70</text>
+      <text x="860" y="185">140</text>
+      <text x="1107.5" y="185">210</text>
+      <text x="1355" y="185">280</text>
+    </g>
+  </defs>
+  <rect width="1600" height="1000" fill="#08080a"/>
+  <text x="94" y="71" font-size="52" font-weight="750">Wisp vs Docker Desktop</text>
+  <text x="96" y="113" font-size="25" fill="#a5a5ad">Performance benchmarks on Windows 11  •  Lower is better</text>
+  <text x="1506" y="70" font-size="18" font-weight="600" fill="#a5a5ad" text-anchor="end">DEC 2026</text>
+  <path d="M96 140H1504 M96 866H1504" stroke="#333338"/>
+
+  <g transform="translate(0 190)">
+    <text x="96" font-size="30" font-weight="700">Idle host memory</text>
+    <text x="96" y="30" font-size="20" fill="#a5a5ad">Wisp engine stopped · Docker Desktop engine running</text>
+    <text x="1504" font-size="30" font-weight="700" fill="#ac8bfa" text-anchor="end">97.2% less</text>
+    <use href="#grid"/>
+    <use href="#memory-scale"/>
+    <rect x="365" y="55" width="22.9821" height="46" fill="#ac8bfa"/>
+    <text x="399.9821" y="86" font-size="25" font-weight="750" fill="#ac8bfa">6.5 MiB</text>
+    <rect x="365" y="110" width="833.3679" height="46" fill="#a5a5aa"/>
+    <text x="1185.3679" y="141" font-size="25" font-weight="750" fill="#101014" text-anchor="end">235.7 MiB</text>
+  </g>
+
+  <g transform="translate(0 425)">
+    <text x="96" font-size="30" font-weight="700">Compose stack host memory</text>
+    <text x="96" y="30" font-size="20" fill="#a5a5ad">PostgreSQL + Redis + Node.js</text>
+    <text x="1504" font-size="30" font-weight="700" fill="#ac8bfa" text-anchor="end">94.7% less</text>
+    <use href="#grid"/>
+    <use href="#memory-scale"/>
+    <rect x="365" y="55" width="48.7929" height="46" fill="#ac8bfa"/>
+    <text x="425.7929" y="86" font-size="25" font-weight="750" fill="#ac8bfa">13.8 MiB</text>
+    <rect x="365" y="110" width="919.2857" height="46" fill="#a5a5aa"/>
+    <text x="1271.2857" y="141" font-size="25" font-weight="750" fill="#101014" text-anchor="end">260 MiB</text>
+  </g>
+
+  <g transform="translate(0 660)">
+    <text x="96" font-size="30" font-weight="700">Large image build time</text>
+    <text x="96" y="30" font-size="20" fill="#a5a5ad">1 GiB random layer + gzip pass</text>
+    <text x="1504" font-size="30" font-weight="700" fill="#ac8bfa" text-anchor="end">7.6% less time</text>
+    <use href="#grid"/>
+    <g text-anchor="middle" font-size="17" fill="#a5a5ad">
+      <text x="365" y="185">0</text>
+      <text x="612.5" y="185">30</text>
+      <text x="860" y="185">60</text>
+      <text x="1107.5" y="185">90</text>
+      <text x="1355" y="185">120</text>
+    </g>
+    <rect x="365" y="55" width="785.4" height="46" fill="#ac8bfa"/>
+    <text x="1137.4" y="86" font-size="25" font-weight="750" fill="#101014" text-anchor="end">95.2 s</text>
+    <rect x="365" y="110" width="849.75" height="46" fill="#a5a5aa"/>
+    <text x="1201.75" y="141" font-size="25" font-weight="750" fill="#101014" text-anchor="end">103 s</text>
+  </g>
+
+  <g font-size="19" fill="#a5a5ad">
+    <text x="96" y="901">Ryzen 5 3600 · 32 GiB RAM · Wisp development build vs Docker Desktop 4.26.1 · Median of 3 runs</text>
+    <text x="96" y="930">Host memory excludes WSL VM memory. Engine versions differ. Results measured 12 Dec 2026.</text>
+    <text x="96" y="959" font-size="18">Source · github.com/arellak/Wisp/blob/main/docs/benchmarks.md</text>
+  </g>
+</svg>

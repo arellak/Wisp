@@ -25,6 +25,8 @@ Give each new guide its own title, description, canonical URL, Open Graph and Tw
 
 When release status, commands or benchmarks change, check the repository README, `docs/guide/`, `docs/install.md`, `docs/config.md`, `docs/benchmarks.md` and `crates/wisp-cli/src/cli.rs`. Update the site copy, metadata and `llms.txt` together. Keep measurement dates, test conditions and links to the original results.
 
+The homepage and repository README share [benchmark-comparison.svg](benchmark-comparison.svg). When updating the chart, check the medians in [the benchmark report](../docs/benchmarks.md). Keep the SVG description, homepage table and README alt text in sync. Calculate the reduction as `100 × (1 − Wisp / Docker Desktop)` and round to one decimal place. Each bar spans `990 × value / axis maximum` SVG units. Use the same scale for both products and update the axis labels and value positions together.
+
 ## Smoke test
 
 1. Open every page offline. Check that the local icon and styles load and no external requests are attempted.
