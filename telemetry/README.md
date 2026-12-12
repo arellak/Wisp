@@ -60,6 +60,31 @@ python3 -B receiver.py summary --by ram
 
 The two groups each contain ten samples. The smaller RAM class shows a median warm start above 4,000 through 6,000 ms. The larger class shows above 1,000 through 1,500 ms. Remove the temporary demo directory after inspecting it.
 
+## Linux service configuration
+
+The planned endpoint is `https://analytics.wisp-stack.org/v1/reports`. These files
+assume a Linux server with systemd, Python 3.10+, Gunicorn at `/usr/bin/gunicorn`
+and Nginx. DNS and certificates are managed on the server. Installing the service
+does not enable reports in existing Wisp binaries.
+
+1. Use a dedicated, unprivileged `wisp-telemetry` account and group. Place
+   `receiver.py` in the root-owned directory `/opt/wisp-telemetry`. Keep both
+   read-only to the service account.
+2. Copy [wisp-telemetry.conf](systemd/wisp-telemetry.conf) to
+   `/etc/wisp-telemetry.conf` and replace the example version with the approved
+   release list. Install the two service files and timer from [systemd](systemd/)
+   under `/etc/systemd/system/`. systemd creates the private state directory.
+3. Run `systemctl daemon-reload` then
+   `systemctl enable --now wisp-telemetry.service wisp-telemetry-prune.timer`.
+   The service checks its release list and opens the database before accepting
+   traffic. The daily timer runs independently of the web workers.
+4. Include [nginx.conf](nginx.conf) in the server's HTTP configuration. Adjust
+   the certificate paths and check the configuration with `nginx -t` before
+   reloading. Apply the logging and retention rules below to the entire route.
+   Keep the upstream on loopback. Monitor service and timer status with systemd.
+5. To disable collection, remove the public route and stop the web service.
+   Leave the expiry timer running until the retention window has elapsed.
+
 ## Operate the service
 
 1. Use an operator-controlled HTTPS hostname and a dedicated service account. Put `receiver.py` in a read-only application directory. Give the service a private local state directory (mode 0700) outside the web root and repository. Use a restrictive umask such as 077. Keep the application, Python, SQLite, WSGI server and proxy patched.
@@ -71,7 +96,7 @@ umask 077
 export WISP_TELEMETRY_DB=/var/lib/wisp-telemetry/counts.sqlite
 export WISP_TELEMETRY_RELEASES=0.1.0
 python3 -B receiver.py prune
-gunicorn --bind 127.0.0.1:8081 --workers 2 --timeout 10 --umask 077 \
+gunicorn --bind 127.0.0.1:8081 --workers 2 --timeout 10 --umask 0o077 \
     --error-logfile /dev/null receiver:application
 ```
 

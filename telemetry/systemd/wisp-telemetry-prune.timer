@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily expiry of Wisp performance counters
+
+[Timer]
+OnCalendar=*-*-* 00:05:00 UTC
+Persistent=true
+Unit=wisp-telemetry-prune.service
+
+[Install]
+WantedBy=timers.target

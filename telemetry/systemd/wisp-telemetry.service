@@ -1,0 +1,31 @@
+[Unit]
+Description=Wisp aggregate performance receiver
+After=network.target
+
+[Service]
+User=wisp-telemetry
+Group=wisp-telemetry
+WorkingDirectory=/opt/wisp-telemetry
+EnvironmentFile=/etc/wisp-telemetry.conf
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=wisp-telemetry
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/bin/python3 -B receiver.py check
+ExecStart=/usr/bin/gunicorn --bind 127.0.0.1:8081 --workers 2 --timeout 10 --umask 0o077 --error-logfile /dev/null receiver:application
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

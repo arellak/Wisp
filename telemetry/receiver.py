@@ -105,6 +105,19 @@ def store(path, report=None):
             )
 
 
+def allowed_releases():
+    releases = os.environ.get("WISP_TELEMETRY_RELEASES", "").split(",")
+    if len(releases) > 8 or not all(VERSION.fullmatch(v) for v in releases):
+        raise ValueError("Invalid WISP_TELEMETRY_RELEASES")
+    return releases
+
+
+def preflight():
+    """Validate the deployment and exercise writable storage without adding a report."""
+    allowed_releases()
+    store(database())
+
+
 def receive(env):
     if env.get("PATH_INFO") != "/v1/reports" or env.get("QUERY_STRING"):
         return HTTPStatus.NOT_FOUND
@@ -118,8 +131,9 @@ def receive(env):
         return HTTPStatus.LENGTH_REQUIRED
     if len(size) > 4 or int(size) > MAX_BODY:
         return HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-    releases = os.environ.get("WISP_TELEMETRY_RELEASES", "").split(",")
-    if len(releases) > 8 or not all(VERSION.fullmatch(v) for v in releases):
+    try:
+        releases = allowed_releases()
+    except ValueError:
         return HTTPStatus.SERVICE_UNAVAILABLE
     try:
         body = env["wsgi.input"].read(int(size))
@@ -201,11 +215,17 @@ def summary(path, dimension):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="Validate the release list and initialize storage")
     commands.add_parser("prune", help="Expire old counters, including when traffic stops")
     query = commands.add_parser("summary", help="Compare Wisp releases by one dimension")
     query.add_argument("--by", choices=DIMENSIONS, default="ram")
     args = cli.parse_args()
-    if args.command == "prune":
+    if args.command == "check":
+        try:
+            preflight()
+        except (KeyError, ValueError, sqlite3.Error):
+            cli.exit(1, "Receiver configuration or storage unavailable.\n")
+    elif args.command == "prune":
         store(database())
     else:
         print(json.dumps(list(summary(database(), args.by)), indent=2))
