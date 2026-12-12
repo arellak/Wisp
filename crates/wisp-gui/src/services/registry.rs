@@ -1,4 +1,4 @@
-//! Use an isolated CLI config for login. Only the helper route is added to the user's config.
+//! Use an isolated CLI config for login. Save the helper route and clear replaced inline credentials.
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -99,6 +99,17 @@ fn route(config: &mut DockerConfig, key: &str) -> Result<()> {
         return Err("This registry already uses a different credential helper.");
     }
     map.insert(key.to_owned(), json!("wincred"));
+    if let Some(auths) = config.other.get_mut("auths").filter(|v| !v.is_null())
+        && let Some(auth) = auths.as_object_mut().ok_or(CONFIG)?.get_mut(key)
+        && !auth.is_null()
+    {
+        auth.as_object_mut().ok_or(CONFIG)?.retain(|field, _| {
+            !matches!(
+                field.to_ascii_lowercase().as_str(),
+                "auth" | "username" | "password" | "identitytoken" | "registrytoken"
+            )
+        });
+    }
     Ok(())
 }
 
@@ -318,6 +329,42 @@ mod tests {
             cmd.get_envs()
                 .any(|(key, value)| key == "DOCKER_CONTEXT" && value.is_none())
         );
+    }
+
+    #[test]
+    fn replace_inline_credentials_only_on_successful_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let original = br#"{
+            "auths": {
+                "private.example.com": {
+                    "auth":"old", "IdentityToken":"id", "registrytoken":"token",
+                    "username":"user", "password":"pw", "custom":true
+                },
+                "other": {"auth":"untouched"}
+            }
+        }"#;
+        std::fs::write(&path, original).unwrap();
+        let mut file = ConfigFile::load(tmp.path()).unwrap();
+        route(&mut file.config, "private.example.com").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        file.save().unwrap();
+        let saved = ConfigFile::load(tmp.path()).unwrap().config;
+        assert_eq!(saved.other["credHelpers"]["private.example.com"], "wincred");
+        assert_eq!(
+            saved.other["auths"]["private.example.com"],
+            json!({"custom": true}),
+        );
+        assert_eq!(saved.other["auths"]["other"], json!({"auth":"untouched"}));
+    }
+
+    #[test]
+    fn malformed_inline_entries_cannot_be_silently_replaced() {
+        for auths in [json!([]), json!({"private.example.com": "unknown"})] {
+            let mut config = DockerConfig::default();
+            config.other.insert("auths".into(), auths);
+            assert_eq!(route(&mut config, "private.example.com"), Err(CONFIG));
+        }
     }
 
     #[test]
