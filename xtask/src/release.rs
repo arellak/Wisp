@@ -8,13 +8,12 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 use clap::Args;
-use sha2::{Digest, Sha256};
 use wisp_update::{
     Installer, MANIFEST_NAME, Manifest, PublicKeyFile, ReleaseSource, SIGNATURE_NAME, SecretKey,
     UpdateKey, Version,
 };
 
-use crate::{arch::Arch, package::MsiVersion, util::workspace_root};
+use crate::{arch::Arch, download::sha256_reader, package::MsiVersion, util::workspace_root};
 
 /// The committed public key, compiled into every build.
 pub const PUBLIC_KEY_FILE: &str = "release/update-key.pub";
@@ -36,11 +35,12 @@ pub struct ManifestArgs {
     /// The secret key from `cargo xtask release-keygen`
     #[arg(long, value_name = "PATH")]
     key: PathBuf,
-    /// The MSI to publish [default: dist/Wisp-<version>-<arch>.msi]
+    /// Override the packaged MSI path for a single architecture
     #[arg(long, value_name = "PATH")]
     msi: Option<PathBuf>,
-    #[arg(long, value_enum, default_value = "x64")]
-    arch: Arch,
+    /// Include both native packages with --arch x64,arm64
+    #[arg(long, value_enum, value_delimiter = ',', default_value = "x64")]
+    arch: Vec<Arch>,
     /// The release version [default: the workspace version]
     #[arg(long)]
     version: Option<Version>,
@@ -156,14 +156,7 @@ pub fn manifest(args: ManifestArgs) -> anyhow::Result<()> {
         Some(version) => version,
         None => Version::parse(env!("CARGO_PKG_VERSION"))?,
     };
-    let msi = match args.msi {
-        Some(msi) => std::path::absolute(msi)?,
-        None => args.arch.dir(root.join("dist")).join(format!(
-            "Wisp-{}-{}.msi",
-            MsiVersion::from_cargo(&version.to_string())?,
-            args.arch.label(),
-        )),
-    };
+    let packages = package_paths(&root.join("dist"), &args.arch, args.msi, &version)?;
     let notes = match &args.notes {
         Some(path) => fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?
@@ -171,9 +164,12 @@ pub fn manifest(args: ManifestArgs) -> anyhow::Result<()> {
             .to_owned(),
         None => String::new(),
     };
-    let manifest = build_manifest(&msi, args.arch, version, notes, args.min_distro_version)?;
+    let manifest = build_manifest(&packages, version, notes, args.min_distro_version)?;
     let (json, signature) = sign(&manifest, &secret)?;
-    let dir = msi.parent().context("the MSI has no folder")?;
+    let dir = packages
+        .first()
+        .and_then(|(_, path)| path.parent())
+        .context("the MSI has no folder")?;
     let manifest_file = dir.join(MANIFEST_NAME);
     let signature_file = dir.join(SIGNATURE_NAME);
     fs::write(&manifest_file, &json)
@@ -184,40 +180,77 @@ pub fn manifest(args: ManifestArgs) -> anyhow::Result<()> {
     println!("wrote {}", signature_file.display());
     println!(
         "attach {}, {MANIFEST_NAME} and {SIGNATURE_NAME} to the GitHub release v{}",
-        msi.file_name().unwrap_or_default().to_string_lossy(),
+        manifest
+            .installers
+            .iter()
+            .map(Installer::file_name)
+            .collect::<Vec<_>>()
+            .join(", "),
         manifest.version,
     );
     Ok(())
 }
 
+fn package_paths(
+    dist: &Path,
+    arches: &[Arch],
+    custom: Option<PathBuf>,
+    version: &Version,
+) -> anyhow::Result<Vec<(Arch, PathBuf)>> {
+    if let Some(path) = custom {
+        let [arch] = arches else {
+            bail!("--msi requires exactly one architecture");
+        };
+        return Ok(vec![(*arch, std::path::absolute(path)?)]);
+    }
+    let version = MsiVersion::from_cargo(&version.to_string())?;
+    // Keep x64 first so a combined release always writes to dist, regardless of CLI order.
+    let ordered: &[Arch] = match arches {
+        [_] => arches,
+        [Arch::X64, Arch::Arm64] | [Arch::Arm64, Arch::X64] => &[Arch::X64, Arch::Arm64],
+        _ => bail!("specify each release architecture once"),
+    };
+    Ok(ordered
+        .iter()
+        .map(|&arch| {
+            let path = arch
+                .dir(dist.to_path_buf())
+                .join(format!("Wisp-{version}-{}.msi", arch.label()));
+            (arch, path)
+        })
+        .collect())
+}
+
 fn build_manifest(
-    msi: &Path,
-    arch: Arch,
+    packages: &[(Arch, PathBuf)],
     version: Version,
     notes: String,
     min_distro_version: Option<Version>,
 ) -> anyhow::Result<Manifest> {
-    let bytes = fs::read(msi).with_context(|| format!("cannot read {}", msi.display()))?;
-    let name = msi
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("the MSI file name is not UTF-8")?;
     let source = ReleaseSource::github();
-    let manifest = Manifest {
-        schema: wisp_update::manifest::SCHEMA,
-        min_distro_version: min_distro_version.unwrap_or_else(|| version.clone()),
-        installers: vec![Installer {
+    let mut installers = Vec::new();
+    for (arch, msi) in packages {
+        let name = msi
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("the MSI file name is not UTF-8")?;
+        let file = fs::File::open(msi).with_context(|| format!("cannot open {}", msi.display()))?;
+        let (size, sha256) =
+            sha256_reader(file).with_context(|| format!("cannot read {}", msi.display()))?;
+        installers.push(Installer {
             arch: match arch {
                 Arch::X64 => wisp_update::Arch::X64,
                 Arch::Arm64 => wisp_update::Arch::Arm64,
             },
             url: source.asset_url(&format!("v{version}"), name),
-            sha256: Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-            size: u64::try_from(bytes.len())?,
-        }],
+            sha256,
+            size,
+        });
+    }
+    let manifest = Manifest {
+        schema: wisp_update::manifest::SCHEMA,
+        min_distro_version: min_distro_version.unwrap_or_else(|| version.clone()),
+        installers,
         version,
         notes,
     };
@@ -270,8 +303,7 @@ mod tests {
         fs::write(&msi, b"package").unwrap();
         let secret = SecretKey::generate().unwrap();
         let manifest = build_manifest(
-            &msi,
-            Arch::X64,
+            &[(Arch::X64, msi)],
             Version::new(0, 2, 0),
             "Notes".to_owned(),
             None,
@@ -289,6 +321,69 @@ mod tests {
         secret.public().verify(&json, &parsed).unwrap();
         let other = SecretKey::generate().unwrap();
         assert!(other.public().verify(&json, &parsed).is_err());
+    }
+
+    #[test]
+    fn one_signed_manifest_serves_both_native_packages() {
+        use clap::Parser;
+        use sha2::{Digest, Sha256};
+        let cli = crate::Cli::try_parse_from([
+            "xtask",
+            "release-manifest",
+            "--key",
+            "unused",
+            "--arch",
+            "arm64,x64",
+        ])
+        .unwrap();
+        let crate::Command::ReleaseManifest(args) = cli.command else {
+            panic!("expected release-manifest");
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let version = Version::new(0, 2, 0);
+        let packages = package_paths(dir.path(), &args.arch, args.msi, &version).unwrap();
+        let x64 = dir.path().join("Wisp-0.2.0-x64.msi");
+        let arm = dir.path().join("arm64/Wisp-0.2.0-arm64.msi");
+        assert_eq!(
+            packages,
+            [(Arch::X64, x64.clone()), (Arch::Arm64, arm.clone())],
+        );
+        fs::write(&x64, b"x64").unwrap();
+        assert!(build_manifest(&packages, version.clone(), String::new(), None).is_err());
+        fs::create_dir(dir.path().join("arm64")).unwrap();
+        fs::write(&arm, b"arm64").unwrap();
+
+        let manifest = build_manifest(&packages, version, String::new(), None).unwrap();
+        let secret = SecretKey::generate().unwrap();
+        let (json, signature) = sign(&manifest, &secret).unwrap();
+        let parsed =
+            wisp_update::signature::ManifestSignature::parse(signature.as_bytes()).unwrap();
+        secret.public().verify(&json, &parsed).unwrap();
+        let verified = Manifest::parse(&json, &ReleaseSource::github()).unwrap();
+        for arch in [wisp_update::Arch::X64, wisp_update::Arch::Arm64] {
+            let item = verified.installer(arch).unwrap();
+            assert_eq!(item.file_name(), format!("Wisp-0.2.0-{arch}.msi"));
+            assert_eq!(item.size, arch.as_str().len() as u64);
+            let expected: String = Sha256::digest(arch.as_str().as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(item.sha256, expected);
+        }
+    }
+
+    #[test]
+    fn a_single_msi_override_cannot_be_shared_across_architectures() {
+        let version = Version::new(0, 2, 0);
+        let dist = Path::new("dist");
+        let custom = std::path::absolute("custom.msi").unwrap();
+        let both = [Arch::X64, Arch::Arm64];
+        assert!(package_paths(dist, &both, Some(custom.clone()), &version).is_err());
+        assert!(package_paths(dist, &[Arch::X64, Arch::X64], None, &version).is_err());
+        assert_eq!(
+            package_paths(dist, &[Arch::Arm64], Some(custom.clone()), &version).unwrap(),
+            [(Arch::Arm64, custom)],
+        );
     }
 
     #[test]

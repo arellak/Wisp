@@ -51,6 +51,13 @@ The distro archive is hashed as one staged file. Packages inside it are inventor
 by name and version. The inventory does not enumerate transitive Go modules inside
 upstream binaries. Regenerate it if the MSI changes after packaging.
 
+For a [two-architecture release](install.md#publishing-x64-and-arm64-together), verify
+the signature on the shared manifest and compare each entry's filename, byte count and
+SHA256 with its own native MSI and inventory. The signing tool uses the supplied
+architecture and package path. It does not inspect the MSI's internal architecture
+or establish which update key was compiled into it. Confirm both from the native
+build records before signing.
+
 ## Checks to record on the candidate
 
 1. On a disposable Windows machine, start Wisp as a standard user. Confirm that user can
