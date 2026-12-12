@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tracing::warn;
-use wisp_core::{Config, duration, resources::OomEvent};
+use wisp_core::{Config, duration, resources::OomEvent, state::LazyStart};
 use wisp_ipc::EngineVersions;
 
 use crate::{
@@ -30,6 +30,8 @@ use metrics::{MetricsModel, POINTS, disk_summary};
 
 const DOCKER: &str = "Docker";
 const AGENT: &str = "Agent";
+const ENGINE: &str = "Engine";
+const STARTED_BY: &str = "Started by";
 
 /// What the dashboard says while the engine is stopped (ADR-012's idle shutdown).
 pub fn stopped_note(config: &Config) -> String {
@@ -242,6 +244,43 @@ pub fn apply_versions(app: &AppWindow, versions: Option<&EngineVersions>) {
     app.set_engine_details(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
+/// `docker.exe (pwsh.exe), GET /containers/json`: who started the engine on demand.
+pub fn started_by(start: &LazyStart) -> String {
+    format!("{}, {}", start.client, start.request)
+}
+
+/// The engine details with the "Started by" row for a lazily started engine, after "Engine".
+pub fn with_lazy_start(rows: &[KeyValue], start: Option<&LazyStart>) -> Vec<KeyValue> {
+    let mut rows: Vec<KeyValue> = rows
+        .iter()
+        .filter(|row| row.key != STARTED_BY)
+        .cloned()
+        .collect();
+    if let Some(start) = start {
+        let at = rows
+            .iter()
+            .position(|row| row.key == ENGINE)
+            .map_or(0, |index| index + 1);
+        rows.insert(
+            at,
+            KeyValue {
+                key: STARTED_BY.into(),
+                value: started_by(start).into(),
+            },
+        );
+    }
+    rows
+}
+
+/// Adds who started the engine from `get_stats`; the next connection update drops it.
+pub fn apply_lazy_start(app: &AppWindow, start: Option<&LazyStart>) {
+    let current: Vec<KeyValue> = app.get_engine_details().iter().collect();
+    let rows = with_lazy_start(&current, start);
+    if rows != current {
+        app.set_engine_details(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+}
+
 pub fn apply_config(app: &AppWindow, config: &Config) {
     app.global::<DashboardData>()
         .set_stopped_note(stopped_note(config).into());
@@ -330,6 +369,34 @@ mod tests {
             engine_event(&running, &failed).unwrap().0,
             "Engine failed: dockerd did not answer (engine_start_timeout)",
         );
+    }
+
+    #[test]
+    fn a_lazy_start_names_the_client_after_the_engine_row() {
+        let row = |key: &str, value: &str| KeyValue {
+            key: key.into(),
+            value: value.into(),
+        };
+        let details = [row("Engine", "running"), row("wispd", "0.1.0")];
+        let start = LazyStart {
+            at: 1_797_071_216,
+            client: wisp_core::state::ApiClient {
+                pid: Some(28_220),
+                exe: Some("docker.exe".to_owned()),
+                parent: Some("pwsh.exe".to_owned()),
+            },
+            request: "GET /containers/json".to_owned(),
+        };
+        let rows = with_lazy_start(&details, Some(&start));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].key, "Started by");
+        assert_eq!(rows[1].value, "docker.exe (pwsh.exe), GET /containers/json");
+        assert_eq!(
+            with_lazy_start(&rows, Some(&start)),
+            rows,
+            "a second read adds no row",
+        );
+        assert_eq!(with_lazy_start(&rows, None), details);
     }
 
     #[test]

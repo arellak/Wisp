@@ -40,6 +40,7 @@ const LAUNCH_POLL: Duration = Duration::from_millis(200);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
 const RESTART_PAUSE: Duration = Duration::from_millis(500);
+const LAZY_START_RECHECK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineAction {
@@ -291,7 +292,7 @@ async fn session(
     };
     let online = |engine: EngineState| {
         if engine == EngineState::Running {
-            spawn_stats(client.clone(), sink.clone());
+            spawn_start_stats(client.clone(), sink.clone());
             spawn_versions(client.clone(), sink.clone());
         }
         sink(update(engine));
@@ -608,6 +609,25 @@ fn spawn_apply(client: Arc<Client>, config: Config, sink: Sink) {
             }
         };
         sink(Update::Settings(update));
+    });
+}
+
+/// The stats when the engine turns running. wispd may name the client that started the engine
+/// lazily only just after that (GH-171), so a start without one is read again once.
+fn spawn_start_stats(client: Arc<Client>, sink: Sink) {
+    tokio::spawn(async move {
+        match client.get_stats().await {
+            Ok(stats) => {
+                let named = stats.lazy_start.is_some();
+                sink(Update::Stats(Box::new(stats)));
+                if named {
+                    return;
+                }
+            }
+            Err(error) => debug!(error = %error, "cannot read the engine stats"),
+        }
+        sleep(LAZY_START_RECHECK).await;
+        spawn_stats(client, sink);
     });
 }
 

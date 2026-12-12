@@ -239,7 +239,10 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Action(update) => apply_action(app, update),
         Update::Detail(update) => detail::apply(app, update),
         Update::Compose(update) => compose::apply(app, update),
-        Update::Stats(stats) => settings::effective_memory(app, stats.memory_max),
+        Update::Stats(stats) => {
+            settings::effective_memory(app, stats.memory_max);
+            dashboard::apply_lazy_start(app, stats.lazy_start.as_ref());
+        }
         Update::Oom(oom) => {
             dashboard::note_oom(app, &oom);
             app.invoke_show_toast(toast(

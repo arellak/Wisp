@@ -2,11 +2,18 @@
 
 mod common;
 
+use std::{cell::Cell, rc::Rc};
+
 use common::{Recorded, check, headless, render, snapshot_dir, start};
-use slint::{ComponentHandle, Model};
+use slint::{
+    ComponentHandle, LogicalPosition, Model,
+    platform::{PointerEventButton, WindowEvent},
+};
 use wisp_core::{
     EngineState,
     metrics::{EngineUsage, HostUsage, MemoryUsage, MetricsSample, ProcessUsage, VmUsage},
+    resources::EngineStats,
+    state::{ApiClient, LazyStart},
 };
 use wisp_gui::{
     services::{MetricsUpdate, TroubleshootUpdate, Update, docker::Request},
@@ -20,7 +27,52 @@ use wisp_gui::{
 };
 use wisp_ipc::EngineVersions;
 
+fn stats(lazy: bool) -> EngineStats {
+    EngineStats {
+        memory_current: 512 * MIB,
+        memory_max: None,
+        memory_file: 0,
+        vm_memory: None,
+        oom_kills: 0,
+        cpu_usage_usec: 0,
+        cpu_throttled_usec: 0,
+        last_reclaim: None,
+        lazy_start: lazy.then(|| LazyStart {
+            at: 1_797_071_216,
+            client: ApiClient {
+                pid: Some(28_220),
+                exe: Some("docker.exe".to_owned()),
+                parent: Some("pwsh.exe".to_owned()),
+            },
+            request: "GET /containers/json".to_owned(),
+        }),
+    }
+}
+
+/// Clicks along the header from the right edge until the Start button answers; it is the
+/// header's rightmost control.
+fn click_header_start(app: &wisp_gui::ui::AppWindow, started: &Cell<u32>) {
+    let window = app.window();
+    #[allow(clippy::cast_precision_loss)]
+    let right = WIDTH as f32;
+    let mut x = right - 1.0;
+    while started.get() == 0 && x > right - 160.0 {
+        let position = LogicalPosition::new(x, HEADER_MIDDLE);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        x -= 4.0;
+    }
+}
+
 const WIDTH: u32 = 1180;
+const HEADER_MIDDLE: f32 = 28.0;
 const HEIGHT: u32 = 720;
 const MIB: u64 = 1 << 20;
 
@@ -92,8 +144,23 @@ fn dashboard_shows_live_data() {
     let snapshots = snapshot_dir();
     let data = app.global::<DashboardData>();
 
-    start(&app, &context, EngineState::Stopped);
     app.set_page(Page::Dashboard);
+    start(&app, &context, EngineState::NotInstalled);
+    let engine = app.get_engine();
+    assert!(engine.can_start, "GH-173: Start installs a missing engine");
+    assert!(
+        engine.detail.contains("installs it first"),
+        "{}",
+        engine.detail,
+    );
+    let started = Rc::new(Cell::new(0));
+    let clicks = started.clone();
+    app.on_start_engine(move || clicks.set(clicks.get() + 1));
+    render(&window);
+    click_header_start(&app, &started);
+    assert_eq!(started.get(), 1, "the header's Start sends a start");
+
+    start(&app, &context, EngineState::Stopped);
     check(&render(&window), "dashboard-stopped", snapshots.as_deref());
     assert!(data.get_stopped_note().contains("starts automatically"));
 
@@ -134,6 +201,15 @@ fn dashboard_shows_live_data() {
         details
             .iter()
             .any(|row| row.key == "Docker" && row.value == "29.1.3, containerd v2.2.1"),
+    );
+    assert!(!details.iter().any(|row| row.key == "Started by"));
+    store::apply(&app, &context, Update::Stats(Box::new(stats(true))));
+    let details = app.get_engine_details();
+    assert_eq!(details.row_data(1).unwrap().key, "Started by");
+    assert_eq!(
+        details.row_data(1).unwrap().value,
+        "docker.exe (pwsh.exe), GET /containers/json",
+        "GH-171: the engine card names the client that started the engine",
     );
 
     let containers = vec![
