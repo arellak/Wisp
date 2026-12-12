@@ -1,0 +1,27 @@
+# Windows integration suite
+
+On a Windows host with WSL 2, build the native distro and fetch the matching Docker CLI
+and plugins with `cargo xtask build-distro` and `cargo xtask fetch-cli`. Run
+`cargo xtask check --integration -j 2` when no other engine experiments are running.
+The suite pulls public images. The distros have separate data and share the WSL VM
+and networking with other distros. Do not run during another engine's migration.
+
+The integration step runs two ignored tests serially in the existing test binaries.
+The first checks installation, shutdown and upgrade with a persistent named volume.
+The second uses a private Docker pipe and configuration to check lazy installation,
+host aliases, parallel API calls, a published TCP port, hello-world, Unicode and spaced
+bind paths, stdin, exec, TTY output, logs, build, Compose and a 512 MiB save/load.
+The longer standalone relay benchmark still runs both transports and a 1 GiB image.
+
+- Set `WISP_TEST_DISTRO_TARBALL` to override the bundled archive.
+- Set `WISP_TEST_PORT_MATRIX` to the actual mode (`nat` or `mirrored`) for the full
+  TCP/UDP and IPv4/IPv6 matrix, including wildcard publishes, instead of loopback TCP.
+- Set `WISP_TEST_HOST_HTTP_PORT` to an already allowed test port for the additional
+  [Windows host HTTP check](../../docs/config.md#hostdockerinternal).
+
+The runner creates a separate random directory and distro name per case. Each test
+signals completion in its scratch directory so an empty test filter cannot pass.
+The outer runner checks for its own registration after the test process exits, including
+on failure or Ctrl+C. Cleanup errors report the exact name and path. Never unregister
+another run's distro. Record the integration step time separately from compilation and
+the local checks. Native interactive terminal verification is tracked in GH-89.

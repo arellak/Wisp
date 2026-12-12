@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use anyhow::bail;
 
-use crate::util::{cargo, cargo_subcommand_available, run_status, set_jobs, workspace_root};
+use crate::util::{cargo, cargo_subcommand_available, run_status, set_jobs};
 
 /// wisp-agent's Linux-only code is only compiled for this target.
 const AGENT_TARGET: &str = "x86_64-unknown-linux-musl";
@@ -101,24 +101,7 @@ pub fn run(args: CheckArgs) -> anyhow::Result<()> {
         })?;
     }
     if args.integration {
-        record("integration", &|| {
-            if !workspace_root().join("crates/wisp-integration").is_dir() {
-                return Ok(Outcome::Skipped(
-                    "the integration suite does not exist yet (#32)",
-                ));
-            }
-            let mut c = cargo();
-            c.args([
-                "test",
-                "-p",
-                "wisp-integration",
-                "--",
-                "--ignored",
-                "--test-threads=1",
-            ]);
-            c.env("WISP_INTEGRATION", "1");
-            passed(run_status(c)?)
-        })?;
+        record("integration", &|| passed(crate::integration::run()?))?;
     }
 
     println!();

@@ -4,6 +4,7 @@ mod check;
 mod distro;
 mod download;
 mod fetch_cli;
+mod integration;
 mod package;
 mod roadmap;
 mod util;
