@@ -153,6 +153,42 @@ struct Args {
     apply_update: Option<PathBuf>,
 }
 
+impl Args {
+    /// What a wisp-gui started by this wispd needs to talk to the same instance (GH-194).
+    fn instance(&self) -> wisp_ipc::InstanceArgs {
+        wisp_ipc::InstanceArgs {
+            endpoint: self.endpoint.clone(),
+            docker_pipe: self.docker_pipe.clone(),
+            distro: self.distro.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_started_gui_gets_the_instance_of_wispd() {
+    let args = Args::parse_from([
+        "wispd",
+        "--endpoint",
+        "wisp-test-review",
+        "--docker-pipe",
+        "wisp-test-review",
+        "--distro",
+        "wisp-test-review",
+    ]);
+    assert_eq!(
+        args.instance().to_args(),
+        [
+            "--endpoint",
+            "wisp-test-review",
+            "--docker-pipe",
+            "wisp-test-review",
+            "--distro",
+            "wisp-test-review",
+        ],
+    );
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -448,7 +484,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     );
     let gui: Arc<dyn OpenGui> = GuiControl::new(
         events.clone(),
-        ExeLauncher::next_to_current_exe(args.endpoint.clone(), args.docker_pipe.clone()),
+        ExeLauncher::next_to_current_exe(args.instance()),
         STARTUP_GRACE,
     );
     let tray = tray::spawn(

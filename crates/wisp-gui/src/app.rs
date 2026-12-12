@@ -16,7 +16,7 @@ use tokio::sync::{
 use tracing::{debug, warn};
 use wisp_core::{Config, EngineState, Paths, config::WindowGeometry};
 use wisp_doctor::Target;
-use wisp_ipc::{Endpoint, EndpointError, GuiPage};
+use wisp_ipc::{DEFAULT_DOCKER_PIPE, Endpoint, EndpointError, GuiPage, InstanceArgs};
 use wisp_platform::wsl::DistroName;
 
 use crate::{
@@ -63,6 +63,18 @@ pub struct Options {
     pub start_daemon: bool,
     pub page: Option<GuiPage>,
     pub distro: DistroName,
+}
+
+impl Options {
+    /// What a wispd started by the app needs to serve the same instance (GH-194).
+    pub fn instance(&self) -> InstanceArgs {
+        InstanceArgs {
+            endpoint: self.endpoint.clone(),
+            docker_pipe: (self.docker_pipe != DEFAULT_DOCKER_PIPE)
+                .then(|| self.docker_pipe.clone()),
+            distro: (self.distro != DistroName::default()).then(|| self.distro.to_string()),
+        }
+    }
 }
 
 pub fn run(options: Options) -> Result<(), GuiError> {
@@ -130,7 +142,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
 
     let launcher = install_dir
         .filter(|_| options.start_daemon)
-        .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
+        .and_then(|dir| DaemonLauncher::next_to(&dir, options.instance()));
     let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
     let builds = crate::state::builds::bind(&app);
     let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
@@ -565,5 +577,44 @@ fn save_window(commands: &UnboundedSender<Command>, geometry: WindowGeometry) {
         && saved.recv_timeout(SAVE_WAIT).is_err()
     {
         warn!("saving the window geometry timed out");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(endpoint: Option<&str>, docker_pipe: &str, distro: &str) -> Options {
+        Options {
+            paths: Paths::under(PathBuf::from("home"), PathBuf::from("resources")),
+            endpoint: endpoint.map(str::to_owned),
+            docker_pipe: docker_pipe.to_owned(),
+            start_daemon: true,
+            page: None,
+            distro: DistroName::new(distro).unwrap(),
+        }
+    }
+
+    /// GH-194.
+    #[test]
+    fn a_daemon_started_by_the_app_serves_its_instance() {
+        let custom = options(
+            Some("wisp-test-review"),
+            "wisp-test-review",
+            "wisp-test-review",
+        );
+        assert_eq!(
+            custom.instance().to_args(),
+            [
+                "--endpoint",
+                "wisp-test-review",
+                "--docker-pipe",
+                "wisp-test-review",
+                "--distro",
+                "wisp-test-review",
+            ],
+        );
+        let normal = options(None, DEFAULT_DOCKER_PIPE, DistroName::default().as_str());
+        assert!(normal.instance().to_args().is_empty());
     }
 }

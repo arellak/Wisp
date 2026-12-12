@@ -11,7 +11,7 @@ use std::{
 
 use tracing::{debug, info};
 use wisp_core::{ErrorCode, HasErrorCode};
-use wisp_ipc::{Event, EventBus, ShowGui};
+use wisp_ipc::{Event, EventBus, InstanceArgs, ShowGui};
 
 #[cfg(windows)]
 const GUI_EXE: &str = "wisp-gui.exe";
@@ -75,40 +75,22 @@ pub trait OpenGui: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExeLauncher {
     program: PathBuf,
-    endpoint: Option<String>,
-    docker_pipe: Option<String>,
+    instance: InstanceArgs,
 }
 
 impl ExeLauncher {
-    pub fn next_to(
-        exe_dir: &Path,
-        endpoint: Option<String>,
-        docker_pipe: Option<String>,
-    ) -> Option<Self> {
+    pub fn next_to(exe_dir: &Path, instance: InstanceArgs) -> Option<Self> {
         let program = exe_dir.join(GUI_EXE);
-        program.is_file().then_some(Self {
-            program,
-            endpoint,
-            docker_pipe,
-        })
+        program.is_file().then_some(Self { program, instance })
     }
 
-    pub fn next_to_current_exe(
-        endpoint: Option<String>,
-        docker_pipe: Option<String>,
-    ) -> Option<Self> {
+    pub fn next_to_current_exe(instance: InstanceArgs) -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
-        Self::next_to(exe.parent()?, endpoint, docker_pipe)
+        Self::next_to(exe.parent()?, instance)
     }
 
     fn args(&self, request: ShowGui) -> Vec<String> {
-        let mut args = Vec::new();
-        if let Some(endpoint) = &self.endpoint {
-            args.extend(["--endpoint".to_owned(), endpoint.clone()]);
-        }
-        if let Some(pipe) = &self.docker_pipe {
-            args.extend(["--docker-pipe".to_owned(), pipe.clone()]);
-        }
+        let mut args = self.instance.to_args();
         if let Some(page) = request.page {
             args.extend(["--page".to_owned(), page.to_string()]);
         }
@@ -292,15 +274,22 @@ mod tests {
         assert_eq!(err.code(), ErrorCode::Io);
     }
 
+    /// GH-194: the distro too.
     #[test]
-    fn the_launcher_passes_endpoint_pipe_and_page() {
+    fn the_launcher_passes_endpoint_pipe_distro_and_page() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(ExeLauncher::next_to(dir.path(), None, None), None);
+        assert_eq!(
+            ExeLauncher::next_to(dir.path(), InstanceArgs::default()),
+            None,
+        );
         std::fs::write(dir.path().join(GUI_EXE), b"").unwrap();
         let launcher = ExeLauncher::next_to(
             dir.path(),
-            Some("wisp-test-gui".to_owned()),
-            Some("wisp-test-pipe".to_owned()),
+            InstanceArgs {
+                endpoint: Some("wisp-test-gui".to_owned()),
+                docker_pipe: Some("wisp-test-pipe".to_owned()),
+                distro: Some("wisp-test-gui".to_owned()),
+            },
         )
         .unwrap();
         assert_eq!(
@@ -310,11 +299,13 @@ mod tests {
                 "wisp-test-gui",
                 "--docker-pipe",
                 "wisp-test-pipe",
+                "--distro",
+                "wisp-test-gui",
                 "--page",
                 "troubleshoot",
             ],
         );
-        let plain = ExeLauncher::next_to(dir.path(), None, None).unwrap();
+        let plain = ExeLauncher::next_to(dir.path(), InstanceArgs::default()).unwrap();
         assert!(plain.args(ShowGui::default()).is_empty());
     }
 }

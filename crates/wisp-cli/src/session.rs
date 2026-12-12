@@ -3,8 +3,8 @@ use wisp_core::{HasErrorCode, Paths};
 use wisp_doctor::Target;
 pub use wisp_doctor::hint_for_code;
 use wisp_ipc::{
-    Client, ClientError, Connected, DEFAULT_DOCKER_PIPE, DaemonLauncher, Endpoint, LaunchError,
-    PeerInfo, launcher::LAUNCH_WAIT,
+    Client, ClientError, Connected, DEFAULT_DOCKER_PIPE, DaemonLauncher, Endpoint, InstanceArgs,
+    LaunchError, PeerInfo, launcher::LAUNCH_WAIT,
 };
 use wisp_platform::wsl::DistroName;
 
@@ -67,8 +67,18 @@ impl Session {
         }
     }
 
+    /// What a wispd started for this session needs to serve the same instance.
+    pub fn instance(&self) -> InstanceArgs {
+        InstanceArgs {
+            endpoint: self.endpoint_name.clone(),
+            docker_pipe: (self.docker_pipe != DEFAULT_DOCKER_PIPE)
+                .then(|| self.docker_pipe.clone()),
+            distro: (self.distro != DistroName::default()).then(|| self.distro.to_string()),
+        }
+    }
+
     pub async fn connect_or_launch(&self) -> Result<Client, LaunchError> {
-        let launcher = DaemonLauncher::next_to_current_exe(self.endpoint_name.clone());
+        let launcher = DaemonLauncher::next_to_current_exe(self.instance());
         let (client, connected) = wisp_ipc::connect_or_launch(
             &self.endpoint,
             PeerInfo::new(CLIENT_NAME),
@@ -100,6 +110,49 @@ pub fn hint(error: &anyhow::Error) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GH-194.
+    #[test]
+    fn a_launched_daemon_serves_the_instance_of_the_command_line() {
+        use clap::Parser;
+
+        let cli = Cli::try_parse_from([
+            "wisp",
+            "--endpoint",
+            "wisp-test-review",
+            "--distro",
+            "wisp-test-review",
+            "--docker-pipe",
+            "wisp-test-review",
+            "start",
+        ])
+        .unwrap();
+        let session = Session::from_cli(&cli).unwrap();
+        assert_eq!(
+            session.instance().to_args(),
+            [
+                "--endpoint",
+                "wisp-test-review",
+                "--docker-pipe",
+                "wisp-test-review",
+                "--distro",
+                "wisp-test-review",
+            ],
+        );
+        let plain = Cli {
+            endpoint: None,
+            docker_pipe: None,
+            distro: None,
+            ..cli
+        };
+        assert!(
+            Session::from_cli(&plain)
+                .unwrap()
+                .instance()
+                .to_args()
+                .is_empty(),
+        );
+    }
 
     #[test]
     fn unavailable_daemon_hints_at_start() {
