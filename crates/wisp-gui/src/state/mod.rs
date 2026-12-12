@@ -20,7 +20,7 @@ pub mod resources;
 pub mod run_form;
 pub mod settings;
 pub mod store;
-pub(crate) mod terminal;
+pub mod terminal;
 pub mod timestamp;
 pub mod troubleshoot;
 pub mod volumes;

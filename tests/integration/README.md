@@ -32,3 +32,13 @@ The outer runner checks for its own registration after the test process exits, i
 on failure or Ctrl+C. Cleanup errors report the exact name and path. Never unregister
 another run's distro. Record the integration step time separately from compilation and
 the local checks. Native interactive terminal verification is tracked in GH-89.
+
+## Embedded GUI terminal
+
+On an isolated WSL test host, set `WISP_TEST_DISTRO_TARBALL` and `WISP_TEST_WISPD`
+to absolute paths to the distro bundle and daemon. Set `WISP_TEST_TTY_IMAGE` to a
+trusted, publicly pullable `repository@sha256:<digest>` containing sh, sleep, stty,
+Vim, GNU less, htop, C.UTF-8 and xterm-256color terminfo, with no custom entrypoint.
+Run `cargo test -p wisp-gui full_screen_exec_and_resize -- --ignored --test-threads=1`.
+The test uses a disposable distro and the GUI callbacks to check the remote PTY size,
+UTF-8, full-screen programs and restoration of the shell screen after each exit.
