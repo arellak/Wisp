@@ -88,6 +88,8 @@ impl EngineConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockerConfig {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub domains: std::collections::BTreeMap<String, DomainPorts>,
     pub bind_mount_warn_mib: u32,
     pub manage_context: bool,
     pub serve_default_pipe: bool,
@@ -98,6 +100,7 @@ pub struct DockerConfig {
 impl Default for DockerConfig {
     fn default() -> Self {
         Self {
+            domains: Default::default(),
             bind_mount_warn_mib: 512,
             manage_context: true,
             serve_default_pipe: false,
@@ -105,6 +108,58 @@ impl Default for DockerConfig {
             daemon: DaemonSettings::default(),
         }
     }
+}
+
+/// Guest TCP ports for a container or Compose service. TLS terminates in the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainPorts {
+    pub http: Option<std::num::NonZeroU16>,
+    pub https: Option<std::num::NonZeroU16>,
+}
+
+pub fn domain_address(name: &str) -> std::net::Ipv4Addr {
+    // Keep an alias stable when other projects are added or removed.
+    let hash = name.bytes().fold(0x811c9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
+    });
+    let [a, b, _, _] = hash.to_le_bytes();
+    std::net::Ipv4Addr::new(127, 73, a, b)
+}
+
+fn validate_domains(config: &DockerConfig) -> Result<(), ConfigError> {
+    if config.domains.len() > 32 {
+        return Err(ConfigError::Invalid(
+            "at most 32 container domains are allowed".into(),
+        ));
+    }
+    let mut addresses = std::collections::HashSet::new();
+    for (name, ports) in &config.domains {
+        if name.split('.').count() > 2
+            || !name.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+        {
+            return Err(ConfigError::Invalid(
+                "use a lowercase container or service.project name in docker.domains".into(),
+            ));
+        }
+        if ports.http.is_none() && ports.https.is_none() {
+            return Err(ConfigError::Invalid(format!(
+                "specify http or https for {name}",
+            )));
+        }
+        if !addresses.insert(domain_address(name)) {
+            return Err(ConfigError::Invalid(format!(
+                "loopback address collision for {name}, rename one service",
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether wispd turns changes that Windows makes under bind sources into inotify events in the
@@ -263,6 +318,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        validate_domains(&self.docker)?;
         self.resources.validate()?;
         if self.engine.start_timeout < Duration::from_secs(5) {
             return Err(ConfigError::Invalid(

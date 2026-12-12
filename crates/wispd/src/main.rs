@@ -7,6 +7,7 @@ mod context;
 mod daemon;
 mod disk;
 mod docker;
+mod domains;
 mod file_events;
 mod gui;
 mod idle;
@@ -341,7 +342,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     );
     let mount_root = tokio::spawn(docker::follow_mount_root(
         engine.subscribe(),
-        distro,
+        distro.clone(),
         host_paths.clone(),
     ));
     let file_events = tokio::spawn(
@@ -369,6 +370,12 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             Arc::new(PathRewriter::new(host_paths)),
             Arc::new(host_names),
         ])),
+    ));
+    let domains = tokio::spawn(domains::run(
+        engine.clone(),
+        distro,
+        config.subscribe(),
+        relay.activity(),
     ));
     let disk = Arc::new(DiskService::new(engine.clone(), disk, relay.activity()));
     let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
@@ -498,6 +505,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         let _ = tray.await;
     }
     mount_root.abort();
+    domains.abort();
     file_events.abort();
     idle.abort();
     resources.abort();
