@@ -43,4 +43,4 @@ pub use lxss::{base_path, default_distribution, ensure_managed, same_dir};
 pub use output::{decode_output, error_code, parse_distro_list};
 pub use relocation::{MoveError, disk_dir, install_dir, move_disk};
 #[cfg(windows)]
-pub use win32::KillOnCloseJob;
+pub use win32::{KillOnCloseJob, install_wsl};

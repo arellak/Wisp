@@ -7,7 +7,9 @@ Wisp ships as a per-user MSI, `Wisp-<version>-x64.msi` ([#58](https://github.com
 - 64-bit Windows 10 or 11.
 - WSL 2.0.0 or later, with the Virtual Machine Platform feature, and hardware virtualization enabled in the firmware.
 
-Setup checks the first two and shows a notice when one is missing, but it never turns on Windows features. To add them, open a terminal **as administrator**, run the command below and restart Windows:
+Setup checks for WSL and Virtual Machine Platform and shows a notice when one is missing. It leaves Windows features unchanged. If starting the engine reports that WSL is missing, open **Dashboard → Install WSL…**. Review the command, confirm **Install WSL** and approve the Windows prompt. Only this separate step requests elevation. You can cancel it. Restart Windows yourself after a successful install.
+
+Alternatively, open a terminal **as administrator**, run the command below and restart Windows.
 
 ```powershell
 wsl --install --no-distribution
@@ -23,7 +25,7 @@ Wisp is **not code-signed yet** ([#56](https://github.com/arellak/Wisp/issues/56
 Get-FileHash .\Wisp-0.1.0-x64.msi -Algorithm SHA256
 ```
 
-Compare the hash with the one in `Wisp-0.1.0-x64.msi.sha256` on the release page. If it matches, choose **More info → Run anyway**.
+Use the actual version and architecture in the file name. Compare the hash with the matching `.msi.sha256` on the release page. Stop if it differs. If the hash matches and you trust the release, choose **More info → Run anyway** when SmartScreen warns. The signature on an automatic update manifest is independent of Windows code signing.
 
 ## What setup does
 
@@ -42,7 +44,7 @@ The options page offers two choices:
 - **Make docker commands use Wisp** (on by default for a new install, off for an upgrade): runs `wisp context use wisp`. Other contexts, such as Docker Desktop's `desktop-linux`, stay. Switch back with `docker context use <name>`.
 - **Start Wisp when I sign in to Windows** (off by default): runs `wisp autostart on`, which writes the `Wisp` value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` and sets `general.start_at_login` ([#59](https://github.com/arellak/Wisp/issues/59)). Change it later with `wisp autostart on|off`.
 
-The final page can open Wisp. The engine distro is imported the first time it starts.
+The final page can open Wisp. The first engine start imports the bundled distro. If Wisp detects Docker Desktop and you have not copied anything yet, the Dashboard offers [Migrate from Docker Desktop](guide/switching-from-docker-desktop.md). Setup never starts a migration.
 
 Silent install, with the same choices as properties:
 
@@ -56,7 +58,9 @@ Steps that run `wisp.exe` never fail the install. If one fails, it is in the MSI
 
 wispd looks for a new release once a day ([config.md](config.md#updates) has the settings). It downloads `latest.json` and `latest.json.sig` from the latest GitHub release of `arellak/Wisp` over HTTPS, checks the manifest's ed25519 signature against the key built into Wisp, then downloads the MSI it names and checks its SHA256 and size. Only then do the tray and the app show **Update available**. A manifest or MSI that fails a check is never offered; Settings → About shows why.
 
-**Install** in the app asks first and says how many containers run. After you confirm, wispd stops the engine gracefully, which stops the containers, and exits. A copy of wispd (`%LOCALAPPDATA%\Wisp\updates\wisp-updater.exe`) waits for it, checks the MSI's SHA256 once more and runs `msiexec /i <msi> /passive /norestart`, per user and without a UAC prompt, then starts the new wispd, which starts the engine again if it ran before. The new engine image is imported in place on that start ([#24](https://github.com/arellak/Wisp/issues/24)); images, containers and volumes stay. The msiexec log is in `%LOCALAPPDATA%\Wisp\updates\logs`. When msiexec fails, the old version keeps running and the app shows the error. When msiexec installed the update but Windows needs a restart to replace files that were in use (exit code 3010 or 1641), the tray says so; until the restart, the version that runs may still be the old one, and wispd checks the update again after the restart.
+**Install** in the app asks first and says how many containers run. After you confirm, wispd stops the engine gracefully, which stops the containers, and exits. A copy of wispd (`%LOCALAPPDATA%\Wisp\updates\wisp-updater.exe`) waits for it, checks the MSI's SHA256 once more and runs `msiexec /i <msi> /passive /norestart`, per user and without a UAC prompt, then starts the new wispd, which starts the engine again if it ran before. The new engine image is imported in place on that start ([#24](https://github.com/arellak/Wisp/issues/24)). Images, containers and volumes stay. The msiexec log is in `%LOCALAPPDATA%\Wisp\updates\logs`. When msiexec fails, the old version keeps running and the app shows the error.
+
+If Windows needs a restart to replace files in use (installer exit code 3010 or 1641), the tray and the app show **Restart Windows to finish the update**. The app also shows the warning in **Settings → About**. The old version can still be running. The warning clears when wispd confirms the installed version is running.
 
 **Rollback.** wispd keeps the MSI of the new version until the engine's first start succeeds. If that start fails, the app and the tray offer to go back. **Go back** downloads and verifies the earlier release's signed manifest and MSI (`v<version>/latest.json`), removes the new version and installs the earlier one with your options. The earlier engine image goes back in place on the next start; the data stays. If the earlier version does not install, the new one is installed again.
 
@@ -169,10 +173,19 @@ reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run $env:TEMP\run.befo
    - `config.json` lists the plugin folder in `cliPluginsExtraDirs`, a `config.json.wisp-backup-<time>` backup exists, and `%USERPROFILE%\.docker\cli-plugins` is unchanged.
    - The Run key has no `Wisp` value.
 2. **Autostart.** Run the same MSI again with `WISP_AUTOSTART=1` (`msiexec /i ... WISP_AUTOSTART=1`). The Run key has `Wisp` = `"%LOCALAPPDATA%\Wisp\bin\wispd.exe" --background`, and `wisp autostart status` agrees. After signing out and in, wispd runs with only the tray.
-3. **Upgrade.** Bump the workspace version, build again, and install the new MSI while wispd runs. No files-in-use prompt (or one that closes Wisp), one entry in Add/Remove Programs, the Run value and the context stay, `docker run --rm hello-world` still works and keeps earlier images.
-4. **No WSL.** On a VM without WSL: setup shows the WSL notice on the options page and the final page, installs, and changes no Windows feature.
+3. **Upgrade.** Install a newer verified MSI while wispd runs. Check that one Wisp entry remains in Installed apps, the Run value and the selected context stay, earlier images remain and `docker --context wisp run --rm hello-world` works. Record any files-in-use or restart prompt.
+4. **No WSL.** On a VM without WSL, expect a notice on the options and final pages. The MSI must install without elevation or changing Windows features. Select **Start engine** in the tray. Check that the Dashboard offers **Install WSL…** only for missing WSL. Cancel the confirmation and verify there is no elevation prompt. Retry and cancel Windows elevation, then retry and approve it. Expect a manual restart instruction. Restart the VM, start the engine again and verify the distro imports and `hello-world` runs.
 5. **Uninstall.** Remove Wisp in Settings → Apps. `%LOCALAPPDATA%\Wisp\bin`, the license files, the shortcut, the `PATH` entry and the Run value are gone; `%LOCALAPPDATA%\Wisp\distro` and `wsl -l` still show the `wisp` distro; `HKCU\Software\Wisp\Installer` is gone. `docker context show` prints the context from before step 1. `cargo xtask uninstall-check --keep-data` passes.
 6. **Uninstall with data.** Install again, run `docker run --rm hello-world`, then `msiexec /x Wisp-0.1.0-x64.msi WISP_REMOVE_DATA=1`. `wsl -l` has no `wisp`, and `cargo xtask uninstall-check` passes. Also try `wisp uninstall` (type the phrase) before removing Wisp in Settings.
 7. **Automatic update.** Install release N, publish release N+1 with `latest.json` and `latest.json.sig`, and wait for the check (or press **Check now** in Settings → About). The app shows **Wisp N+1 is available**; install it with a container running. Expect the containers warning, no UAC prompt, the app closing and wispd coming back as N+1 with the engine running and the data kept. Replace one byte of the uploaded MSI or manifest and check again: the app shows the rejection and offers nothing.
 8. **Rollback.** Publish an N+1 whose engine fails to start (for example a distro tarball whose dockerd exits), update to it, and start the engine. The app offers **Go back to N**; confirm, and expect N installed with the data kept.
 9. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.
+
+### Walk the user guide on a clean Windows 11 VM
+
+Record the Windows and WSL versions, the MSI version and SHA256, and the result of each step. A table inspection alone cannot verify the installed account, elevation prompts or first engine import.
+
+1. Follow [Getting started](guide/getting-started.md) from a fresh standard account. Check the user and system paths separately, one Start Menu shortcut, one Installed apps entry and the context and login choices. Verify `hello-world` in a new terminal. Repeat from a clean snapshot with the context option cleared.
+2. Follow [Switching from Docker Desktop](guide/switching-from-docker-desktop.md) using a disposable second Docker API engine (`wisp-test-*`) as the source. Add `--from <source-endpoint>` to **every** migration command and use synthetic settings and credentials. Use distinct test pipes and a temporary `WISP_HOME`. Keep the source selected while verifying the destination commands.
+3. Use a stopped standalone container named `pg` with a known file in an anonymous volume. Preview `--container pg --dry-run`, run the selection, and verify that the Wisp copy is stopped and contains the file. Repeat with a fixture from before [GH-170](https://github.com/arellak/Wisp/issues/170) that has a recorded copy with an empty replacement volume. Check that the plan identifies it. Follow the repair steps, then verify the mounted data, the unchanged source and an unrelated destination volume.
+4. Follow [Troubleshooting](guide/troubleshooting.md). Check `wisp doctor`, its JSON output and the diagnostics bundle path. Keep the bundle local. Record mismatches and restore the VM snapshot.

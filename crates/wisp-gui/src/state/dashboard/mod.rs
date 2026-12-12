@@ -5,6 +5,8 @@ pub mod activity;
 pub mod counts;
 pub mod metrics;
 pub mod running;
+#[cfg(windows)]
+pub(crate) mod wsl;
 
 use std::rc::Rc;
 
@@ -51,6 +53,8 @@ pub fn stopped_note(config: &Config) -> String {
 }
 
 pub fn bind(app: &AppWindow, config: &Config, requests: &Requests) {
+    #[cfg(windows)]
+    wsl::bind(app);
     let data = app.global::<DashboardData>();
     data.set_points(i32::try_from(POINTS).unwrap_or(i32::MAX));
     data.set_tiles(ModelRc::from(Rc::new(MetricsModel::default())));

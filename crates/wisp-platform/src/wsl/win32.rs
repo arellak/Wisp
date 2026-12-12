@@ -30,6 +30,76 @@ use windows::{
 
 const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
 
+/// Run only after confirmation, on a dedicated thread. Wait for setup, never restart Windows.
+pub fn install_wsl() -> io::Result<()> {
+    use windows::{
+        Win32::{
+            Foundation::{ERROR_CANCELLED, ERROR_SUCCESS_REBOOT_REQUIRED, WAIT_OBJECT_0},
+            System::{
+                Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+                SystemInformation::GetSystemDirectoryW,
+                Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+            },
+            UI::{
+                Shell::{
+                    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+                    SHELLEXECUTEINFOW, ShellExecuteExW,
+                },
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
+        },
+        core::HRESULT,
+    };
+
+    // Neither PATH nor the working directory should choose the elevated executable.
+    let mut system = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= system.len() {
+        return Err(io::Error::other("Windows system directory is too long"));
+    }
+    let mut program = system[..len].to_vec();
+    program.extend("\\wsl.exe\0".encode_utf16());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).map_err(io::Error::other)?,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: w!("--install --no-distribution"),
+        lpDirectory: PCWSTR(system.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: both terminated strings live through the synchronous shell call.
+    // Balance each successful COM initialization on this same thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+    let launched = unsafe { ShellExecuteExW(&raw mut info) };
+    unsafe { CoUninitialize() };
+    if let Err(error) = launched {
+        if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        return Err(io::Error::other(error));
+    }
+    if info.hProcess.is_invalid() {
+        return Err(io::Error::other("Windows did not return a setup process"));
+    }
+    let process = OwnedHandle(info.hProcess);
+    // SAFETY: SEE_MASK_NOCLOSEPROCESS gives us ownership until the guard drops.
+    if unsafe { WaitForSingleObject(process.0, INFINITE) } != WAIT_OBJECT_0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(process.0, &raw mut code) }?;
+    match WIN32_ERROR(code) {
+        ERROR_SUCCESS | ERROR_SUCCESS_REBOOT_REQUIRED => Ok(()),
+        ERROR_CANCELLED => Err(io::ErrorKind::Interrupted.into()),
+        _ => Err(io::Error::other(format!("wsl.exe exited with code {code}"))),
+    }
+}
+
 /// A job object that kills its processes when the last handle to it closes, so the engine's
 /// `wsl.exe` dies with wispd even when wispd is killed.
 #[derive(Debug)]

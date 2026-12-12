@@ -144,6 +144,36 @@ fn dashboard_shows_live_data() {
     let snapshots = snapshot_dir();
     let data = app.global::<DashboardData>();
 
+    #[cfg(windows)]
+    {
+        use wisp_core::ErrorCode;
+        use wisp_gui::ui::WslSetup;
+
+        let failure = |code| EngineState::Failed {
+            code,
+            message: "WSL is not installed".to_owned(),
+        };
+        start(&app, &context, EngineState::NotInstalled);
+        assert!(!data.get_wsl_missing());
+        start(&app, &context, failure(ErrorCode::WslMissing));
+        assert!(data.get_wsl_missing());
+        assert_eq!(data.get_wsl_setup(), WslSetup::Idle);
+        check(
+            &render(&window),
+            "dashboard-wsl-offer",
+            snapshots.as_deref(),
+        );
+        data.set_wsl_setup(WslSetup::Confirming);
+        check(
+            &render(&window),
+            "dashboard-wsl-confirm",
+            snapshots.as_deref(),
+        );
+        start(&app, &context, failure(ErrorCode::WslTooOld));
+        assert!(!data.get_wsl_missing());
+        assert_eq!(data.get_wsl_setup(), WslSetup::Idle);
+    }
+
     app.set_page(Page::Dashboard);
     start(&app, &context, EngineState::NotInstalled);
     let engine = app.get_engine();
