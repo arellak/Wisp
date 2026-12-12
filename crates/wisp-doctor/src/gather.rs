@@ -108,7 +108,11 @@ pub async fn gather(session: &Target) -> Facts {
     let docker_cli = docker_cli(session);
     Facts {
         wsl: wsl_info.as_ref().map_err(Problem::from).cloned(),
-        wsl_settings: wsl::settings::summary().map_err(|e| e.to_string()),
+        wsl_settings: wsl::settings::inspect().map_err(|e| e.to_string()),
+        inject_host_names: config
+            .as_ref()
+            .ok()
+            .map(|loaded| loaded.config.docker.inject_host_docker_internal),
         default_distro: wsl::default_distribution().map_err(|e| e.to_string()),
         distro: DistroFacts {
             name: session.distro.as_str().to_owned(),

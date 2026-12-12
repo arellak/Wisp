@@ -80,15 +80,29 @@ fn section(line: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-pub fn summary() -> io::Result<String> {
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Settings {
+    pub summary: String,
+    /// The requested mode. WSL may fall back to another mode at runtime.
+    pub networking_mode: Option<String>,
+    pub host_address_loopback: Option<bool>,
+}
+
+pub fn inspect() -> io::Result<Settings> {
     let text = read(&profile()?)?.unwrap_or_default();
     Ok(describe(&text))
 }
 
-fn describe(text: &str) -> String {
+pub fn summary() -> io::Result<String> {
+    inspect().map(|settings| settings.summary)
+}
+
+fn describe(text: &str) -> Settings {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut networking_mode = None;
     let mut group = "";
     let mut settings = Vec::new();
-    for line in text.trim_start_matches('\u{feff}').lines() {
+    for line in text.lines() {
         if let Some(name) = section(line) {
             group = name;
         } else if let Some((key, raw)) = content(line).split_once('=')
@@ -102,13 +116,21 @@ fn describe(text: &str) -> String {
             } else {
                 "<unrecognized>"
             };
+            if name == "networkingMode" {
+                networking_mode = Some(value.to_ascii_lowercase());
+            }
             settings.push(format!("{name}={value}"));
         }
     }
-    if settings.is_empty() {
+    let summary = if settings.is_empty() {
         "No shared VM overrides detected for Wisp".to_owned()
     } else {
         settings.join(", ")
+    };
+    Settings {
+        summary,
+        networking_mode,
+        host_address_loopback: super::network::parse_host_address_loopback(text),
     }
 }
 
@@ -307,9 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn host_network_settings_are_read_from_the_same_snapshot() {
+        let values = describe(
+            "\u{feff}[WSL2]\nnetworkingMode=NAT\nnetworkingMode=Mirrored # test\n[experimental]\nhostAddressLoopback=true",
+        );
+        assert_eq!(values.networking_mode.as_deref(), Some("mirrored"));
+        assert_eq!(values.host_address_loopback, Some(true));
+        let unknown = describe("[wsl2]\nnetworkingMode=secret");
+        assert!(!format!("{unknown:?}").contains("secret"));
+    }
+
+    #[test]
     fn summary_does_not_disclose_other_keys_or_free_text() {
         assert_eq!(
-            describe("[wsl2]\nprocessors=4\nswapFile=private\nmemory=secret\n[other]\nswap=1GB"),
+            describe("[wsl2]\nprocessors=4\nswapFile=private\nmemory=secret\n[other]\nswap=1GB")
+                .summary,
             "processors=4, memory=<unrecognized>"
         );
     }

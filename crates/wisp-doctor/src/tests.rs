@@ -49,6 +49,25 @@ fn disk_reports_allocated_size_and_low_host_space_without_starting_the_engine() 
 }
 
 #[test]
+fn gateway_checks_settings_without_claiming_reachability_or_waking_the_engine() {
+    let mut facts = healthy();
+    facts.daemon = DaemonFacts::NotRunning;
+    let id = CheckId::HostGateway;
+    assert!(find(&facts, id).hint.unwrap().contains("firewall"));
+    facts.wsl_settings.as_mut().unwrap().networking_mode = Some("mirrored".into());
+    assert_eq!(status_of(&facts, id), Status::Warn);
+    facts.wsl_settings.as_mut().unwrap().host_address_loopback = Some(true);
+    assert_eq!(status_of(&facts, id), Status::Ok);
+    facts.wsl_settings.as_mut().unwrap().networking_mode = Some("none".into());
+    assert_eq!(status_of(&facts, id), Status::Warn);
+    facts.inject_host_names = Some(false);
+    assert_eq!(status_of(&facts, id), Status::Skipped);
+    facts.inject_host_names = Some(true);
+    facts.wsl_settings = Err("unavailable".into());
+    assert_eq!(status_of(&facts, id), Status::Skipped);
+}
+
+#[test]
 fn a_healthy_machine_passes_every_check() {
     let report = Report::new(evaluate(&healthy()));
     let failing: Vec<_> = report
@@ -347,6 +366,8 @@ fn json_output_is_stable() {
             "docker_desktop",
             "bind_mounts",
             "published_ports",
+            "host_gateway",
+            "disk",
             "wsl_settings",
         ],
     );
