@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, StatusTone } from "../theme.slint";
 import { ButtonKind, EnginePhase, EngineStatus, KeyValue } from "../types.slint";
-import { DashboardData } from "../globals/dashboard.slint";
+import { DashboardData, WslSetup } from "../globals/dashboard.slint";
 import { ActivityList } from "../components/activity-list.slint";
 import { Button } from "../components/button.slint";
 import { Card } from "../components/card.slint";
@@ -50,7 +50,22 @@ export component DashboardPage inherits Rectangle {
                     MigrationData.open();
                 }
             }
-            HorizontalLayout {
+            if DashboardData.wsl-missing: Card {
+                EmptyState {
+                    icon: Icons.download;
+                    title: DashboardData.wsl-setup == WslSetup.restart ? "Restart Windows" : "Windows Subsystem for Linux";
+                    message: DashboardData.wsl-message != "" ? DashboardData.wsl-message : "Wisp needs WSL 2 to run the engine. Installing WSL requires administrator permission and a restart.";
+                    if DashboardData.wsl-setup != WslSetup.restart: Button {
+                        text: "Install WSL…";
+                        kind: ButtonKind.primary;
+                        enabled: DashboardData.wsl-setup == WslSetup.idle;
+                        clicked => {
+                            DashboardData.wsl-setup = WslSetup.confirming;
+                        }
+                    }
+                }
+            }
+            if !DashboardData.wsl-missing || DashboardData.wsl-setup == WslSetup.idle: HorizontalLayout {
                 spacing: Theme.space-l;
                 EngineCard {
                     horizontal-stretch: 1;
@@ -87,7 +102,7 @@ export component DashboardPage inherits Rectangle {
                     points: DashboardData.points;
                 }
             }
-            if !root.running: Card {
+            if !root.running && !DashboardData.wsl-missing: Card {
                 EmptyState {
                     icon: Icons.dashboard;
                     title: root.engine.label;
@@ -142,6 +157,19 @@ export component DashboardPage inherits Rectangle {
         }
     }
 
+    if DashboardData.wsl-setup == WslSetup.confirming: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Install WSL for this computer?";
+        message: "Windows will ask for administrator permission to run wsl --install --no-distribution. Restart Windows yourself when setup finishes.";
+        confirm-text: "Install WSL";
+        confirmed => {
+            DashboardData.install-wsl();
+        }
+        cancelled => {
+            DashboardData.wsl-setup = WslSetup.idle;
+        }
+    }
     if root.confirm-restart: ConfirmDialog {
         width: parent.width;
         height: parent.height;

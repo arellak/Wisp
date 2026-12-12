@@ -282,6 +282,8 @@ fn oom_message(oom: &OomEvent) -> String {
 fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
     let before = app.get_engine();
     let after = engine_status(connection);
+    #[cfg(windows)]
+    dashboard::wsl::engine_changed(app, connection.engine());
     dashboard::note_engine(app, &before, &after);
     pull::flow::engine_changed(app, &before, &after);
     app.set_engine(after);
