@@ -24,7 +24,10 @@ export component DockerSettings inherits VerticalLayout {
         }
         ToggleSetting {
             title: "Serve the default Docker pipe";
-            description: "Also answer on \\\\.\\pipe\\docker_engine when no other program owns it.";
+            description: SettingsData.default-pipe-managed
+                ? "Your administrator has disabled the default pipe. Use the wisp context instead."
+                : "Also answer on \\\\.\\pipe\\docker_engine when no other program owns it.";
+            enabled: !SettingsData.apply-state.busy && !SettingsData.default-pipe-managed;
             checked: SettingsData.form.default-pipe.on;
             note: SettingsData.form.default-pipe.note;
             restart: SettingsData.form.default-pipe.restart;

@@ -39,6 +39,9 @@ export component SettingsPage inherits Rectangle {
                     title: "Settings";
                     subtitle: "Stored in config.toml and applied through wispd";
                 }
+                if SettingsData.dedicated-vm-required: Notice {
+                    text: "Your administrator requires a dedicated virtual machine. This version only supports shared WSL. Wisp cannot start the engine under this policy.";
+                }
                 Tabs {
                     tabs: ["General", "Engine", "Resources", "Docker", "About"];
                     current <=> root.tab;
