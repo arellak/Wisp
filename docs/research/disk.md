@@ -72,15 +72,14 @@ Both admin paths need the VM to release the disk, which for a disk WSL keeps att
 
 The 2 GiB case meets #35's criterion (at least 1.5 GB less on disk). Not sparse, the same fill and delete left the file at 1080 MiB and 4426 MiB; `disk_compact` (trim, stop, `wsl --manage --compact` (then in `halt`), `--set-sparse true`, start) brought it to 302 MiB and 305 MiB, sparse.
 
-## Not done
-
-- `wisp disk move <dir>` (`wsl --manage --move`, plus a configurable distro directory) is left for a follow-up.
-- Trims after Docker prune events: online discard makes them unnecessary.
+Online discard made a separate trim after every Docker prune event unnecessary in these trials.
 
 ## Moving the disk
 
 After stopping containers, run `wisp shutdown`, then `wisp disk move D:\Wisp`. Choose a new directory on a local drive with an existing parent. The CLI holds the daemon endpoint during the move to exclude lazy starts. It checks the source registration, requires a stopped distro and delegates the move to `wsl --manage wisp --move`. No export, unregister or registry edit is involved. Start Wisp again and check the new path with `wisp disk usage`.
 
 On Windows 11 Pro 26300 with WSL 3.0.5.0, the shared VM retained the disk after terminating the test distro. WSL returned `ERROR_SHARING_VIOLATION` and left an empty destination directory. A fresh Alpine import that had never launched also failed, including a retry four seconds later. Wisp verifies that the VHDX and registration are both still at the source before reporting that the disk is attached. Leave the original disk alone. Retry with a new destination after the VM has released the disk. Wisp never shuts down the shared VM to force a move.
+
+On 2026-12-12 the two disposable Alpine tests passed the recovery path, both before first boot and after stop. The tests checked the registration, disk location and state file, then booted the distro and read data. Both registrations were removed. Exporting a stopped test disk with `--vhd` also returned a sharing violation on this host. A successful move with the disk detached remains unverified.
 
 The per-distro location file in the Wisp state directory normally contains one path. During a move it contains both paths. After an interruption Wisp requires exactly one disk at the registered location before starting. If the registration and disk disagree, preserve both directories and the state file for recovery. See [WSL issue 40716](https://github.com/microsoft/WSL/issues/40716).
