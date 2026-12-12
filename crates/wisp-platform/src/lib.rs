@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod disk;
+pub mod drives;
 pub mod engine;
 pub mod host_path;
 #[cfg(windows)]

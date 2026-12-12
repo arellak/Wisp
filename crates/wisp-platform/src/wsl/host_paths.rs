@@ -5,7 +5,10 @@ use std::{
 
 use wisp_core::{ErrorCode, HasErrorCode};
 
-use crate::host_path::{HostPath, HostPathKind, HostPaths, PathError, join_guest_path};
+use crate::{
+    drives::{DriveProbe, DriveState},
+    host_path::{HostPath, HostPathKind, HostPaths, PathError, join_guest_path},
+};
 
 pub const DEFAULT_DISTRO: &str = "wisp";
 
@@ -70,10 +73,11 @@ impl fmt::Display for MountRoot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct WslHostPaths {
     root: MountRoot,
     distro: String,
+    drives: Option<DriveProbe>,
 }
 
 impl WslHostPaths {
@@ -81,7 +85,14 @@ impl WslHostPaths {
         Self {
             root,
             distro: distro.into(),
+            drives: None,
         }
+    }
+
+    /// Refuse drives that WSL does not mount instead of creating the path in the distro (GH-27).
+    pub fn with_drive_probe(mut self, probe: DriveProbe) -> Self {
+        self.drives = Some(probe);
+        self
     }
 
     pub fn root(&self) -> &MountRoot {
@@ -139,10 +150,27 @@ impl HostPaths for SharedHostPaths {
 impl HostPaths for WslHostPaths {
     fn guest_path(&self, host: &HostPath<'_>) -> Result<String, PathError> {
         match host.kind() {
-            HostPathKind::Drive { letter, components } => Ok(join_guest_path(
-                &format!("{}{}", self.root, letter.lower()),
-                components,
-            )),
+            HostPathKind::Drive { letter, components } => {
+                match self.drives.map(|probe| probe(*letter)) {
+                    Some(DriveState::Missing) => {
+                        return Err(PathError::DriveMissing {
+                            src: host.raw().to_owned(),
+                            letter: *letter,
+                        });
+                    }
+                    Some(DriveState::Network) => {
+                        return Err(PathError::NetworkDrive {
+                            src: host.raw().to_owned(),
+                            letter: *letter,
+                        });
+                    }
+                    Some(DriveState::Local) | None => {}
+                }
+                Ok(join_guest_path(
+                    &format!("{}{}", self.root, letter.lower()),
+                    components,
+                ))
+            }
             HostPathKind::WslDistro { distro, components }
                 if distro.eq_ignore_ascii_case(&self.distro) =>
             {
@@ -451,6 +479,33 @@ mod tests {
         assert_eq!(
             paths.host_display("/home").as_deref(),
             Some(r"\\wsl.localhost\wisp\home"),
+        );
+    }
+
+    #[test]
+    fn drives_wsl_does_not_mount_are_refused() {
+        use crate::host_path::DriveLetter;
+        fn probe(letter: DriveLetter) -> DriveState {
+            match letter.upper() {
+                'Q' => DriveState::Missing,
+                'Z' => DriveState::Network,
+                _ => DriveState::Local,
+            }
+        }
+        let paths = WslHostPaths::default().with_drive_probe(probe);
+        assert_eq!(paths.translate_host_path(r"C:\src").unwrap(), "/mnt/c/src");
+        assert!(matches!(
+            paths.translate_host_path(r"Q:\nope"),
+            Err(PathError::DriveMissing { .. }),
+        ));
+        let network = paths.translate_host_path("z:/share").unwrap_err();
+        assert!(matches!(network, PathError::NetworkDrive { .. }));
+        assert!(network.to_string().contains("network drive Z:"));
+        assert_eq!(
+            WslHostPaths::default()
+                .translate_host_path(r"Q:\nope")
+                .unwrap(),
+            "/mnt/q/nope",
         );
     }
 }

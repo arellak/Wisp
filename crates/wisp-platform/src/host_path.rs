@@ -154,6 +154,14 @@ pub enum PathError {
         own_distro: String,
     },
     #[error(
+        r"host path '{src}' is on drive {letter}, which does not exist on this computer. Check the drive letter, or connect the drive and run `wisp restart` so WSL mounts it"
+    )]
+    DriveMissing { src: String, letter: DriveLetter },
+    #[error(
+        r"host path '{src}' is on the network drive {letter}, which WSL does not mount. Copy the files to a local drive or use a cifs volume: docker volume create --driver local --opt type=cifs --opt device=//server/share --opt o=addr=server,username=... <name>"
+    )]
+    NetworkDrive { src: String, letter: DriveLetter },
+    #[error(
         "named pipe mounts only work with Windows containers; Wisp runs Linux containers. To give a container access to the engine, mount /var/run/docker.sock:/var/run/docker.sock"
     )]
     NamedPipe,

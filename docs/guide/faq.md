@@ -116,7 +116,8 @@ Wisp rejects, with an explanation:
 
 - relative paths such as `-v ./src:/app` from older docker CLIs (use `"${PWD}\src"` in PowerShell);
 - paths that Git Bash rewrote (set `MSYS_NO_PATHCONV=1`, or use `//var/run/docker.sock` for Linux paths);
-- network shares (UNC paths);
+- network shares (UNC paths) and mapped network drives, which WSL does not mount;
+- drive letters that do not exist. A drive you connect after the engine started is mounted after `wisp restart`;
 - paths inside another WSL distro, such as `\\wsl.localhost\Ubuntu\home\alice\app`. Paths inside the `wisp` distro, `\\wsl.localhost\wisp\...`, work.
 
 ### Why is my bind mount slow?

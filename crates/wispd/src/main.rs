@@ -279,7 +279,10 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             }
         }
     });
-    let host_paths = SharedHostPaths::new(WslHostPaths::new(MountRoot::default(), distro.as_str()));
+    let host_paths = SharedHostPaths::new(
+        WslHostPaths::new(MountRoot::default(), distro.as_str())
+            .with_drive_probe(wisp_platform::drives::drive_state),
+    );
     let mount_root = tokio::spawn(docker::follow_mount_root(
         engine.subscribe(),
         distro,
