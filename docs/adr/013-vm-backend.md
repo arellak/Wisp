@@ -1,6 +1,7 @@
 # ADR-013: VM backend: WSL2 distro, own HCS VM, or both
 
 - Status: Accepted (2026-12-11): option C, WSL2 for the MVP and an opt-in HCS backend after it. Decided by the owner.
+- Amended (2026-12-12): the HCS backend is deferred past 1.0 and Wisp ships WSL2 only. Its broker ([#79](https://github.com/arellak/Wisp/issues/79)) and backend ([#80](https://github.com/arellak/Wisp/issues/80)) are closed as not planned until code signing exists and a concrete need appears. Decided by the owner.
 - Issue: [#75](https://github.com/arellak/Wisp/issues/75)
 - Research: [docs/research/hcs-backend.md](../research/hcs-backend.md). In this ADR, [M] means measured in the spike, [S] taken from a cited source, and [I] inferred.
 
