@@ -151,6 +151,39 @@ Stop your containers first. The target must be a directory on a local drive, and
 
 ## Bind mounts: performance and file watching
 
+### Can I use a Linux Docker CLI in another WSL distribution?
+
+The optional foreground bridge runs in the development distribution you choose.
+It needs WSL interoperability, a native Docker client, the Linux `wisp-agent`
+binary and Wisp's Windows `docker.exe`. Start Wisp in Windows first. For a
+source build, use `cargo build -p wisp-agent --target x86_64-unknown-linux-musl`
+and use that binary for the following commands. Use your actual Wisp path.
+
+```sh
+mkdir -m 700 -p "$HOME/.wisp"
+wisp-agent wsl-bridge --socket "$HOME/.wisp/docker.sock" \
+  --docker-exe "/mnt/c/Users/your-name/AppData/Local/Wisp/bin/docker.exe"
+```
+
+In a second terminal in the same distribution, run
+
+```sh
+unset DOCKER_CONTEXT
+export DOCKER_HOST="unix://$HOME/.wisp/docker.sock"
+docker version
+docker compose ls
+```
+
+The socket grants control of the Windows user's Wisp engine. Use it only in a
+trusted distribution. Stop the bridge with Ctrl+C and run `unset DOCKER_HOST`
+in the client shell. It leaves the global Docker context and system socket alone.
+It does not start the Linux supervisor or install anything in other distributions.
+
+Build contexts can travel over the API. Bind paths resolve in the **engine**
+distribution. Use shared Windows paths such as `/mnt/c/src` or named volumes.
+Do not pass a private Linux path such as `/home/me` as a bind source. It may
+refer to a different directory in the engine. See [cross-distro mounts](../research/cross-distro-mounts.md).
+
 ### Which host paths can I mount?
 
 Windows paths work as they do with Docker Desktop. `docker run -v C:\src\app:/app` and `-v c:/src/app:/app` reach the engine as `/mnt/c/src/app`. Paths in compose files work the same way.
