@@ -23,6 +23,7 @@ use bollard::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, info, warn};
@@ -92,6 +93,20 @@ pub struct VolumeArchive {
     docker: Docker,
 }
 
+pub struct Exported {
+    pub created: String,
+    pub size: u64,
+    pub digest: String,
+}
+
+pub(crate) fn hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 impl VolumeArchive {
     pub fn new(docker: Docker) -> Self {
         Self { docker }
@@ -156,16 +171,58 @@ impl VolumeArchive {
 
     /// Writes the volume to `path`. An existing file there is replaced only with `replace`.
     pub async fn export(&self, volume: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
+        let bytes = self
+            .export_checked(volume, path, replace, None, None)
+            .await?
+            .size;
+        info!(volume, bytes, path = %path.display(), "exported a volume");
+        Ok(bytes)
+    }
+
+    /// Scheduled exports never replace another file. Only a complete, bounded tar may
+    /// displace an older backup during retention.
+    pub async fn backup(
+        &self,
+        volume: &str,
+        path: &Path,
+        limit: u64,
+        expected_created: Option<&str>,
+    ) -> Result<Exported, ApiError> {
+        self.export_checked(volume, path, false, Some(limit), expected_created)
+            .await
+    }
+
+    async fn export_checked(
+        &self,
+        volume: &str,
+        path: &Path,
+        replace: bool,
+        limit: Option<u64>,
+        expected_created: Option<&str>,
+    ) -> Result<Exported, ApiError> {
         if !replace && tokio::fs::try_exists(path).await.unwrap_or(false) {
             return Err(exists(path));
         }
-        self.docker.inspect_volume(volume).await?;
+        let details = self.docker.inspect_volume(volume).await?;
+        let created = details
+            .created_at
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        if limit.is_some() && (created.is_empty() || expected_created.is_some_and(|s| s != created))
+        {
+            return Err(file_error("verify volume", path)(std::io::Error::other(
+                "volume identity changed or unavailable",
+            )));
+        }
         let helper = self.helper(volume, true).await?;
-        let result = self.download(&helper.container, path, replace).await;
+        let result = self.download(&helper.container, path, replace, limit).await;
         self.release(helper).await;
-        let bytes = result?;
-        info!(volume, bytes, path = %path.display(), "exported a volume");
-        Ok(bytes)
+        let (size, digest) = result?;
+        Ok(Exported {
+            size,
+            digest,
+            created,
+        })
     }
 
     pub async fn snapshot(
@@ -222,7 +279,13 @@ impl VolumeArchive {
         Ok(bytes)
     }
 
-    async fn download(&self, container: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
+    async fn download(
+        &self,
+        container: &str,
+        path: &Path,
+        replace: bool,
+        limit: Option<u64>,
+    ) -> Result<(u64, String), ApiError> {
         let staging = staging_file(path).map_err(file_error("create", path))?;
         let partial = staging.path().to_owned();
         let mut file = tokio::fs::File::from_std(
@@ -238,12 +301,38 @@ impl VolumeArchive {
             }),
         );
         let mut bytes = 0u64;
+        let mut digest = limit.map(|_| Sha256::new());
+        let mut trailer = 0usize;
         while let Some(chunk) = archive.next().await {
             let chunk = chunk?;
             bytes += chunk.len() as u64;
+            if limit.is_some_and(|limit| bytes > limit) {
+                return Err(file_error("write", path)(std::io::Error::other(
+                    "backup size limit reached",
+                )));
+            }
+            if let Some(digest) = &mut digest {
+                digest.update(&chunk);
+                let zeros = chunk
+                    .iter()
+                    .rev()
+                    .take(1024)
+                    .take_while(|&&b| b == 0)
+                    .count();
+                trailer = if zeros == chunk.len() {
+                    (trailer + zeros).min(1024)
+                } else {
+                    zeros
+                };
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(file_error("write", &partial))?;
+        }
+        if limit.is_some() && (trailer < 1024 || !bytes.is_multiple_of(512)) {
+            return Err(file_error("verify", path)(std::io::Error::other(
+                "incomplete tar archive",
+            )));
         }
         file.flush().await.map_err(file_error("write", &partial))?;
         file.sync_all()
@@ -256,7 +345,7 @@ impl VolumeArchive {
             staging.persist_noclobber(path)
         };
         match published {
-            Ok(_) => Ok(bytes),
+            Ok(_) => Ok((bytes, digest.map(hex).unwrap_or_default())),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 Err(exists(path))
             }

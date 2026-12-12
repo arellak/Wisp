@@ -1,3 +1,4 @@
+pub mod backups;
 pub mod browser;
 pub mod builds;
 pub mod clipboard;

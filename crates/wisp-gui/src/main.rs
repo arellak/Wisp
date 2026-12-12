@@ -24,6 +24,8 @@ struct Args {
     /// Do not start wispd when it is not running
     #[arg(long)]
     no_start_daemon: bool,
+    #[arg(long, hide = true)]
+    scheduled_backups: bool,
     /// Open this page: dashboard, containers, compose, images, volumes, networks, settings or
     /// troubleshoot
     #[arg(long)]
@@ -34,6 +36,20 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     wisp_platform::machine_policy::install()?;
     let paths = Paths::from_env()?;
+    if args.scheduled_backups {
+        if args.endpoint.is_some()
+            || args.distro.is_some()
+            || args.docker_pipe != DEFAULT_DOCKER_PIPE
+            || std::env::var_os("WISP_HOME").is_some()
+        {
+            anyhow::bail!("scheduled backups require the standard Wisp instance");
+        }
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(wisp_gui::services::backups::run(&paths.state_dir()))
+            .map_err(Into::into);
+    }
     let distro = match &args.distro {
         Some(name) => DistroName::new(name)?,
         None => DistroName::default(),

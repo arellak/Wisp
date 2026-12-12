@@ -1,17 +1,19 @@
+import { Theme } from "../theme.slint";
 import { ButtonKind, EngineStatus, VolumeSelection } from "../types.slint";
 import { Button } from "button.slint";
 import { StartEngineButton } from "engine-gate.slint";
 import { Icons } from "icon.slint";
 import { Spinner } from "spinner.slint";
-import { Toolbar, ToolbarSeparator, ToolbarSpacer } from "toolbar.slint";
+import { Toolbar } from "toolbar.slint";
 
-export component VolumeToolbar inherits Toolbar {
+export component VolumeToolbar inherits Rectangle {
     in property <VolumeSelection> selection;
     in property <EngineStatus> engine;
     in property <bool> sizing;
     callback create();
     callback details();
     callback export();
+    callback backups();
     callback import();
     callback remove();
     callback compute-sizes();
@@ -20,81 +22,103 @@ export component VolumeToolbar inherits Toolbar {
 
     property <bool> running: root.engine.can-stop;
     property <bool> single: root.selection.count == 1;
+    property <bool> stacked: root.width < actions.preferred-width + transfers.preferred-width + Theme.space-l;
 
+    height: root.stacked ? 2 * Theme.control-height + Theme.space-s : Theme.control-height;
+    accessible-role: AccessibleRole.groupbox;
     accessible-label: "Volume actions";
 
-    if !root.running: StartEngineButton {
-        engine: root.engine;
-        clicked => {
-            root.start-engine();
+    actions := Toolbar {
+        x: 0px;
+        y: 0px;
+        width: self.preferred-width;
+        height: Theme.control-height;
+        accessible-label: "Manage volumes";
+
+        if !root.running: StartEngineButton {
+            engine: root.engine;
+            clicked => {
+                root.start-engine();
+            }
+        }
+        Button {
+            text: "Create";
+            icon: Icons.volumes;
+            kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
+            enabled: root.running;
+            clicked => {
+                root.create();
+            }
+        }
+        Button {
+            text: "Details";
+            icon: Icons.info;
+            kind: ButtonKind.ghost;
+            enabled: root.running && root.single;
+            clicked => {
+                root.details();
+            }
+        }
+        Button {
+            text: "Delete";
+            icon: Icons.trash;
+            kind: ButtonKind.ghost;
+            enabled: root.running && root.selection.count > 0;
+            clicked => {
+                root.remove();
+            }
         }
     }
-    Button {
-        text: "Create";
-        icon: Icons.volumes;
-        kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
-        enabled: root.running;
-        clicked => {
-            root.create();
+    transfers := Toolbar {
+        x: root.stacked ? 0px : root.width - self.preferred-width;
+        y: root.stacked ? Theme.control-height + Theme.space-s : 0px;
+        width: self.preferred-width;
+        height: Theme.control-height;
+        accessible-label: "Transfer and maintain volumes";
+
+        Button {
+            text: "Export";
+            icon: Icons.download;
+            kind: ButtonKind.ghost;
+            enabled: root.running && root.single;
+            clicked => {
+                root.export();
+            }
         }
-    }
-    Button {
-        text: "Details";
-        icon: Icons.info;
-        kind: ButtonKind.ghost;
-        enabled: root.running && root.single;
-        clicked => {
-            root.details();
+        Button {
+            text: "Import";
+            icon: Icons.upload;
+            kind: ButtonKind.ghost;
+            enabled: root.running;
+            clicked => {
+                root.import();
+            }
         }
-    }
-    Button {
-        text: "Delete";
-        icon: Icons.trash;
-        kind: ButtonKind.ghost;
-        enabled: root.running && root.selection.count > 0;
-        clicked => {
-            root.remove();
+        Button {
+            text: "Backups";
+            kind: ButtonKind.ghost;
+            clicked => { root.backups(); }
         }
-    }
-    ToolbarSeparator { }
-    Button {
-        text: "Export";
-        icon: Icons.download;
-        kind: ButtonKind.ghost;
-        enabled: root.running && root.single;
-        clicked => {
-            root.export();
+        if root.sizing: Spinner {
+            label: "Measuring";
         }
-    }
-    Button {
-        text: "Import";
-        icon: Icons.upload;
-        kind: ButtonKind.ghost;
-        enabled: root.running;
-        clicked => {
-            root.import();
+        if !root.sizing: Button {
+            text: "Measure sizes";
+            icon: Icons.refresh;
+            kind: ButtonKind.ghost;
+            enabled: root.running;
+            clicked => {
+                root.compute-sizes();
+            }
         }
-    }
-    ToolbarSpacer { }
-    if root.sizing: Spinner {
-        label: "Measuring";
-    }
-    Button {
-        text: "Measure sizes";
-        icon: Icons.refresh;
-        kind: ButtonKind.ghost;
-        enabled: root.running && !root.sizing;
-        clicked => {
-            root.compute-sizes();
-        }
-    }
-    Button {
-        text: "Prune";
-        icon: Icons.sweep;
-        kind: ButtonKind.ghost;
-        enabled: root.running;
-        clicked => {
-            root.prune();
+        Button {
+            text: "Prune";
+            icon: Icons.sweep;
+            kind: ButtonKind.ghost;
+            enabled: root.running;
+            clicked => {
+                root.prune();
+            }
         }
     }
 }

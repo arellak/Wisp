@@ -1,3 +1,5 @@
+pub(crate) mod backups;
+
 use std::{path::PathBuf, rc::Rc};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};

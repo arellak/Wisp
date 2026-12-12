@@ -79,6 +79,47 @@ pub struct ExeLauncher {
 }
 
 impl ExeLauncher {
+    /// Only start a windowless exporter when a schedule is due and the engine is already up.
+    pub fn schedule_backups(
+        &self,
+        state: PathBuf,
+        mut engine: tokio::sync::watch::Receiver<wisp_core::EngineState>,
+    ) -> tokio::task::JoinHandle<()> {
+        use wisp_core::{EngineState, backups};
+        let program = self.program.clone();
+        tokio::spawn(async move {
+            loop {
+                if engine
+                    .wait_for(|s| *s == EngineState::Running)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let now = backups::now();
+                if backups::load(&state).is_ok_and(|plans| plans.values().any(|plan| plan.due(now)))
+                    && *engine.borrow() == EngineState::Running
+                {
+                    let mut command = Command::new(&program);
+                    command
+                        .arg("--scheduled-backups")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    hide_console(&mut command);
+                    if !tokio::process::Command::from(command)
+                        .status()
+                        .await
+                        .is_ok_and(|s| s.success())
+                    {
+                        tracing::warn!("could not run the scheduled volume backup worker");
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        })
+    }
+
     pub fn next_to(exe_dir: &Path, instance: InstanceArgs) -> Option<Self> {
         let program = exe_dir.join(GUI_EXE);
         program.is_file().then_some(Self { program, instance })

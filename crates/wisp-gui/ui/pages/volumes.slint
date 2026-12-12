@@ -1,6 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { ButtonKind, ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, VolumeRow } from "../types.slint";
 import { VolumeState } from "../globals/volume-state.slint";
+import { VolumeBackups } from "../components/volume-backups.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { CreateVolumeDialog } from "../components/create-volume-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
@@ -14,7 +15,7 @@ import { VolumeCells } from "../components/volume-cells.slint";
 import { VolumeToolbar } from "../components/volume-toolbar.slint";
 import { CloneVolumeDialog, ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
 
-export enum VolumeDialog { none, create, remove, prune, details, export, import, clone }
+export enum VolumeDialog { none, create, remove, prune, details, export, import, clone, backups }
 
 export component VolumesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -62,6 +63,10 @@ export component VolumesPage inherits Rectangle {
             }
             export => {
                 root.dialog = VolumeDialog.export;
+            }
+            backups => {
+                VolumeState.manage-backups();
+                root.dialog = VolumeDialog.backups;
             }
             import => {
                 root.dialog = VolumeDialog.import;
@@ -208,6 +213,11 @@ export component VolumesPage inherits Rectangle {
             root.dialog = VolumeDialog.none;
         }
         cancelled => { root.dialog = VolumeDialog.details; }
+    }
+    if root.dialog == VolumeDialog.backups: VolumeBackups {
+        width: parent.width;
+        height: parent.height;
+        closed => { root.dialog = VolumeDialog.none; }
     }
     if root.dialog == VolumeDialog.export: ExportVolumeDialog {
         width: parent.width;
