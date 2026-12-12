@@ -2,6 +2,7 @@
 
 - [Memory and idle behaviour](#memory-and-idle-behaviour)
 - [Disk](#disk)
+- [Container files and network debugging](#container-files-and-network-debugging)
 - [Bind mounts: performance and file watching](#bind-mounts-performance-and-file-watching)
 - [Ports](#ports)
 - [host.docker.internal](#hostdockerinternal)
@@ -112,6 +113,16 @@ The disk card shows three numbers:
 | Free on drive C: | the free space of the drive that holds the disk file |
 
 The disk file grows as the engine writes, and it does not shrink by itself when you delete something inside the engine. That is why it can be larger than the used space. *Trim* hands space freed inside back to Windows while the engine runs, as `wisp disk trim` does; the engine also trims when it stops idle. *Reclaim disk space* trims and then compacts the file, as `wisp disk compact` does. A disk that is not sparse yet (from an older Wisp install) needs a short engine stop for that. *What do these numbers mean?* on the card shows the same explanation.
+
+## Container files and network debugging
+
+Open **Containers**, select the container and choose **Files**. **Changes** shows up to 1,000 added, modified or deleted paths in the writable layer. It excludes data in mounts.
+
+Use **Edit…** for regular UTF-8 text files up to 64 KiB. Stopped containers allow viewing only. **Save** and confirmed **Delete…** require a running container with `/bin/sh` and standard tools including `stat` and `sha256sum`. The editor checks the contents, owner, group and mode again before changing a file. If a check fails, copy any edits you want to keep, then reopen the file. The editor cannot lock out other writers.
+
+Saving replaces the file using a temporary file in the same directory. It requires `mktemp`, `head`, `chmod` and `mv -T`, and preserves ordinary mode bits and ownership. Avoid editing files with special metadata such as ACLs. Mounts and links are excluded. Deleting a file also discards any unsaved edits.
+
+For an image without a shell, pull a trusted `busybox:1.37` image and choose **Toolbox…**. Confirm the container name. The toolbox runs as an unprivileged user in a separate read-only container and shares the selected container's network. It can reach services on localhost. Wisp rejects host networking and containers already sharing another container's network. Type `exit` to end the shell and let Docker remove the toolbox. The local image stays available.
 
 ## Disk
 

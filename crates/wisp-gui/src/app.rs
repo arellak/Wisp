@@ -136,7 +136,8 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     }
     let registries = crate::state::registry::bind(&app);
     let tty = crate::state::terminal::bind(&app);
-    let files = crate::state::files::bind(&app, context.downloads_dir.clone());
+    let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
+    let files = crate::state::files::bind(&app, context.downloads_dir.clone(), terminal.clone());
     let explorer = Arc::new(Shown::default());
     let closing = watch_close(&app);
     start_migration(&app, &options, &endpoint);
@@ -144,7 +145,6 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let launcher = install_dir
         .filter(|_| options.start_daemon)
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.instance()));
-    let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
     let builds = crate::state::builds::bind(&app);
     let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
     spawn_services(

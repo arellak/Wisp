@@ -209,7 +209,10 @@ export component ContainerDetailPage inherits Rectangle {
                     }
                 }
             }
-            if root.tab == 5 && root.ready: FileBrowser { }
+            if root.tab == 5 && root.ready: FileBrowser {
+                container: root.detail.name;
+                running: root.detail.can-exec;
+            }
             if root.tab == 6 && root.ready && root.detail.can-exec: Terminal { }
             if root.tab == 6 && root.ready && !root.detail.can-exec: EmptyState {
                 icon: Icons.containers;
