@@ -77,6 +77,9 @@ impl Docker {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(&self.exe);
+        if args.first() == Some(&"build") {
+            cmd.env("DOCKER_BUILDKIT", "1");
+        }
         cmd.args(args)
             .env("DOCKER_HOST", &self.host)
             .env("DOCKER_CONFIG", self.config.path())
@@ -171,6 +174,68 @@ async fn ping_p50(pipe: &str, count: usize) -> Duration {
     samples[count / 2]
 }
 
+fn check_bind_forms(docker: &Docker, source: &Path) {
+    let source = source.to_str().unwrap();
+    let readonly = format!(
+        "type=bind,source={},target=/data,readonly",
+        source.replace('\\', "/")
+    );
+    let probe = "cat /data/file.txt && ! touch /data/should-not-exist";
+    let out = docker.run(&[
+        "run", "--rm", "--mount", &readonly, "alpine", "sh", "-c", probe,
+    ]);
+    assert_eq!(out.trim(), "from windows");
+    assert!(
+        !Path::new(source)
+            .join("should-not-exist")
+            .try_exists()
+            .unwrap()
+    );
+
+    let inline = format!("wisp-test-inline-{}", std::process::id());
+    let mount = format!(
+        "type=volume,source={inline},target=/data,volume-nocopy,volume-driver=local,volume-opt=type=none,volume-opt=o=bind,volume-opt=device={source}"
+    );
+    let out = docker.run(&[
+        "run",
+        "--rm",
+        "--mount",
+        &mount,
+        "alpine",
+        "cat",
+        "/data/file.txt",
+    ]);
+    assert_eq!(out.trim(), "from windows");
+    docker.run(&["volume", "rm", &inline]);
+
+    let named = format!("wisp-test-named-{}", std::process::id());
+    docker.run(&[
+        "volume",
+        "create",
+        "--driver",
+        "local",
+        "--opt",
+        "type=none",
+        "--opt",
+        "o=bind",
+        "--opt",
+        &format!("device={source}"),
+        &named,
+    ]);
+    let out = docker.run(&[
+        "run",
+        "--rm",
+        "-v",
+        &format!("{named}:/data:ro"),
+        "alpine",
+        "sh",
+        "-c",
+        probe,
+    ]);
+    assert_eq!(out.trim(), "from windows");
+    docker.run(&["volume", "rm", &named]);
+}
+
 fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     let started = Instant::now();
     let version = docker.run(&[
@@ -222,6 +287,10 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
         "from linux",
     );
 
+    if integration {
+        check_bind_forms(docker, shared.path());
+    }
+
     let started = Instant::now();
     let echoed = docker.run_with_input(&["run", "--rm", "-i", "alpine", "cat"], Some(b"hi\n"));
     assert_eq!(echoed, "hi\n");
@@ -262,13 +331,17 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     let context = tempfile::tempdir().unwrap();
     std::fs::write(
         context.path().join("Dockerfile"),
-        "FROM alpine\nRUN echo built > /built\n",
+        "FROM alpine\nRUN echo built > /built && cat /etc/hosts > /build-hosts\n",
     )
     .unwrap();
     let tag = format!("wisp-test-build-{}:latest", std::process::id());
     let started = Instant::now();
     docker.run(&[
         "build",
+        "--add-host",
+        "host.docker.internal:host-gateway",
+        "--add-host",
+        "gateway.docker.internal:host-gateway",
         "--no-cache",
         "-t",
         &tag,
@@ -277,6 +350,15 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     eprintln!("[{transport:?}] docker build {:?}", started.elapsed());
     let built = docker.run(&["run", "--rm", &tag, "cat", "/built"]);
     assert_eq!(built.trim(), "built");
+    let during_build = docker.run(&["run", "--rm", &tag, "cat", "/build-hosts"]);
+    let runtime = docker.run(&["run", "--rm", &tag, "cat", "/etc/hosts"]);
+    for alias in ["host.docker.internal", "gateway.docker.internal"] {
+        assert_eq!(
+            mapped_host(&during_build, alias),
+            mapped_host(&runtime, alias),
+            "{alias}"
+        );
+    }
     docker.run(&["rmi", &tag]);
 
     let started = Instant::now();
@@ -314,9 +396,10 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
 
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("compose.yaml");
+    std::fs::write(project.path().join("fixture.txt"), "from compose").unwrap();
     std::fs::write(
         &file,
-        "services:\n  web:\n    image: alpine\n    command: sleep 300\n",
+        "services:\n  web:\n    image: alpine\n    command: sleep 300\n    volumes:\n      - ./fixture.txt:/fixture.txt:ro\n",
     )
     .unwrap();
     let file = file.to_str().unwrap();
@@ -324,6 +407,19 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     docker.run(&["compose", "-p", &name, "-f", file, "up", "-d"]);
     let services = docker.run(&["compose", "-p", &name, "-f", file, "ps", "--services"]);
     assert_eq!(services.trim(), "web");
+    let contents = docker.run(&[
+        "compose",
+        "-p",
+        &name,
+        "-f",
+        file,
+        "exec",
+        "-T",
+        "web",
+        "cat",
+        "/fixture.txt",
+    ]);
+    assert_eq!(contents.trim(), "from compose");
     docker.run(&["compose", "-p", &name, "-f", file, "down", "-t", "1"]);
 
     let archive = tempfile::tempdir().unwrap();
