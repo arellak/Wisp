@@ -1,10 +1,16 @@
 # Wisp
 
-Wisp is a lightweight replacement for Docker Desktop on Windows, written in Rust. A later opt-in HCS backend adds a small Go helper built on Microsoft's `hcsshim` ([ADR-015](docs/adr/015-implementation-language.md)).
+> [!WARNING]
+> **Work in progress (WIP). Use Wisp at your own discretion and risk.**
+> Wisp has no stable release yet. Development builds may break, change settings or cause data loss. Use a disposable test environment and keep production workloads elsewhere.
+>
+> Back up important data before testing. Migration can [skip data stored in anonymous volumes](https://github.com/arellak/Wisp/issues/170). Keep the original engine and its data until you have verified the copy and tested a restore.
 
-Docker Desktop keeps an Electron GUI, several backend processes and its VM running all the time. Wisp keeps only a tiny daemon and a tray icon. It starts the Docker engine when you use Docker, and stops it again when you don't. The engine itself is upstream Moby (`dockerd`, `containerd`, `runc`) in a dedicated WSL2 distro, so `docker`, `docker compose` and every tool that speaks the Docker API work unchanged.
+Wisp is an independent, open-source alternative to Docker Desktop for Windows x64, written in Rust. It runs the Moby engine in a dedicated WSL 2 distribution. A small tray daemon starts the engine on demand and can stop it when idle. Use the Docker CLI, Compose or Wisp’s desktop app to manage containers.
 
-The roadmap and all planned work live in GitHub issues: start at [#1](https://github.com/arellak/Wisp/issues/1).
+**Project status** · [Roadmap](https://github.com/arellak/Wisp/issues/1) · [Known issues](https://github.com/arellak/Wisp/issues) · [Releases](https://github.com/arellak/Wisp/releases) · [Security policy](SECURITY.md) · [License](#license)
+
+The [release security review](https://github.com/arellak/Wisp/issues/77) is still open. The installation guide describes the planned release process. Until a release is published, see [Development](#development) for source builds.
 
 ## User guide
 
@@ -14,7 +20,7 @@ The roadmap and all planned work live in GitHub issues: start at [#1](https://gi
 - [Troubleshooting](docs/guide/troubleshooting.md): every `wisp doctor` check and the diagnostics bundle
 - [Configuration reference](docs/config.md)
 
-## Budgets
+## Performance targets
 
 | State | Target |
 |---|---|
@@ -23,7 +29,7 @@ The roadmap and all planned work live in GitHub issues: start at [#1](https://gi
 | GUI open / closed | ≤ 60 MB / 0 MB |
 | Warm / cold start to the first `docker ps` | ≤ 1.5 s / ≤ 4 s |
 
-Measured numbers, the method and the comparison with Docker Desktop are in [docs/benchmarks.md](docs/benchmarks.md) (`cargo xtask bench`). In short: idle, Wisp's host processes use 6.5 MiB and nothing runs in the VM, where Docker Desktop's use 236 MiB and its engine keeps running. A small compose stack grows the WSL VM by 136 MiB with Wisp, engine start included, and by 705 MiB with Docker Desktop. The warm start (2.9 s) still misses its 1.5 s budget ([#158](https://github.com/arellak/Wisp/issues/158)).
+On the [benchmark machine](docs/benchmarks.md), the idle daemon used 6.5 MiB with the engine stopped. Both startup times exceeded their targets. The median was [2.94 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.55 s for a cold start](https://github.com/arellak/Wisp/issues/168). Results depend on the machine and other WSL workloads.
 
 ## Architecture
 
@@ -33,12 +39,12 @@ crates/
   wisp-ipc/         control protocol + named-pipe client/server (wispd <-> GUI/CLI)
   wisp-platform/    platform traits; `wsl` backend, later `macos`
   wisp-engine/      Docker API relay, Windows path translation, host.docker.internal, docker contexts
-  wispd/            per-user host daemon: engine supervisor, \\.\pipe\wisp_engine, \\.\pipe\wisp, tray icon
+  wispd/            per-user engine supervisor, Docker relay, control pipe and tray icon
   wisp-cli/         `wisp`: start/stop/status/logs/doctor/disk/migrate/config
   wisp-gui/         Slint app, started on demand
   wisp-agent/       musl binary inside the distro: supervises containerd + dockerd
   wisp-migrate/     Docker Desktop detection and import
-xtask/              cargo xtask: check, build-distro, fetch-cli, bench, dist, roadmap-sync
+xtask/              cargo xtask tasks including check, build-distro, fetch-cli, bench and package
 distro/             rootfs recipe for the `wisp` WSL distro
 installer/          MSI sources
 docs/               ARCHITECTURE.md, adr/, research/, guide/
@@ -47,7 +53,7 @@ docs/               ARCHITECTURE.md, adr/, research/, guide/
 ```
 docker.exe / docker compose / IDEs ──▶ \\.\pipe\wisp_engine ──────────────┐
 wisp-gui (Slint, on demand) ──┬── bollard ───────────────────────────────┤
-                              └── wisp-ipc ──▶ \\.\pipe\wisp ─┐           │
+                              └── wisp-ipc ──▶ per-user pipe ┐           │
 wisp CLI ──────────────────────── wisp-ipc ───────────────────┤           │
                                                               ▼           ▼
                  wispd (tray · engine supervisor · relay with path rewrite · idle timer · metrics)
@@ -97,13 +103,23 @@ It checks every download against its SHA256 and then runs each binary with a thr
 Build the per-user installer (needs a .NET runtime 6 or later for the pinned WiX Toolset, and the distro tarball from `build-distro`):
 
 ```powershell
-cargo xtask package -j 4   # -> dist\Wisp-<version>-x64.msi, validated without installing it
+cargo xtask package -j 4 --allow-placeholder-key
 ```
 
-What the MSI installs, how to verify the unsigned download and the manual test plan are in [docs/install.md](docs/install.md).
+This creates a development MSI in `dist/`. The repository currently ships a placeholder update key. Builds made with that key cannot update themselves. See the [installer and release instructions](docs/install.md) for validation, signing and manual checks.
 
-Contributing rules are in [CONTRIBUTING.md](CONTRIBUTING.md); agent rules in [AGENTS.md](AGENTS.md).
+## Contributing and reporting problems
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before starting work. For ordinary bugs, [search existing issues](https://github.com/arellak/Wisp/issues) and include the version, platform, reproduction steps and expected and actual results. Remove secrets and personal information from examples and logs.
+
+Report suspected vulnerabilities [privately on GitHub](https://github.com/arellak/Wisp/security/advisories/new). See [SECURITY.md](SECURITY.md) for what to include.
 
 ## License
 
-Wisp is licensed under the [GNU General Public License v3.0 or later](LICENSE), with one additional term under section 7(b): distributed copies and forks must keep the attribution "Based on Wisp by arellak (https://github.com/arellak/Wisp)" visible in their About screen or version output. See [NOTICE](NOTICE). Bundled third-party components keep their own licenses.
+Copyright © 2026 arellak. Wisp is licensed under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`), with the attribution requirement in [NOTICE](NOTICE) under section 7(b). Wisp is provided **without warranty** to the extent permitted by applicable law. See sections 15 and 16 of the license.
+
+When distributing Wisp or a modified version, preserve the attribution below in the places specified by [NOTICE](NOTICE).
+
+> Based on Wisp by arellak (https://github.com/arellak/Wisp)
+
+Bundled third-party software retains its own licenses. Packaging generates `THIRD_PARTY_NOTICES.md` alongside the license and attribution notice. Wisp is an independent project and is not affiliated with or endorsed by Docker, Inc.

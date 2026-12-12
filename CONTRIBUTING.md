@@ -1,12 +1,27 @@
 # Contributing
 
+**Security reports belong in the [private reporting channel](SECURITY.md).**
+For public reports, remove credentials, private paths and identifying details.
+Use synthetic examples instead of attaching a full diagnostics archive.
+
+## Contributing on GitHub
+
+Search for an existing issue before opening one. If you want to work on an
+unclaimed issue, leave a comment describing your plan. Check for active claims
+and linked blockers to avoid duplicating work. Maintainers can manage labels
+and the roadmap. You do not need label permissions to contribute.
+
+Open a pull request against `main` with the issue number, a summary of the
+change and the checks you ran. Call out any checks you could not run. The
+[shared agent instructions](AGENTS.md) cover automated contributors.
+
 Every change starts from a GitHub issue. The roadmap issue [#1](https://github.com/arellak/Wisp/issues/1) lists all issues per milestone.
 
 ## Workflow
 
 1. **Pick an issue.** Work in milestone order (M0 → M6) and check the issue's native **Blocked by** relationships and its *Dependencies* section first. Issues with an unresolved blocker or `status:needs-decision` are not ready (see [blocked work](AGENTS.md#blocked-work)).
 2. **Read the context.** Linked ADRs in [`docs/adr`](docs/adr/README.md) are binding. If the issue contradicts an ADR, ask in the issue before coding.
-3. **Claim it.** Add `claimed:claude` and comment `Claimed by claude on <branch>`. Remove the label when the issue is closed or abandoned; when abandoning, comment what is left.
+3. **Claim it.** Comment with your name and branch. Claude and Codex also use their respective labels, `claimed:claude` and `claimed: codex`. Remove the label when the issue is closed or abandoned. When abandoning, comment what is left.
 4. **Branch** (optional; Claude works on `main`): `<type>/<issue>-<short-slug>`, e.g. `feat/26-docker-relay`.
 5. **Implement** with tests. `cargo xtask check` must pass before committing.
 6. **Commit** with the convention below. One logical commit per issue, or per tightly coupled set of issues.
@@ -23,7 +38,7 @@ The roadmap is synced with `cargo xtask roadmap-sync` (`--dry-run` to preview). 
 | Area | `area:engine`, `area:daemon`, `area:gui`, `area:cli`, `area:resources`, `area:platform`, `area:migration`, `area:infra` |
 | Priority | `priority:P0` (MVP) … `priority:P3` (later) |
 | Status | `status:needs-decision` |
-| Claim | `claimed:claude` |
+| Agent claim | `claimed:claude`, `claimed: codex` |
 | Other | `good-first-agent-task` |
 
 New issues need one type, at least one area and one priority label, and the sections *Context*, *Scope / Tasks* (or *Impact / Mitigation* for problems), *Acceptance criteria* and *Dependencies*.

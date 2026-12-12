@@ -8,3 +8,6 @@
 .idea/
 .vscode/
 /.claude/worktrees/
+wisp-update.key
+*.pfx
+*.p12
