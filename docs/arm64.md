@@ -12,11 +12,13 @@ cargo xtask agent-acceptance --arch arm64 --isolated-network
 cargo xtask package --arch arm64 -j 2
 ```
 
-`dist` is an alias for `package`. Outputs are in `dist/arm64` and the download cache is in `.cache/arm64`. A non-native host can run `fetch-cli --arch arm64` for SHA256 and [PE machine](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#machine-types) checks without running the binaries. The agent must be a static AArch64 ELF. Package staging checks the architecture of each executable and checks the APK database before generating notices. WiX selects its [native custom actions](https://docs.firegiant.com/wix/tools/wixext/quietexec/) from the package architecture.
+`dist` is an alias for `package`. Outputs are in `dist/arm64` and the download cache is in `.cache/arm64`. A non-native host can run `fetch-cli --arch arm64` for SHA256 and [PE](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) checks without running the binaries. The check requires a matching 64-bit executable, a complete section table, in-file data for each initialized section and at least one executable section with data. This is a packaging check. It cannot establish that Windows will load the image. The agent must be a static AArch64 ELF. Package staging checks the architecture of each executable and checks the APK database before generating notices. WiX selects its [native custom actions](https://docs.firegiant.com/wix/tools/wixext/quietexec/) from the package architecture.
 
 Update [CLI pins](../cli/arm64.toml) and [distro pins](../distro/arm64.toml) together with the corresponding versions.toml. Docker and Alpine publish SHA256 files alongside their archives. For Compose, Buildx and wincred use the SHA256 digest of the Windows ARM64 asset on each GitHub release. The package versions and license metadata remain shared.
 
 ## Checks from an x64 host
+
+With the matching Windows ARM64 Rust standard library available, run `cargo check --locked --target aarch64-pc-windows-msvc -j 1 -p wisp-cli -p wispd --bins`. This checks the CLI and daemon without linking an ARM64 executable or starting WSL. The GUI, MSI and native boot still require separate verification.
 
 Run `cargo test -p xtask arm64_archive_machines -- --ignored --nocapture` to check the pinned Linux archives. The test verifies their SHA256 digests, then reads the ELF headers in the archives without extracting or running the programs.
 
