@@ -142,8 +142,8 @@ pub enum DaemonLogLevel {
 }
 
 /// dockerd's `firewall-backend`. Wisp keeps dockerd's iptables default, because the nftables
-/// backend is experimental and has no Swarm, `DOCKER-USER` or IPv6 networks; nftables is opt-in
-/// and saves about 0.3 s per start (GH-36).
+/// backend is experimental and has no Swarm or `DOCKER-USER`; nftables is opt-in and saves
+/// about 0.5 s per start (GH-36, GH-191).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirewallBackend {
@@ -240,7 +240,7 @@ daemon_settings! {
     max_concurrent_uploads: u32 => "max-concurrent-uploads",
     storage_driver: String => "storage-driver",
     firewall_backend: FirewallBackend => "firewall-backend",
-    /// `false` keeps dockerd from enabling IPv4 forwarding, and the agent too.
+    /// `false` keeps dockerd from enabling IP forwarding, and the agent too.
     ip_forward: bool => "ip-forward",
     /// Kept apart from the cgroup driver, which Wisp appends: dockerd uses the last entry per
     /// key.
@@ -283,9 +283,10 @@ impl DaemonSettings {
         self.firewall_backend.unwrap_or(DEFAULT_FIREWALL_BACKEND)
     }
 
-    /// dockerd's iptables backend enables IPv4 forwarding itself; its nftables backend only
-    /// checks it and refuses to set up the default bridge without it, so the agent enables it.
-    pub fn needs_ipv4_forwarding(&self) -> bool {
+    /// dockerd's iptables backend enables IPv4 and IPv6 forwarding itself; its nftables backend
+    /// only checks them and refuses to set up the default bridge or an IPv6 network without
+    /// them, so the agent enables them.
+    pub fn needs_host_forwarding(&self) -> bool {
         self.firewall_backend() == FirewallBackend::Nftables && self.ip_forward != Some(false)
     }
 
@@ -979,7 +980,7 @@ mod tests {
         for (user, backend, forwarding) in cases {
             let user = settings(user);
             assert_eq!(user.firewall_backend(), backend);
-            assert_eq!(user.needs_ipv4_forwarding(), forwarding, "{user:?}");
+            assert_eq!(user.needs_host_forwarding(), forwarding, "{user:?}");
         }
         assert!(parse(json!({"firewall-backend": "pf"})).is_err());
     }

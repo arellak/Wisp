@@ -24,6 +24,7 @@ export enum SettingKey {
     default-pipe,
     host-internal,
     file-events,
+    firewall-backend,
 }
 
 export struct SettingValue {
@@ -58,6 +59,7 @@ export struct SettingsForm {
     default-pipe: SettingValue,
     host-internal: SettingValue,
     file-events: SettingValue,
+    firewall-backend: SettingValue,
 }
 
 export struct ApplyState {
@@ -92,6 +94,7 @@ export global SettingsData {
     in property <RestartNotice> restart;
     in property <StartupState> startup;
     in property <string> memory-default;
+    in-out property <bool> firewall-details;
     callback toggled(key: SettingKey, on: bool);
     callback edited(key: SettingKey, text: string);
     callback chosen(key: SettingKey, index: int);

@@ -183,3 +183,80 @@ fn settings_and_about_pages_edit_apply_and_show_the_notices() {
     assert_eq!(version(&app, about::APP), wisp_core::VERSION);
     check(&render(&window), "about", snapshots.as_deref());
 }
+
+#[test]
+fn the_firewall_backend_choice_saves_the_override_and_offers_the_restart() {
+    use wisp_agent_proto::daemon::FirewallBackend;
+
+    let window = headless(1180, 1600);
+    let recorded = Recorded::default();
+    let (app, context) = common::window(&recorded);
+    app.show().unwrap();
+    start(&app, &context, EngineState::Running);
+    app.set_page(Page::Settings);
+    app.set_settings_tab(3);
+    let snapshots = snapshot_dir();
+    let data = app.global::<SettingsData>();
+
+    let mut hand_set = wisp_core::Config::default();
+    hand_set.docker.daemon.firewall_backend = Some(FirewallBackend::Nftables);
+    store::apply(&app, &context, Update::Config(Box::new(hand_set)));
+    assert_eq!(data.get_form().firewall_backend.choice, 1);
+    let entries = data.get_daemon_entries();
+    assert_eq!(entries.row_data(0).unwrap().key, "firewall-backend");
+
+    data.invoke_chosen(SettingKey::FirewallBackend, 0);
+    assert_eq!(data.get_form().firewall_backend.choice, 0);
+    assert_eq!(entries.row_count(), 0);
+    data.invoke_apply();
+    let config = applied(&recorded);
+    assert_eq!(config.docker.daemon.firewall_backend, None);
+    store::apply(
+        &app,
+        &context,
+        Update::Settings(SettingsUpdate::Applied(Box::new(config))),
+    );
+    start(&app, &context, EngineState::Stopped);
+    start(&app, &context, EngineState::Running);
+
+    data.set_firewall_details(true);
+    data.invoke_chosen(SettingKey::FirewallBackend, 1);
+    let form = data.get_form();
+    assert_eq!(form.firewall_backend.choice, 1);
+    assert_eq!(form.firewall_backend.note, "Needs an engine restart");
+    assert!(form.firewall_backend.restart);
+    assert!(
+        data.get_daemon_preview()
+            .contains(r#""firewall-backend": "nftables""#),
+    );
+    assert_eq!(data.get_daemon_note(), "");
+    assert_eq!(
+        data.get_apply_state().detail,
+        "Needs an engine restart: Firewall backend",
+    );
+    check(
+        &render(&window),
+        "settings-firewall-nftables",
+        snapshots.as_deref(),
+    );
+
+    data.invoke_apply();
+    let config = applied(&recorded);
+    assert_eq!(
+        config.docker.daemon.firewall_backend,
+        Some(FirewallBackend::Nftables),
+    );
+    store::apply(
+        &app,
+        &context,
+        Update::Settings(SettingsUpdate::Applied(Box::new(config))),
+    );
+    let restart = data.get_restart();
+    assert!(restart.engine);
+    assert!(restart.engine_text.contains("Firewall backend"));
+    data.invoke_restart_engine();
+    assert_eq!(
+        recorded.take(),
+        [Request::Settings(SettingsRequest::RestartEngine)],
+    );
+}

@@ -2,10 +2,13 @@
 //! the keys Wisp owns shown apart with their reasons.
 
 use serde_json::{Map, Value};
-use wisp_agent_proto::daemon::{self, DaemonConfigError, DaemonSettings, OwnedKey};
+use wisp_agent_proto::daemon::{
+    self, DEFAULT_FIREWALL_BACKEND, DaemonConfigError, DaemonSettings, FirewallBackend, OwnedKey,
+};
 
 const EXEC_OPTS: &str = "exec-opts";
 const FEATURES: &str = "features";
+pub const FIREWALL_BACKEND: &str = "firewall-backend";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DaemonRow {
@@ -88,6 +91,40 @@ pub fn rows(settings: &DaemonSettings) -> Vec<DaemonRow> {
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     rows
+}
+
+fn is_firewall_row(row: &DaemonRow) -> bool {
+    row.key.trim() == FIREWALL_BACKEND
+}
+
+/// The backend the rows select: dockerd's default while no row names a valid one.
+pub fn firewall_backend(rows: &[DaemonRow]) -> FirewallBackend {
+    rows.iter()
+        .find(|row| is_firewall_row(row))
+        .and_then(|row| parse_value(&row.value).ok())
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or(DEFAULT_FIREWALL_BACKEND)
+}
+
+/// Writes `backend` into the `firewall-backend` row, or removes the row for `None`.
+pub fn set_firewall_backend(rows: &mut Vec<DaemonRow>, backend: Option<FirewallBackend>) {
+    let value = backend.map(|backend| {
+        serde_json::to_value(backend)
+            .as_ref()
+            .map(value_text)
+            .unwrap_or_default()
+    });
+    match (rows.iter().position(is_firewall_row), value) {
+        (Some(index), Some(value)) => rows[index].value = value,
+        (Some(index), None) => {
+            rows.remove(index);
+        }
+        (None, Some(value)) => rows.push(DaemonRow {
+            key: FIREWALL_BACKEND.to_owned(),
+            value,
+        }),
+        (None, None) => {}
+    }
 }
 
 /// The row a `daemon.json` error is about.
@@ -296,6 +333,31 @@ mod tests {
         );
         assert_eq!(value(OwnedKey::ContainerdSnapshotter.key()), "false");
         assert!(owned.iter().all(|row| !row.reason.is_empty()));
+    }
+
+    #[test]
+    fn the_firewall_row_follows_the_choice() {
+        let mut rows = vec![row("debug", "true")];
+        assert_eq!(firewall_backend(&rows), FirewallBackend::Iptables);
+        set_firewall_backend(&mut rows, Some(FirewallBackend::Nftables));
+        assert_eq!(rows[1], row("firewall-backend", "nftables"));
+        assert_eq!(firewall_backend(&rows), FirewallBackend::Nftables);
+        assert_eq!(
+            settings(&rows).unwrap().firewall_backend,
+            Some(FirewallBackend::Nftables),
+        );
+
+        set_firewall_backend(&mut rows, Some(FirewallBackend::Iptables));
+        assert_eq!(rows[1].value, "iptables");
+        set_firewall_backend(&mut rows, None);
+        assert_eq!(rows, [row("debug", "true")]);
+        set_firewall_backend(&mut rows, None);
+        assert_eq!(rows.len(), 1);
+
+        let typed = vec![row(" firewall-backend ", "\"nftables\"")];
+        assert_eq!(firewall_backend(&typed), FirewallBackend::Nftables);
+        let invalid = vec![row("firewall-backend", "pf")];
+        assert_eq!(firewall_backend(&invalid), FirewallBackend::Iptables);
     }
 
     #[test]

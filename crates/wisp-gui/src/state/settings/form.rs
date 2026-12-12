@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use wisp_agent_proto::daemon::{DEFAULT_FIREWALL_BACKEND, FirewallBackend};
 use wisp_core::{
     ByteSize, Config,
     config::{ConfigError, EngineTransport, FileEvents, Theme, UpdateChannel},
@@ -47,6 +48,8 @@ pub struct Draft {
     pub host_internal: bool,
     pub file_events: bool,
     pub daemon: Vec<DaemonRow>,
+    /// `firewall-backend` as loaded, so choosing that backend again restores it exactly.
+    pub saved_firewall: Option<FirewallBackend>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -180,7 +183,25 @@ impl Draft {
             host_internal: config.docker.inject_host_docker_internal,
             file_events: config.mounts.file_events == FileEvents::Auto,
             daemon: daemon::rows(&config.docker.daemon),
+            saved_firewall: config.docker.daemon.firewall_backend,
         }
+    }
+
+    pub fn firewall_backend(&self) -> FirewallBackend {
+        daemon::firewall_backend(&self.daemon)
+    }
+
+    /// The default backend drops the key, so switching back leaves no override behind.
+    fn choose_firewall(&mut self, backend: FirewallBackend) {
+        let saved = self.saved_firewall;
+        let target = if backend == saved.unwrap_or(DEFAULT_FIREWALL_BACKEND) {
+            saved
+        } else if backend == DEFAULT_FIREWALL_BACKEND {
+            None
+        } else {
+            Some(backend)
+        };
+        daemon::set_firewall_backend(&mut self.daemon, target);
     }
 
     /// Applies one edit; `false` when the edit does not fit the field.
@@ -243,6 +264,9 @@ impl Draft {
             Field::UpdateChannel => set(&mut self.update_channel, index),
             Field::Transport => set(&mut self.transport, index),
             Field::Reclaim => set(&mut self.reclaim, index),
+            Field::FirewallBackend => FirewallBackend::from_index(index)
+                .map(|backend| self.choose_firewall(backend))
+                .is_some(),
             _ => false,
         }
     }
@@ -379,6 +403,45 @@ mod tests {
             draft.build(&off).unwrap().mounts.file_events,
             FileEvents::Auto,
         );
+    }
+
+    #[test]
+    fn the_firewall_choice_writes_and_removes_the_override() {
+        let base = Config::default();
+        let mut draft = Draft::from_config(&base);
+        assert_eq!(draft.firewall_backend(), FirewallBackend::Iptables);
+        assert!(draft.edit(Edit::Choice(Field::FirewallBackend, 1)));
+        assert!(!draft.edit(Edit::Choice(Field::FirewallBackend, 2)));
+        let nftables = draft.build(&base).unwrap();
+        assert_eq!(
+            nftables.docker.daemon.firewall_backend,
+            Some(FirewallBackend::Nftables),
+        );
+
+        let mut back = Draft::from_config(&nftables);
+        assert_eq!(back.firewall_backend(), FirewallBackend::Nftables);
+        back.edit(Edit::Choice(Field::FirewallBackend, 0));
+        assert_eq!(back.build(&nftables).unwrap(), base);
+        assert!(back.daemon.is_empty());
+    }
+
+    #[test]
+    fn a_hand_written_backend_survives_switching_back_and_forth() {
+        let mut base = Config::default();
+        base.docker.daemon.firewall_backend = Some(FirewallBackend::Iptables);
+        base.docker.daemon.debug = Some(true);
+        let mut draft = Draft::from_config(&base);
+        draft.edit(Edit::Choice(Field::FirewallBackend, 1));
+        draft.edit(Edit::Choice(Field::FirewallBackend, 0));
+        assert_eq!(draft.build(&base).unwrap(), base);
+
+        let mut set = base.clone();
+        set.docker.daemon.firewall_backend = Some(FirewallBackend::Nftables);
+        let mut draft = Draft::from_config(&set);
+        draft.edit(Edit::Choice(Field::FirewallBackend, 0));
+        let config = draft.build(&set).unwrap();
+        assert_eq!(config.docker.daemon.firewall_backend, None);
+        assert_eq!(config.docker.daemon.debug, Some(true));
     }
 
     #[test]

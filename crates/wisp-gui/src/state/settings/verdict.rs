@@ -5,7 +5,10 @@
 use wisp_agent_proto::daemon::{self, ApplyMode};
 use wisp_core::Config;
 
-use super::field::{Apply, Field};
+use super::{
+    daemon::FIREWALL_BACKEND,
+    field::{Apply, Field},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Outcome {
@@ -79,11 +82,14 @@ pub fn changes(old: &Config, new: &Config) -> Vec<Change> {
             }
             let classified = daemon::classify(&old.docker.daemon, &new.docker.daemon);
             let (apply, keys) = match classified {
-                Ok(change) => match change.mode {
-                    ApplyMode::Unchanged => (Apply::Live, Vec::new()),
-                    ApplyMode::Reload => (Apply::Reload, change.changed),
-                    ApplyMode::Restart => (Apply::EngineStart, change.changed),
-                },
+                Ok(mut change) => {
+                    change.changed.retain(|key| key != FIREWALL_BACKEND);
+                    match change.mode {
+                        ApplyMode::Unchanged => (Apply::Live, Vec::new()),
+                        ApplyMode::Reload => (Apply::Reload, change.changed),
+                        ApplyMode::Restart => (Apply::EngineStart, change.changed),
+                    }
+                }
                 Err(_) => (Apply::EngineStart, Vec::new()),
             };
             Change { field, apply, keys }
@@ -217,6 +223,35 @@ mod tests {
         assert_eq!(
             stopped.next_engine_start,
             ["Transport", "daemon.json (debug)"],
+        );
+    }
+
+    #[test]
+    fn the_firewall_backend_needs_a_restart_and_holds_back_reloads() {
+        use wisp_agent_proto::daemon::FirewallBackend;
+
+        let old = Config::default();
+        let mut new = old.clone();
+        new.docker.daemon.firewall_backend = Some(FirewallBackend::Nftables);
+        let alone = changes(&old, &new);
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].field, Field::FirewallBackend);
+        assert_eq!(alone[0].label(), "Firewall backend");
+        assert_eq!(
+            Verdict::of(&alone, RUNNING).engine_restart,
+            ["Firewall backend"],
+        );
+        assert_eq!(
+            Verdict::of(&alone, STOPPED).next_engine_start,
+            ["Firewall backend"],
+        );
+
+        new.docker.daemon.debug = Some(true);
+        let both = Verdict::of(&changes(&old, &new), RUNNING);
+        assert_eq!(
+            both.engine_restart,
+            ["Firewall backend", "daemon.json (debug)"],
+            "dockerd reloads nothing until it restarts with the new backend",
         );
     }
 

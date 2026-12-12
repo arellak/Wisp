@@ -15,7 +15,7 @@ Medians of three runs. ✅ within budget, ❌ missed, – not measured.
 | GUI window open / closed | ≤ 60 MB / 0 MB | `wisp-gui.exe` 11.2 MiB (11.7 MB), 0.02 % CPU; after it exits, 0 | ✅ | not measured |
 | `wisp` CLI | short-lived, ≤ 10 MB | `wisp status --json`: peak working set 8.1 MiB (8.5 MB), private working set at most 0.9 MiB | ✅ | n/a |
 | Cold start (VM not running) → `docker ps` | ≤ 4 s | 5.55 s (runs: 5.55, 5.60, 4.78 s; measured by hand after `wsl --shutdown` with the owner's approval, see [Caveats](#caveats)), [#168](https://github.com/arellak/Wisp/issues/168) | ❌ | not measured: the benchmark never restarts Docker Desktop |
-| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.94 s with the benchmark (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s). An empty engine in its own network namespace: 2.19 s before [#158](https://github.com/arellak/Wisp/issues/158)'s changes, 2.09 s after ([Warm start phases](#warm-start-phases)) | ❌ | n/a |
+| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.94 s with the benchmark (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s). An empty engine in its own network namespace: 2.19 s before [#158](https://github.com/arellak/Wisp/issues/158)'s changes, 2.09 s after ([Warm start phases](#warm-start-phases)); 2.02 s with iptables and 1.53 s with the opt-in nftables firewall backend ([#191](https://github.com/arellak/Wisp/issues/191), [Warm start per firewall backend](#warm-start-per-firewall-backend)) | ❌ | n/a |
 | Idle shutdown after the last container stops | default 5 min | the distro stopped 303 s after the last API call in all three runs | ✅ | – |
 
 The first start, which imports the distro from the bundled tarball, took 8.0 s.
@@ -76,7 +76,7 @@ Each change alone was within the noise (agent connected → agent ready, 15 star
 The floor that remains, about 2.0 s:
 
 - **WSL, 0.73 s:** `wsl.exe` (70 ms) and the distro boot until the agent runs. Measured with `wsl.exe -d <distro> --exec /bin/true`: 0.6–0.75 s from a stopped distro, of which about 0.2 s is the `wsl.exe` round trip that a running distro also costs. Turning off drive automount or GPU support in `wsl.conf` did not change it beyond the noise (8 interleaved boots each, medians 0.74, 0.71, 0.70 s); `C:\Program Files\WSL\wsl.exe` instead of the `System32` stub saved about 20 ms (12 runs each).
-- **dockerd's firewall and bridge setup, 0.74 s:** about 110 `iptables`/`ip6tables` calls at 5–7 ms each (a shell loop of the same call takes 1.5 ms), plus the nftables cleanup. The opt-in nftables backend saves about 0.35 s ([#36](https://github.com/arellak/Wisp/issues/36)); the default stays iptables (owner decision).
+- **dockerd's firewall and bridge setup, 0.74 s:** about 110 `iptables`/`ip6tables` calls at 5–7 ms each (a shell loop of the same call takes 1.5 ms), plus the nftables cleanup. The opt-in nftables backend saves about 0.47 s ([#36](https://github.com/arellak/Wisp/issues/36), [Warm start per firewall backend](#warm-start-per-firewall-backend)); the default stays iptables (owner decision).
 - **buildkit and the API, 0.2 s** and dockerd's own start, 0.24 s.
 
 Not applied:
@@ -85,6 +85,20 @@ Not applied:
 - `"bridge": "none"` skips `docker0`, but then `docker run` without `--network` has no default network.
 - `wsl.conf` changes and calling `C:\Program Files\WSL\wsl.exe` directly: no or very small gains, see above.
 - Opening the Hyper-V socket during the engine start: finding the VM took 2 ms after `ready`.
+
+### Warm start per firewall backend
+
+Measured for [#191](https://github.com/arellak/Wisp/issues/191) on 2026-12-12 with the same test and setup (release build, `WISP_TEST_WARM_RUNS=5`, agent in its own network namespace), the nftables runs with `WISP_TEST_CONFIG_EXTRA` set to `[docker.daemon]` `firewall-backend = "nftables"`. Three series, each one run per backend, the order alternating (iptables first in series 1 and 3, nftables first in series 2): 15 starts per backend. Other agents' `cargo` builds ran at the same time, so single starts vary by ±0.3 s.
+
+| Median ms | iptables (default) | nftables (opt-in) |
+|---|---|---|
+| `Loading containers: start` → `done` (dockerd's firewall and bridge setup) | 714 | 249 |
+| dockerd spawned → `API listen` | 1153 | 680 |
+| agent connected → agent ready | 1194 | 727 |
+| **`docker ps` from a stopped distro**, all 15 starts | **2022** | **1531** |
+| run medians, series 1, 2, 3 | 2208, 1583, 1759 | 1378, 1529, 1641 |
+
+The nftables backend saves about 0.47 s of dockerd's setup and about 0.5 s of the warm start, which brings the median close to the 1.5 s budget. The default stays iptables; the backend is an opt-in in *Settings > Docker* ([config.md](config.md#firewall-backend)).
 
 The benchmark's warm start (2.94 s) ran dockerd in the network namespace that all WSL distros share and with the benchmark's images, networks and build cache. It was not repeated, because it changes the shared namespace's firewall rules. The changes above shorten the engine part there as well.
 

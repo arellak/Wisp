@@ -253,22 +253,27 @@ The file is written with sorted keys, so the same settings always give the same 
 
 ### Firewall backend
 
-Wisp runs dockerd with `firewall-backend = "iptables"`, Docker's default, so Swarm, the `DOCKER-USER` chain and IPv6 networks work as usual. dockerd's iptables backend enables IPv4 and, for IPv6 networks, IPv6 forwarding itself and sets the policy of the `FORWARD` chain to `DROP`.
+Wisp runs dockerd with `firewall-backend = "iptables"`, Docker's default, so Swarm and the `DOCKER-USER` chain work as usual. dockerd's iptables backend enables IPv4 forwarding and, when an IPv6 network is created, IPv6 forwarding (`net.ipv6.conf.all.forwarding` and `net.ipv6.conf.default.forwarding`) itself, and sets the policy of the `FORWARD` chain to `DROP` when it turns forwarding on.
 
-The nftables backend is opt-in. dockerd then writes its bridge rules in one `nft` transaction instead of one `iptables` call per rule, which cut dockerd's firewall setup at every engine start from about 0.6 s to 0.25 s in our measurements (#36):
+The nftables backend is opt-in: *Settings > Docker > Container networking > Firewall backend* in the app (with an explanation of the trade-offs), or in config.toml:
 
 ```toml
 [docker.daemon]
 firewall-backend = "nftables"
 ```
 
-It applies at the next engine start. The backend is experimental in Docker Engine 29, and it behaves differently from the iptables backend:
+dockerd then writes its bridge rules in one `nft` transaction instead of one `iptables` call per rule. That cut dockerd's firewall setup at every engine start from 0.71 s to 0.25 s, and the warm start from 2.02 s to 1.53 s (medians of 15 starts each, [warm start per firewall backend](benchmarks.md#warm-start-per-firewall-backend), [#191](https://github.com/arellak/Wisp/issues/191)).
+
+It applies at the next engine start; the app offers the restart after the change is applied. To switch back, choose iptables (or remove the key) and restart the engine. The backend is experimental in Docker Engine 29, and it behaves differently from the iptables backend:
 
 - **Swarm** cannot be enabled (`docker swarm init` fails, per Docker's documentation; not tried with Wisp).
 - **`DOCKER-USER`** does not exist. Own rules go into your own nftables table; see Docker's [nftables documentation](https://docs.docker.com/engine/network/firewall-nftables/).
-- **IPv4 forwarding.** dockerd only checks it, so wisp-agent enables `net.ipv4.ip_forward` before dockerd starts, unless `ip-forward = false`. The iptables backend enables it itself, so both backends leave the same value.
-- **IPv6 networks** (`docker network create --ipv6`, `enable_ipv6` in compose) fail with `IPv6 global forwarding is disabled`, because neither dockerd nor Wisp enables IPv6 forwarding with this backend. The default bridge has no IPv6 and is not affected.
-- The `FORWARD` chain's policy is left alone.
+- **IP forwarding.** dockerd only checks it, so wisp-agent enables `net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding` and `net.ipv6.conf.default.forwarding` before dockerd starts, unless `ip-forward = false`. These are the switches the iptables backend sets itself; it sets the IPv6 ones only when the first IPv6 network is created, Wisp at every engine start, because dockerd gives it no hook for the network creation. A failed IPv6 write is a warning: the engine starts, only IPv6 networks fail.
+- **IPv6 networks** (`docker network create --ipv6`, `enable_ipv6` in compose) work. With `ip-forward = false` they fail with `IPv6 global forwarding is disabled`.
+- The `FORWARD` chain's policy is left alone; the nftables backend adds no `DROP` policy for other forwarded traffic.
+- **Switching.** Starting with nftables, dockerd removes most of its iptables chains; the `ip filter`, `ip nat` and `ip raw` tables (and their `ip6` twins) stay. Starting with iptables again, dockerd removes its `ip docker-bridges` and `ip6 docker-bridges` tables.
+
+Verified on 2026-12-12 with `crates/wispd/tests/firewall_backend_wsl.rs` in a disposable distro in the shared WSL network namespace (nftables, iptables, nftables, iptables, switched through `set_config` and an engine restart). With each backend: published port reached from Windows `localhost`, container to container on a user network and on the compose default network, outbound HTTPS from a container, `host.docker.internal` resolved and answered `ping`, an IPv6 network created and its containers reached each other over IPv6. The `docker-bridges` tables existed only while nftables ran. The test saves the namespace's firewall tables, forwarding switches and `docker0` first and restores them at the end.
 
 ### Sharing the WSL network with Docker Desktop
 

@@ -235,22 +235,22 @@ In mirrored mode (`networkingMode = mirrored` in `.wslconfig`), WSL needs `hostA
 
 ## Firewall backend
 
-Wisp runs dockerd with the `iptables` firewall backend, Docker's default. Swarm, the `DOCKER-USER` chain and IPv6 networks work as usual.
+Wisp runs dockerd with the `iptables` firewall backend, Docker's default. Swarm and the `DOCKER-USER` chain work as usual.
 
-The `nftables` backend is opt-in. It made the engine's firewall setup faster in our measurements (about 0.6 s to 0.25 s per start). Turn it on with `wisp config edit`:
+The `nftables` backend is opt-in and makes every engine start faster: dockerd's firewall setup dropped from 0.71 s to 0.25 s in our measurements, the warm start from 2.0 s to 1.5 s. Turn it on in *Settings > Docker > Container networking*; the *What changes with nftables?* link there explains the trade-offs. Or with `wisp config edit`:
 
 ```toml
 [docker.daemon]
 firewall-backend = "nftables"
 ```
 
-It applies at the next engine start (`wisp restart`). With it:
+It applies at the next engine start (`wisp restart`, or the *Restart engine* button the app shows after you apply). With it:
 
 - `docker swarm init` fails;
-- there is no `DOCKER-USER` chain;
-- IPv6 networks (`docker network create --ipv6`, `enable_ipv6` in compose) fail.
+- there is no `DOCKER-USER` chain; put your own rules in a separate nftables table;
+- Wisp turns on IPv4 and IPv6 forwarding at the engine start, the same switches the iptables backend turns on itself, so published ports, Compose networks and IPv6 networks keep working.
 
-It is experimental in Docker Engine 29. See [config.md](../config.md#firewall-backend).
+It is experimental in Docker Engine 29. To switch back, choose iptables (or remove the line) and restart the engine. See [config.md](../config.md#firewall-backend).
 
 ## .wslconfig
 

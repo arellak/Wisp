@@ -1,3 +1,4 @@
+use wisp_agent_proto::daemon::{DaemonSettings, FirewallBackend};
 use wisp_core::{
     Config,
     config::{EngineTransport, Theme, UpdateChannel},
@@ -29,6 +30,7 @@ pub enum Field {
     DefaultPipe,
     HostInternal,
     FileEvents,
+    FirewallBackend,
     Daemon,
 }
 
@@ -45,7 +47,7 @@ pub enum Apply {
 }
 
 impl Field {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::StartAtLogin,
         Self::Theme,
         Self::Notifications,
@@ -68,6 +70,7 @@ impl Field {
         Self::DefaultPipe,
         Self::HostInternal,
         Self::FileEvents,
+        Self::FirewallBackend,
         Self::Daemon,
     ];
 
@@ -95,6 +98,7 @@ impl Field {
             Self::DefaultPipe => "Default Docker pipe",
             Self::HostInternal => "host.docker.internal",
             Self::FileEvents => "File change events",
+            Self::FirewallBackend => "Firewall backend",
             Self::Daemon => "daemon.json",
         }
     }
@@ -105,7 +109,7 @@ impl Field {
         match self {
             Self::Tray | Self::EngineAtLogin | Self::KeepRunning => Apply::DaemonStart,
             Self::ManageContext | Self::DefaultPipe => Apply::DaemonStart,
-            Self::Transport | Self::Daemon => Apply::EngineStart,
+            Self::Transport | Self::FirewallBackend | Self::Daemon => Apply::EngineStart,
             Self::StartAtLogin
             | Self::Theme
             | Self::Notifications
@@ -154,8 +158,21 @@ impl Field {
                 a.docker.inject_host_docker_internal != b.docker.inject_host_docker_internal
             }
             Self::FileEvents => a.mounts.file_events != b.mounts.file_events,
-            Self::Daemon => a.docker.daemon != b.docker.daemon,
+            Self::FirewallBackend => {
+                a.docker.daemon.firewall_backend() != b.docker.daemon.firewall_backend()
+            }
+            Self::Daemon => {
+                without_firewall(&a.docker.daemon) != without_firewall(&b.docker.daemon)
+            }
         }
+    }
+}
+
+/// The firewall backend has its own setting; the daemon.json field covers the other keys.
+fn without_firewall(daemon: &DaemonSettings) -> DaemonSettings {
+    DaemonSettings {
+        firewall_backend: None,
+        ..daemon.clone()
     }
 }
 
@@ -191,6 +208,10 @@ impl Choices for ReclaimMode {
     const OPTIONS: &'static [Self] = &[Self::Off, Self::Gentle, Self::Aggressive];
 }
 
+impl Choices for FirewallBackend {
+    const OPTIONS: &'static [Self] = &[Self::Iptables, Self::Nftables];
+}
+
 #[cfg(test)]
 mod tests {
     use wisp_core::config::FileEvents;
@@ -224,6 +245,7 @@ mod tests {
         changed.docker.inject_host_docker_internal = false;
         changed.mounts.file_events = FileEvents::Off;
         changed.docker.daemon.debug = Some(true);
+        changed.docker.daemon.firewall_backend = Some(FirewallBackend::Nftables);
         for field in Field::ALL {
             assert!(field.differs(&base, &changed), "{field:?}");
             assert!(!field.differs(&base, &base), "{field:?}");
@@ -237,5 +259,20 @@ mod tests {
         }
         assert_eq!(ReclaimMode::Gentle.index(), 1);
         assert_eq!(EngineTransport::from_index(3), None);
+        assert_eq!(FirewallBackend::Nftables.index(), 1);
+    }
+
+    #[test]
+    fn the_firewall_backend_is_its_own_field() {
+        let base = Config::default();
+        let mut nftables = base.clone();
+        nftables.docker.daemon.firewall_backend = Some(FirewallBackend::Nftables);
+        assert!(Field::FirewallBackend.differs(&base, &nftables));
+        assert!(!Field::Daemon.differs(&base, &nftables));
+
+        let mut explicit = base.clone();
+        explicit.docker.daemon.firewall_backend = Some(FirewallBackend::Iptables);
+        assert!(!Field::FirewallBackend.differs(&base, &explicit));
+        assert!(!Field::Daemon.differs(&base, &explicit));
     }
 }

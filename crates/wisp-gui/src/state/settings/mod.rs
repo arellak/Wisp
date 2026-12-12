@@ -109,6 +109,7 @@ pub fn field(key: SettingKey) -> Field {
         SettingKey::DefaultPipe => Field::DefaultPipe,
         SettingKey::HostInternal => Field::HostInternal,
         SettingKey::FileEvents => Field::FileEvents,
+        SettingKey::FirewallBackend => Field::FirewallBackend,
     }
 }
 
@@ -157,6 +158,7 @@ fn base_value(draft: &Draft, field: Field) -> SettingValue {
         Field::DefaultPipe => on(draft.default_pipe),
         Field::HostInternal => on(draft.host_internal),
         Field::FileEvents => on(draft.file_events),
+        Field::FirewallBackend => choice(draft.firewall_backend()),
         Field::Daemon => SettingValue::default(),
     }
 }
@@ -236,6 +238,7 @@ pub fn view(model: &SettingsModel) -> View {
         default_pipe: value(Field::DefaultPipe),
         host_internal: value(Field::HostInternal),
         file_events: value(Field::FileEvents),
+        firewall_backend: value(Field::FirewallBackend),
     };
     let rows = daemon_entries(model, &errors);
     let daemon_note = changes
