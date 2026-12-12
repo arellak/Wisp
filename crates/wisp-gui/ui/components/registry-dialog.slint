@@ -9,10 +9,11 @@ import { TextField } from "text-field.slint";
 export component RegistryDialog inherits Dialog {
     in property <string> registry: "docker.io";
     callback closed();
+    callback browse(string);
     property <string> pending;
     property <string> token;
     title: "Registries";
-    description: "Save a Docker login in Windows Credential Manager for use by the Docker CLI.";
+    description: "Save a Docker login in Windows Credential Manager. Browse compatible registries or push a selected tag from Image details.";
     card-width: 580px;
     init => { RegistryState.refresh(); }
     cancelled => { root.closed(); }
@@ -56,6 +57,11 @@ export component RegistryDialog inherits Dialog {
                     color: Theme.fg-muted;
                     font-size: Theme.font-size-s;
                     vertical-alignment: center;
+                }
+                if entry.managed: Button {
+                    text: "Browse";
+                    enabled: !RegistryState.busy;
+                    clicked => { root.browse(entry.name); }
                 }
                 if entry.managed: Button {
                     text: root.pending == entry.name ? "Confirm logout" : "Log out";

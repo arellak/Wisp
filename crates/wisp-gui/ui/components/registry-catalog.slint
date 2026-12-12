@@ -1,0 +1,78 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { RegistryState } from "../globals/registry-state.slint";
+import { Button } from "button.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component RegistryCatalog inherits Dialog {
+    in property <string> registry;
+    property <string> repository;
+    callback closed();
+    title: root.repository == "" ? "Repositories" : "Tags";
+    description: root.registry + (root.repository == "" ? "" : "/" + root.repository);
+    card-width: 580px;
+    init => { RegistryState.browse(root.registry, ""); }
+    cancelled => { root.closed(); }
+
+    function browse(name: string) {
+        if RegistryState.busy { return; }
+        root.repository = name;
+        RegistryState.browse(root.registry, name);
+    }
+
+    if root.repository == "": HorizontalLayout {
+        spacing: Theme.space-m;
+        repo := TextField {
+            label: "Find tags by repository name";
+            placeholder: "team/app";
+            accepted(value) => { root.browse(value); }
+        }
+        VerticalLayout {
+            alignment: end;
+            Button {
+                text: "Find tags";
+                enabled: !RegistryState.busy && repo.text != "";
+                clicked => { root.browse(repo.text); }
+            }
+        }
+    }
+    ListView {
+        height: 200px;
+        for entry in RegistryState.catalog: HorizontalLayout {
+            height: 36px;
+            spacing: Theme.space-s;
+            Text {
+                horizontal-stretch: 1;
+                text: entry;
+                overflow: elide;
+                font-family: Theme.mono-family;
+                font-size: Theme.mono-size;
+                color: Theme.fg;
+                vertical-alignment: center;
+            }
+            if root.repository == "": Button {
+                text: "View tags";
+                enabled: !RegistryState.busy;
+                clicked => { root.browse(entry); }
+            }
+        }
+    }
+    Text {
+        text: RegistryState.note;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    DialogButtons {
+        if root.repository != "": Button {
+            text: "Back to repositories";
+            enabled: !RegistryState.busy;
+            clicked => { root.browse(""); }
+        }
+        Button {
+            text: "Close";
+            clicked => { root.closed(); }
+        }
+    }
+}

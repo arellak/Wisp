@@ -1,5 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
+import { RegistryState } from "../globals/registry-state.slint";
 import { ImageDetail, ImageLayerRow } from "../types.slint";
 import { Button } from "button.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
@@ -50,6 +51,7 @@ component LayerRow inherits HorizontalLayout {
 export component ImageDetailDialog inherits Dialog {
     in property <ImageDetail> detail;
     callback closed();
+    callback push();
 
     property <int> tab;
 
@@ -61,7 +63,7 @@ export component ImageDetailDialog inherits Dialog {
     }
 
     Tabs {
-        tabs: ["Layers (" + root.detail.layers.length + ")", "Labels (" + root.detail.labels.length + ")", "Containers (" + root.detail.containers.length + ")"];
+        tabs: ["Layers (" + root.detail.layers.length + ")", "Labels (" + root.detail.labels.length + ")", "Containers (" + root.detail.containers.length + ")", "Analysis"];
         current <=> root.tab;
     }
     Rectangle {
@@ -99,8 +101,27 @@ export component ImageDetailDialog inherits Dialog {
                 key-width: 260px;
             }
         }
+        if root.tab == 3 && !root.detail.loading && root.detail.error == "": VerticalLayout {
+            alignment: start;
+            spacing: Theme.space-m;
+            KeyValueList {
+                items: root.detail.analysis;
+                key-width: 260px;
+            }
+            Text {
+                text: "Sizes come from local Docker history. Shared layers may already exist on disk or at the registry.";
+                font-size: Theme.font-size-s;
+                color: Theme.fg-muted;
+                wrap: word-wrap;
+            }
+        }
     }
     DialogButtons {
+        if root.detail.reference != root.detail.id && RegistryState.destination(root.detail.reference) != "": Button {
+            text: "Push…";
+            enabled: !RegistryState.busy && !root.detail.loading && root.detail.error == "";
+            clicked => { root.push(); }
+        }
         Button {
             text: "Close";
             clicked => {

@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 arboard = { version = "3.6", default-features = false }
+base64 = "0.23"
 bollard = { version = "=0.22.0", default-features = false, features = ["pipe"] }
 bytes = "1"
 clap.workspace = true
@@ -44,6 +45,7 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tracing.workspace = true
+ureq.workspace = true
 vt100 = "0.18"
 wisp-agent-proto.workspace = true
 wisp-core.workspace = true
@@ -54,6 +56,9 @@ wisp-migrate.workspace = true
 wisp-platform.workspace = true
 wisp-volume-helper.workspace = true
 zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default"] }
 
 [build-dependencies]
 slint-build = "~1.19"

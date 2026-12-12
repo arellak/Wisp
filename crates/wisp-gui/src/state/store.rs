@@ -155,6 +155,28 @@ fn layer_command(created_by: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn layer_analysis(sizes: impl Iterator<Item = i64>) -> Vec<KeyValue> {
+    let mut count = 0;
+    let mut total = 0i64;
+    let mut largest = 0;
+    for size in sizes.filter(|&size| size > 0) {
+        count += 1;
+        total = total.saturating_add(size);
+        largest = largest.max(size);
+    }
+    [
+        ("Non-empty layers", count.to_string()),
+        ("Total reported size", format::size(total)),
+        ("Largest layer", format::size(largest)),
+    ]
+    .into_iter()
+    .map(|(key, value)| KeyValue {
+        key: key.into(),
+        value: value.into(),
+    })
+    .collect()
+}
+
 fn apply_image_detail(app: &AppWindow, reference: &str, detail: Result<ImageDetail, String>) {
     let mut current = app.get_image_detail();
     if current.reference != reference {
@@ -164,6 +186,7 @@ fn apply_image_detail(app: &AppWindow, reference: &str, detail: Result<ImageDeta
     match detail {
         Ok(detail) => {
             let now = format::unix_now();
+            current.analysis = model(layer_analysis(detail.layers.iter().map(|layer| layer.size)));
             current.layers = model(
                 detail
                     .layers
@@ -327,6 +350,14 @@ mod tests {
             "The engine stopped 2 processes that went over the 512MiB memory limit. Raise \
              resources.memory_max to give containers more memory.",
         );
+    }
+
+    #[test]
+    fn analysis_excludes_missing_and_empty_layer_sizes() {
+        let rows = layer_analysis([-1, 0, 100, 25].into_iter());
+        assert_eq!(rows[0].value.as_str(), "2");
+        assert_eq!(rows[1].value.as_str(), format::size(125));
+        assert_eq!(rows[2].value.as_str(), format::size(100));
     }
 
     #[test]
