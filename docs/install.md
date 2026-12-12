@@ -86,6 +86,16 @@ cargo xtask release-manifest --key E:\wisp-release-key\wisp-update.key --notes n
 
 `release-manifest` writes `latest.json` and `latest.json.sig` next to `dist\Wisp-<version>-x64.msi`; it checks that the key matches the committed one and verifies its own signature. Upload the MSI, its `.sha256`, `latest.json` and `latest.json.sig` to the release tagged `v<version>`. `--min-distro-version` sets the oldest engine image the release upgrades in place (default: the release version).
 
+### Publishing x64 and ARM64 together
+
+Build each package on its [native host](arm64.md) from the same commit with the same public key. Verify each package against the checksum and inventory from its build. Stage the x64 MSI in `dist` and the ARM64 MSI in `dist/arm64` on the signing machine. Keep their generated filenames. Sign once for the release.
+
+```powershell
+cargo xtask release-manifest --arch x64,arm64 --key E:\wisp-release-key\wisp-update.key --notes notes.md
+```
+
+Upload both MSIs and their checksums with the single `dist/latest.json` and `dist/latest.json.sig` pair. Check the [release inventory](security.md#release-inventory) for each target. For ARM64 alone, `--arch arm64` writes the pair in `dist/arm64`. A custom `--msi` path requires a single architecture.
+
 ## Upgrade
 
 A newer MSI replaces the installed version; every Wisp MSI shares one upgrade code. Setup stops wispd and the engine first (`wisp shutdown`). Your settings, the engine distro with its images, containers and volumes, the docker context and the login entry stay. Installing the same version again replaces the install, which is useful for test builds. An older MSI refuses to install over a newer one.

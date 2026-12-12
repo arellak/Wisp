@@ -9,8 +9,10 @@ rustup target add aarch64-pc-windows-msvc aarch64-unknown-linux-musl
 cargo xtask fetch-cli --arch arm64
 cargo xtask build-distro --arch arm64
 cargo xtask agent-acceptance --arch arm64 --isolated-network
-cargo xtask package --arch arm64 -j 2
+cargo xtask package --arch arm64 -j 2 --allow-placeholder-key
 ```
+
+This last command is for a development trial while the [committed update key](../release/update-key.pub) is a placeholder. That MSI cannot verify updates. For a release, build both native packages with the same [real public key](install.md#release-signing-key) and omit `--allow-placeholder-key`. Never publish a placeholder build.
 
 `dist` is an alias for `package`. Outputs are in `dist/arm64` and the download cache is in `.cache/arm64`. A non-native host can run `fetch-cli --arch arm64` for SHA256 and [PE](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) checks without running the binaries. The check requires a matching 64-bit executable, a complete section table, in-file data for each initialized section and at least one executable section with data. This is a packaging check. It cannot establish that Windows will load the image. The agent must be a static AArch64 ELF. Package staging checks the architecture of each executable and checks the APK database before generating notices. WiX selects its [native custom actions](https://docs.firegiant.com/wix/tools/wixext/quietexec/) from the package architecture.
 

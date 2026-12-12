@@ -46,7 +46,7 @@ enum Command {
     UninstallCheck(uninstall_check::UninstallCheckArgs),
     /// Create the update signing key pair in a directory outside the repository
     ReleaseKeygen(release::KeygenArgs),
-    /// Write the signed update manifest (latest.json and latest.json.sig) next to the MSI
+    /// Write latest.json and latest.json.sig for one or both native packages
     ReleaseManifest(release::ManifestArgs),
 }
 
