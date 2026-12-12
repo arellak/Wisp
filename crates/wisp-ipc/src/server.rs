@@ -45,6 +45,7 @@ pub struct EventBus {
     oom: broadcast::Sender<Event>,
     show_gui: broadcast::Sender<Event>,
     metrics: broadcast::Sender<Event>,
+    update: broadcast::Sender<Event>,
     subscribed: Arc<Notify>,
 }
 
@@ -56,6 +57,7 @@ impl EventBus {
             oom: broadcast::channel(EVENT_CAPACITY).0,
             show_gui: broadcast::channel(EVENT_CAPACITY).0,
             metrics: broadcast::channel(EVENT_CAPACITY).0,
+            update: broadcast::channel(EVENT_CAPACITY).0,
             subscribed: Arc::new(Notify::new()),
         }
     }
@@ -94,6 +96,7 @@ impl EventBus {
             Topic::Oom => &self.oom,
             Topic::ShowGui => &self.show_gui,
             Topic::Metrics => &self.metrics,
+            Topic::Update => &self.update,
         }
     }
 }

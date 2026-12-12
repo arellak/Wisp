@@ -52,6 +52,40 @@ msiexec /i Wisp-0.1.0-x64.msi /qn WISP_AUTOSTART=1 WISP_USE_CONTEXT=""
 
 Steps that run `wisp.exe` never fail the install. If one fails, it is in the MSI log (`msiexec /i ... /l*v setup.log`), and `wisp doctor` shows what is missing.
 
+## Automatic updates
+
+wispd looks for a new release once a day ([config.md](config.md#updates) has the settings). It downloads `latest.json` and `latest.json.sig` from the latest GitHub release of `arellak/Wisp` over HTTPS, checks the manifest's ed25519 signature against the key built into Wisp, then downloads the MSI it names and checks its SHA256 and size. Only then do the tray and the app show **Update available**. A manifest or MSI that fails a check is never offered; Settings → About shows why.
+
+**Install** in the app asks first and says how many containers run. After you confirm, wispd stops the engine gracefully, which stops the containers, and exits. A copy of wispd (`%LOCALAPPDATA%\Wisp\updates\wisp-updater.exe`) waits for it, checks the MSI's SHA256 once more and runs `msiexec /i <msi> /passive /norestart`, per user and without a UAC prompt, then starts the new wispd, which starts the engine again if it ran before. The new engine image is imported in place on that start ([#24](https://github.com/arellak/Wisp/issues/24)); images, containers and volumes stay. The msiexec log is in `%LOCALAPPDATA%\Wisp\updates\logs`. When msiexec fails, the old version keeps running and the app shows the error.
+
+**Rollback.** wispd keeps the MSI of the new version until the engine's first start succeeds. If that start fails, the app and the tray offer to go back. **Go back** downloads and verifies the earlier release's signed manifest and MSI (`v<version>/latest.json`), removes the new version and installs the earlier one with your options. The earlier engine image goes back in place on the next start; the data stays. If the earlier version does not install, the new one is installed again.
+
+The repository must be public, or the release assets reachable without a token, for the download to work.
+
+## Release signing key
+
+Update manifests are signed with an ed25519 key. The public half is committed as [release/update-key.pub](../release/update-key.pub) and compiled into every build. The repository starts with a placeholder there, and `cargo xtask package` refuses to build an MSI with it (`--allow-placeholder-key` builds one that never updates itself, for development).
+
+Create the key once, on a trusted machine, into a folder outside the repository:
+
+```powershell
+cargo xtask release-keygen --out E:\wisp-release-key --install
+git add release/update-key.pub; git commit -m "chore(release): the update signing key"
+```
+
+`--install` writes the public key to `release/update-key.pub` while it is still the placeholder; without it, copy `wisp-update.pub` there yourself. The command refuses a folder inside the repository and never overwrites a key.
+
+Keep `wisp-update.key` offline, for example on an encrypted USB stick or in a password manager, with a backup in a second place. Never commit it, put it in CI or send it anywhere. Anyone who has it can push an update to every Wisp install. If you lose it, installed versions can no longer be updated automatically: commit a new public key and ask users to install the next MSI by hand. If it leaks, do the same at once.
+
+For each release:
+
+```powershell
+cargo xtask package -j 4
+cargo xtask release-manifest --key E:\wisp-release-key\wisp-update.key --notes notes.md
+```
+
+`release-manifest` writes `latest.json` and `latest.json.sig` next to `dist\Wisp-<version>-x64.msi`; it checks that the key matches the committed one and verifies its own signature. Upload the MSI, its `.sha256`, `latest.json` and `latest.json.sig` to the release tagged `v<version>`. `--min-distro-version` sets the oldest engine image the release upgrades in place (default: the release version).
+
 ## Upgrade
 
 A newer MSI replaces the installed version; every Wisp MSI shares one upgrade code. Setup stops wispd and the engine first (`wisp shutdown`). Your settings, the engine distro with its images, containers and volumes, the docker context and the login entry stay. Installing the same version again replaces the install, which is useful for test builds. An older MSI refuses to install over a newer one.
@@ -129,4 +163,6 @@ reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run $env:TEMP\run.befo
 4. **No WSL.** On a VM without WSL: setup shows the WSL notice on the options page and the final page, installs, and changes no Windows feature.
 5. **Uninstall.** Remove Wisp in Settings → Apps. `%LOCALAPPDATA%\Wisp\bin`, the license files, the shortcut, the `PATH` entry and the Run value are gone; `%LOCALAPPDATA%\Wisp\distro` and `wsl -l` still show the `wisp` distro; `HKCU\Software\Wisp\Installer` is gone. `docker context show` prints the context from before step 1. `cargo xtask uninstall-check --keep-data` passes.
 6. **Uninstall with data.** Install again, run `docker run --rm hello-world`, then `msiexec /x Wisp-0.1.0-x64.msi WISP_REMOVE_DATA=1`. `wsl -l` has no `wisp`, and `cargo xtask uninstall-check` passes. Also try `wisp uninstall` (type the phrase) before removing Wisp in Settings.
-7. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.
+7. **Automatic update.** Install release N, publish release N+1 with `latest.json` and `latest.json.sig`, and wait for the check (or press **Check now** in Settings → About). The app shows **Wisp N+1 is available**; install it with a container running. Expect the containers warning, no UAC prompt, the app closing and wispd coming back as N+1 with the engine running and the data kept. Replace one byte of the uploaded MSI or manifest and check again: the app shows the rejection and offers nothing.
+8. **Rollback.** Publish an N+1 whose engine fails to start (for example a distro tarball whose dockerd exits), update to it, and start the engine. The app offers **Go back to N**; confirm, and expect N installed with the data kept.
+9. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.

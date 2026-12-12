@@ -34,6 +34,7 @@ use crate::{
         ServerMessage, ShowGui, Topic, VersionInfo, decode_server_message,
     },
     transport::{self, ConnectError},
+    update::{DowngradeUpdate, InstallUpdate, UpdateState},
 };
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -380,6 +381,34 @@ impl Client {
         let name = method.name();
         match self.request(method).await? {
             Reply::DiskCompact(result) => Ok(result),
+            _ => Err(ClientError::UnexpectedReply { method: name }),
+        }
+    }
+
+    /// What wispd knows about updates (since 1.7).
+    pub async fn get_update(&self) -> Result<UpdateState, ClientError> {
+        self.update_reply(Method::GetUpdate).await
+    }
+
+    /// Starts a check now and returns the state it starts from (since 1.7).
+    pub async fn check_update(&self) -> Result<UpdateState, ClientError> {
+        self.update_reply(Method::CheckUpdate).await
+    }
+
+    /// Runs the verified installer; wispd exits for it (since 1.7).
+    pub async fn install_update(&self, params: InstallUpdate) -> Result<(), ClientError> {
+        self.expect_ok(Method::InstallUpdate(params)).await
+    }
+
+    /// Goes back to the release before a failed update (since 1.7).
+    pub async fn downgrade_update(&self, params: DowngradeUpdate) -> Result<(), ClientError> {
+        self.expect_ok(Method::DowngradeUpdate(params)).await
+    }
+
+    async fn update_reply(&self, method: Method) -> Result<UpdateState, ClientError> {
+        let name = method.name();
+        match self.request(method).await? {
+            Reply::Update(state) => Ok(*state),
             _ => Err(ClientError::UnexpectedReply { method: name }),
         }
     }

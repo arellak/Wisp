@@ -7,20 +7,25 @@ pub mod launcher;
 pub mod protocol;
 pub mod server;
 mod transport;
+pub mod update;
 #[cfg(windows)]
 mod win32;
 
 pub use client::{Client, ClientError, Subscription};
 pub use codec::{CodecError, MAX_FRAME_LEN};
 pub use endpoint::{Endpoint, EndpointError};
-pub use launcher::{Connected, DaemonLauncher, LaunchError, connect_or_launch};
+pub use launcher::{Connected, DaemonLauncher, LaunchError, connect_or_launch, spawn_detached};
 pub use protocol::{
     COMPACT_PARAMS_VERSION, ClientMessage, EngineVersions, ErrorPayload, Event, GuiPage, Hello,
     HelloAck, LogLevel, LogLine, Method, Outcome, PROTOCOL_VERSION, PeerInfo, ProtocolVersion,
-    Reply, RequestId, Response, ServerMessage, ShowGui, Topic, UnknownPage, VersionInfo,
+    Reply, RequestId, Response, ServerMessage, ShowGui, Topic, UPDATE_VERSION, UnknownPage,
+    VersionInfo,
 };
 pub use server::{EventBus, Handler, Instance, Server, ServerError, acquire};
 pub use transport::Listener;
+pub use update::{
+    DowngradeUpdate, InstallUpdate, RollbackOffer, UpdateOffer, UpdatePhase, UpdateState,
+};
 pub use wisp_core::EngineState;
 
 /// The Docker API pipe `\\.\pipe\wisp_engine` (ADR-006).

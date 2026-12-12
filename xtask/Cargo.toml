@@ -21,6 +21,7 @@ toml.workspace = true
 wisp-agent-proto.workspace = true
 wisp-engine.workspace = true
 wisp-platform.workspace = true
+wisp-update.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

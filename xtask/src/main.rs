@@ -8,6 +8,7 @@ mod download;
 mod fetch_cli;
 mod integration;
 mod package;
+mod release;
 mod roadmap;
 mod uninstall_check;
 mod util;
@@ -43,6 +44,10 @@ enum Command {
     Package(package::PackageArgs),
     /// Report the Wisp distro, registry entries, PATH entries and files an uninstall left; read-only
     UninstallCheck(uninstall_check::UninstallCheckArgs),
+    /// Create the update signing key pair in a directory outside the repository
+    ReleaseKeygen(release::KeygenArgs),
+    /// Write the signed update manifest (latest.json and latest.json.sig) next to the MSI
+    ReleaseManifest(release::ManifestArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -56,5 +61,7 @@ fn main() -> anyhow::Result<()> {
         Command::Package(args) => package::run(args),
         Command::UninstallCheck(args) => uninstall_check::run(args),
         Command::Bench(args) => bench::run(args),
+        Command::ReleaseKeygen(args) => release::keygen(args),
+        Command::ReleaseManifest(args) => release::manifest(args),
     }
 }

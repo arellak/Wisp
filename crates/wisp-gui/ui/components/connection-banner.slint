@@ -7,6 +7,7 @@ export component ConnectionBanner inherits Rectangle {
     in property <string> message;
     in property <StatusTone> tone: StatusTone.warning;
     in property <string> action-text: "Retry";
+    in property <string> action-icon: Icons.refresh;
     callback action();
 
     height: layout.preferred-height;
@@ -54,7 +55,7 @@ export component ConnectionBanner inherits Rectangle {
             alignment: center;
             Button {
                 text: root.action-text;
-                icon: Icons.refresh;
+                icon: root.action-icon;
                 clicked => {
                     root.action();
                 }

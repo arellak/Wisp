@@ -1,4 +1,5 @@
 use wisp_core::{ByteSize, EngineState};
+use wisp_ipc::UpdatePhase;
 use wisp_platform::tray::{CommandId, MenuEntry};
 
 use crate::resources::EngineMemory;
@@ -12,11 +13,12 @@ pub enum Action {
     Troubleshoot,
     Pause,
     Resume,
+    Update,
     Quit,
 }
 
 impl Action {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Open,
         Self::Start,
         Self::Stop,
@@ -24,6 +26,7 @@ impl Action {
         Self::Troubleshoot,
         Self::Pause,
         Self::Resume,
+        Self::Update,
         Self::Quit,
     ];
 
@@ -37,6 +40,7 @@ impl Action {
             Self::Quit => 6,
             Self::Pause => 7,
             Self::Resume => 8,
+            Self::Update => 9,
         }
     }
 
@@ -54,13 +58,14 @@ impl Action {
             Self::Quit => "Quit Wisp",
             Self::Pause => "Pause idle shutdown for 1 h",
             Self::Resume => "Resume idle shutdown",
+            Self::Update => "Update Wisp…",
         }
     }
 
     pub fn enabled(self, state: &EngineState) -> bool {
         use EngineState as S;
         match self {
-            Self::Open | Self::Troubleshoot | Self::Quit => true,
+            Self::Open | Self::Troubleshoot | Self::Update | Self::Quit => true,
             Self::Pause => matches!(state, S::Running),
             Self::Resume => true,
             Self::Start => matches!(state, S::NotInstalled | S::Stopped | S::Failed { .. }),
@@ -149,6 +154,24 @@ pub fn menu(state: &EngineState, paused: bool) -> Vec<MenuEntry> {
         MenuEntry::Separator,
         item(Action::Quit),
     ]
+}
+
+/// The update entry, shown while an update waits for the user; it opens the app.
+pub fn update_entry(phase: &UpdatePhase) -> Option<MenuEntry> {
+    let label = match phase {
+        UpdatePhase::Available(offer) => format!("Install Wisp {}…", offer.version),
+        UpdatePhase::RollbackOffered(offer) => {
+            format!("Update failed: go back to Wisp {}…", offer.version)
+        }
+        _ => return None,
+    };
+    Some(MenuEntry::Item {
+        id: Action::Update.id(),
+        target: None,
+        label,
+        enabled: true,
+        default: false,
+    })
 }
 
 fn shorten(text: &str, max: usize) -> String {

@@ -13,6 +13,7 @@ mod metrics;
 mod reclaim;
 mod resources;
 mod tray;
+mod update;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -47,6 +48,7 @@ use crate::{
     metrics::{DiskSampler, History, MetricsMonitor, WindowsHost},
     resources::{ResourceMonitor, ResourceState},
     tray::TraySources,
+    update::{ExeHelper, Parts, Timing, UpdateApi, UpdateDirs, UpdateService},
 };
 
 #[cfg(windows)]
@@ -144,6 +146,9 @@ struct Args {
     /// Serve the Docker API on \\.\pipe\<name> instead of wisp_engine
     #[arg(long, env = "WISP_DOCKER_PIPE", hide = true)]
     docker_pipe: Option<String>,
+    /// Carry out an update plan: run msiexec, then start the installed wispd (GH-60)
+    #[arg(long, value_name = "PLAN", hide = true, conflicts_with_all = ["show", "background"])]
+    apply_update: Option<PathBuf>,
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -154,12 +159,19 @@ async fn main() -> anyhow::Result<()> {
         .ensure()
         .with_context(|| format!("cannot create {}", paths.data_dir.display()))?;
     let _log = logging::init(LogOptions {
-        app: LogApp::Daemon,
+        app: if args.apply_update.is_some() {
+            LogApp::Updater
+        } else {
+            LogApp::Daemon
+        },
         dir: Some(paths.logs_dir()),
         stderr: !args.background,
         default_level: LevelFilter::INFO,
     })?;
     logging::log_panics();
+    if let Some(plan) = &args.apply_update {
+        return update::apply(plan);
+    }
     // A release wispd has no console: an error that ends it must reach the log file.
     let result = run(&paths, &args).await;
     if let Err(e) = &result {
@@ -212,6 +224,48 @@ fn login_start_wanted(paths: &Paths, args: &Args) -> bool {
         }
     }
     wanted
+}
+
+/// Only the installed wispd of a normal instance updates itself: an update replaces the
+/// install in `%LOCALAPPDATA%\Wisp\bin`, never a development or test build.
+fn update_releases(paths: &Paths, args: &Args) -> Result<Arc<dyn wisp_update::Releases>, String> {
+    let custom_home = std::env::var_os("WISP_HOME").is_some_and(|home| !home.is_empty());
+    if custom_home
+        || args.endpoint.is_some()
+        || args.distro.is_some()
+        || args.distro_bundle.is_some()
+        || args.docker_pipe.is_some()
+    {
+        return Err("updates are off for a test instance".to_owned());
+    }
+    if !cfg!(windows) {
+        return Err("updates install an MSI and need Windows".to_owned());
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(ToOwned::to_owned))
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    let installed = std::fs::canonicalize(paths.bin_dir()).ok();
+    if exe_dir.is_none() || exe_dir != installed {
+        return Err(format!(
+            "this wispd does not run from the installed location {}",
+            paths.bin_dir().display(),
+        ));
+    }
+    let key = wisp_update::UpdateKey::embedded().map_err(|e| e.to_string())?;
+    Ok(Arc::new(wisp_update::GithubReleases::new(key)))
+}
+
+/// The choices of the options page, read again so a downgrade's reinstall keeps them.
+fn install_choices(config: &Config) -> Vec<wisp_update::install::MsiProperty> {
+    use wisp_update::install::MsiProperty;
+    let uses_wisp = wisp_engine::context::docker_config_dir()
+        .and_then(|dir| wisp_engine::context::ConfigFile::load(&dir))
+        .is_ok_and(|file| file.config.current_context() == Some("wisp"));
+    vec![
+        MsiProperty::flag("WISP_AUTOSTART", config.general.start_at_login),
+        MsiProperty::flag("WISP_USE_CONTEXT", uses_wisp),
+    ]
 }
 
 fn backend_config(paths: &Paths, args: &Args) -> anyhow::Result<WslBackendConfig> {
@@ -315,6 +369,24 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
     let containers = DockerContainers::new(engine.clone());
     let running = containers.subscribe();
+    let shutdown = Arc::new(Notify::new());
+    let updates = UpdateService::new(
+        Parts {
+            engine: engine.clone(),
+            releases: update_releases(paths, args),
+            config: config.subscribe(),
+            running: running.clone(),
+            dirs: UpdateDirs::new(&paths.data_dir),
+            restart: paths.bin_dir().join(update::DAEMON_EXE),
+            launcher: Arc::new(ExeHelper),
+            shutdown: shutdown.clone(),
+            events: events.clone(),
+            choices: Arc::new(install_choices),
+            timing: Timing::default(),
+        },
+        wisp_update::current_version()?,
+    );
+    let update_task = tokio::spawn(updates.clone().run());
     let idle = IdleMonitor::new(
         engine.clone(),
         relay.activity(),
@@ -351,7 +423,6 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         .with_disk(disk.clone() as Arc<dyn DiskSampler>)
         .run(),
     );
-    let shutdown = Arc::new(Notify::new());
     let gui: Arc<dyn OpenGui> = GuiControl::new(
         events.clone(),
         ExeLauncher::next_to_current_exe(args.endpoint.clone(), args.docker_pipe.clone()),
@@ -373,6 +444,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             idle_stops,
             memory: resource_state.engine_memory(),
             oom: events.subscribe(Topic::Oom),
+            update: updates.subscribe(),
         },
     );
     if args.show
@@ -389,7 +461,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         gui,
     )
     .with_disk(disk)
-    .with_metrics(history);
+    .with_metrics(history)
+    .with_updates(Arc::new(updates) as Arc<dyn UpdateApi>);
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             warn!(error = %e, "cannot listen for Ctrl+C");
@@ -424,6 +497,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     resources.abort();
     metrics.abort();
     upkeep.abort();
+    update_task.abort();
     daemon_sync.abort();
     publisher.abort();
     if let Some(login_entry) = login_entry {

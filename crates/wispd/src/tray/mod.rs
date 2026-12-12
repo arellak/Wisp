@@ -18,7 +18,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 use wisp_core::{Config, EngineState, resources::OomEvent};
-use wisp_ipc::{Event, GuiPage, ShowGui};
+use wisp_ipc::{Event, GuiPage, ShowGui, UpdatePhase, UpdateState};
 use wisp_platform::{
     EngineHost,
     tray::{Notice, NoticeLevel, Tray, TrayEvent, TrayModel},
@@ -28,7 +28,7 @@ use crate::{gui::OpenGui, idle::IdlePause, resources::EngineMemory};
 
 use crate::containers::RunningContainer;
 pub use containers::ContainerCli;
-pub use notices::{NoticeSettings, Notifier, SLOW_START};
+pub use notices::{NoticeSettings, Notifier, SLOW_START, update_notice};
 pub use view::{Action, IconKind};
 
 const QUIT_TITLE: &str = "Quit Wisp";
@@ -80,6 +80,7 @@ pub struct TraySources {
     pub memory: watch::Receiver<Option<EngineMemory>>,
     /// The `oom` topic of the IPC event bus.
     pub oom: broadcast::Receiver<Event>,
+    pub update: watch::Receiver<UpdateState>,
 }
 
 pub struct TrayController<H, S> {
@@ -95,6 +96,7 @@ pub struct TrayController<H, S> {
     cli: Option<ContainerCli>,
     pause: IdlePause,
     memory: Option<EngineMemory>,
+    update: UpdatePhase,
 }
 
 impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
@@ -121,6 +123,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             cli: None,
             pause: IdlePause::default(),
             memory: None,
+            update: UpdatePhase::Idle,
         }
     }
 
@@ -133,6 +136,9 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         );
         if self.state == EngineState::Running && self.cli.is_some() && !self.running.is_empty() {
             model.menu.insert(3, containers::menu(&self.running));
+        }
+        if let Some(entry) = view::update_entry(&self.update) {
+            model.menu.insert(model.menu.len().saturating_sub(2), entry);
         }
         self.shell.update(model);
     }
@@ -158,6 +164,17 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
         self.memory = memory;
         self.redraw();
+    }
+
+    pub fn on_update(&mut self, phase: UpdatePhase) {
+        let previous = std::mem::replace(&mut self.update, phase);
+        if previous == self.update {
+            return;
+        }
+        self.redraw();
+        if let Some(notice) = update_notice(&previous, &self.update, self.settings()) {
+            self.shell.notify(notice);
+        }
     }
 
     pub fn on_oom(&self, event: &OomEvent) {
@@ -194,7 +211,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     fn run(&self, action: Action) {
         info!(?action, "tray action");
         match action {
-            Action::Open => self.open(ShowGui::default()),
+            Action::Open | Action::Update => self.open(ShowGui::default()),
             Action::Troubleshoot => self.open(ShowGui::page(GuiPage::Troubleshoot)),
             Action::Start => {
                 self.spawn_engine(action, |engine| async move { engine.start().await })
@@ -270,6 +287,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         self.running = sources.running.borrow_and_update().clone();
         self.pause = sources.pause;
         self.memory = *sources.memory.borrow_and_update();
+        self.update = sources.update.borrow_and_update().phase.clone();
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
         let mut desktop = notices::DesktopWarning::default();
@@ -309,6 +327,10 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                     }
                 }
                 Ok(()) = sources.idle_stops.changed() => self.on_idle_stop(),
+                Ok(()) = sources.update.changed() => {
+                    let phase = sources.update.borrow_and_update().phase.clone();
+                    self.on_update(phase);
+                }
                 Ok(()) = sources.memory.changed() => {
                     let memory = *sources.memory.borrow_and_update();
                     self.on_memory(memory);
@@ -611,6 +633,52 @@ mod tests {
         assert!(notified(&h.shutdown).await, "confirmed");
     }
 
+    #[tokio::test]
+    async fn an_available_update_adds_a_menu_entry_and_notifies_once() {
+        let mut h = harness(EngineState::Stopped, yes);
+        let offer = UpdatePhase::Available(wisp_ipc::UpdateOffer {
+            version: "0.2.0".to_owned(),
+            notes: String::new(),
+            size: 1,
+            min_distro_version: "0.1.0".to_owned(),
+        });
+        h.controller.on_update(offer.clone());
+        h.controller.on_update(offer);
+        let notices = h.shell.notices.lock().unwrap().clone();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title, "Wisp 0.2.0 is available");
+        let models = h.shell.models.lock().unwrap().clone();
+        assert_eq!(models.len(), 1);
+        let menu = &models[0].menu;
+        let position = menu
+            .iter()
+            .position(|entry| {
+                matches!(entry, wisp_platform::tray::MenuEntry::Item { id, label, .. }
+                    if *id == Action::Update.id() && label == "Install Wisp 0.2.0…")
+            })
+            .expect("the update entry");
+        assert_eq!(position, menu.len() - 3, "above the quit section");
+
+        h.controller
+            .on_event(TrayEvent::Command(Action::Update.id()));
+        assert_eq!(*h.gui.requests.lock().unwrap(), [ShowGui::default()]);
+
+        h.controller
+            .on_update(UpdatePhase::RollbackOffered(wisp_ipc::RollbackOffer {
+                version: "0.1.0".to_owned(),
+                message: "dockerd did not start".to_owned(),
+            }));
+        let notices = h.shell.notices.lock().unwrap().clone();
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[1].level, NoticeLevel::Error);
+
+        h.controller.on_update(UpdatePhase::Idle);
+        let models = h.shell.models.lock().unwrap().clone();
+        assert!(!models.last().unwrap().menu.iter().any(|entry| {
+            matches!(entry, wisp_platform::tray::MenuEntry::Item { id, .. } if *id == Action::Update.id())
+        }));
+    }
+
     fn tooltips(shell: &FakeShell) -> Vec<String> {
         shell
             .models
@@ -645,6 +713,12 @@ mod tests {
             idle_stops,
             memory: memory_updates,
             oom: bus.subscribe(wisp_ipc::Topic::Oom),
+            update: watch::channel(UpdateState {
+                current: "0.1.0".to_owned(),
+                checked_at: None,
+                phase: UpdatePhase::Idle,
+            })
+            .1,
         };
         let task = tokio::spawn(h.controller.run_loop(receiver, sources));
         eventually(|| !tooltips(&h.shell).is_empty()).await;

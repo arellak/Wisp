@@ -1,0 +1,4 @@
+# PLACEHOLDER, not a key. A build with this file cannot verify updates, and
+# `cargo xtask package` refuses to build a release with it. Replace it with the
+# public key from `cargo xtask release-keygen` (docs/install.md#release-signing-key).
+placeholder

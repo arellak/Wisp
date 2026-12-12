@@ -9,11 +9,15 @@ use wisp_core::{
     resources::{EngineStats, OomEvent},
 };
 
+use crate::update::{DowngradeUpdate, InstallUpdate, UpdateState};
+
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 7 };
 /// The first version whose `disk_compact` takes [`CompactParams`].
 pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
+/// The first version with the update methods and the `update` topic.
+pub const UPDATE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 7 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -142,6 +146,10 @@ methods! {
     DiskTrim => "disk_trim",
     DiskCompact(Option<CompactParams>) => "disk_compact",
     GetMetrics => "get_metrics",
+    GetUpdate => "get_update",
+    CheckUpdate => "check_update",
+    InstallUpdate(InstallUpdate) => "install_update",
+    DowngradeUpdate(DowngradeUpdate) => "downgrade_update",
 }
 
 /// The GUI pages a client can ask wispd to open.
@@ -235,6 +243,7 @@ pub enum Reply {
     DiskCompact(CompactResult),
     /// The recent samples of the `metrics` topic, oldest first.
     Metrics(Vec<MetricsSample>),
+    Update(Box<UpdateState>),
 }
 
 /// What the running engine reports about itself, without a Docker API request.
@@ -272,6 +281,7 @@ pub enum Topic {
     Oom,
     ShowGui,
     Metrics,
+    Update,
 }
 
 impl Topic {
@@ -282,6 +292,7 @@ impl Topic {
             Self::Oom => 1,
             Self::ShowGui => 2,
             Self::Metrics => 3,
+            Self::Update => 7,
         };
         ProtocolVersion { major: 1, minor }
     }
@@ -297,6 +308,7 @@ pub enum Event {
     ShowGui(ShowGui),
     /// Collected every 2 s while at least one client subscribes (GH-41).
     Metrics(Box<MetricsSample>),
+    Update(Box<UpdateState>),
 }
 
 impl Event {
@@ -307,6 +319,7 @@ impl Event {
             Self::Oom(_) => Topic::Oom,
             Self::ShowGui(_) => Topic::ShowGui,
             Self::Metrics(_) => Topic::Metrics,
+            Self::Update(_) => Topic::Update,
         }
     }
 }
@@ -498,6 +511,15 @@ mod tests {
             Method::DiskTrim,
             Method::DiskCompact(None),
             Method::GetMetrics,
+            Method::GetUpdate,
+            Method::CheckUpdate,
+            Method::InstallUpdate(InstallUpdate {
+                version: "0.2.0".to_owned(),
+                stop_containers: true,
+            }),
+            Method::DowngradeUpdate(DowngradeUpdate {
+                version: "0.1.0".to_owned(),
+            }),
         ]
     }
 
@@ -802,13 +824,83 @@ mod tests {
 
     #[test]
     fn the_newest_feature_is_as_new_as_the_protocol() {
-        assert_eq!(COMPACT_PARAMS_VERSION, PROTOCOL_VERSION);
+        assert_eq!(UPDATE_VERSION, PROTOCOL_VERSION);
+        assert_eq!(Topic::Update.since(), UPDATE_VERSION);
         assert_eq!(
             Topic::Metrics.since(),
             ProtocolVersion { major: 1, minor: 3 },
         );
         assert!(Topic::Metrics.since() < COMPACT_PARAMS_VERSION);
+        assert!(COMPACT_PARAMS_VERSION < UPDATE_VERSION);
         assert!(Topic::Oom.since() < Topic::ShowGui.since());
+    }
+
+    #[test]
+    fn update_wire_format() {
+        use crate::update::{RollbackOffer, UpdateOffer, UpdatePhase};
+
+        let available = UpdateState {
+            current: "0.1.0".to_owned(),
+            checked_at: Some(1_765_459_200),
+            phase: UpdatePhase::Available(UpdateOffer {
+                version: "0.2.0".to_owned(),
+                notes: String::new(),
+                size: 7,
+                min_distro_version: "0.1.0".to_owned(),
+            }),
+        };
+        let event = ServerMessage::Event(Event::Update(Box::new(available.clone())));
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "type": "event",
+                "topic": "update",
+                "payload": {
+                    "current": "0.1.0",
+                    "checked_at": 1_765_459_200,
+                    "phase": {
+                        "status": "available",
+                        "version": "0.2.0",
+                        "size": 7,
+                        "min_distro_version": "0.1.0",
+                    },
+                },
+            }),
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(json).unwrap(),
+            event,
+        );
+
+        let rollback = ServerMessage::Response(Response {
+            id: 3,
+            outcome: Outcome::Result(Reply::Update(Box::new(UpdateState {
+                current: "0.2.0".to_owned(),
+                checked_at: None,
+                phase: UpdatePhase::RollbackOffered(RollbackOffer {
+                    version: "0.1.0".to_owned(),
+                    message: "dockerd did not answer".to_owned(),
+                }),
+            }))),
+        });
+        let json = serde_json::to_string(&rollback).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).unwrap(),
+            rollback,
+        );
+
+        let frame = br#"{"type":"request","id":4,"method":{"name":"install_update","params":{"version":"0.2.0"}}}"#;
+        assert_eq!(
+            decode_client_message(frame).unwrap(),
+            ClientMessage::Request {
+                id: 4,
+                method: Method::InstallUpdate(InstallUpdate {
+                    version: "0.2.0".to_owned(),
+                    stop_containers: false,
+                }),
+            },
+        );
     }
 
     /// A 1.2 or 1.3 wispd knows `disk_compact` without params and rejects `{}`, so default

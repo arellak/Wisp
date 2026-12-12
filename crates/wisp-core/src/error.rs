@@ -34,6 +34,8 @@ pub enum ErrorCode {
     Conflict,
     MigrationFailed,
     Cancelled,
+    UpdateRejected,
+    UpdateUnavailable,
 }
 
 impl ErrorCode {
@@ -69,6 +71,8 @@ impl ErrorCode {
             Self::Conflict => "conflict",
             Self::MigrationFailed => "migration_failed",
             Self::Cancelled => "cancelled",
+            Self::UpdateRejected => "update_rejected",
+            Self::UpdateUnavailable => "update_unavailable",
         }
     }
 }

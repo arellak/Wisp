@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use wisp_core::{ByteSize, Config, EngineState, resources::OomEvent};
+use wisp_ipc::UpdatePhase;
 use wisp_platform::tray::{Notice, NoticeLevel};
 
 #[derive(Default)]
@@ -22,6 +23,37 @@ impl DesktopWarning {
             title: "Docker Desktop is also running".to_owned(),
             body: "Both backends can use memory and compete for ports. Run wisp doctor to check which engine your Docker CLI uses.".to_owned(),
         })
+    }
+}
+
+/// A new offer or a failed update interrupts once; checks and downloads do not.
+pub fn update_notice(
+    previous: &UpdatePhase,
+    next: &UpdatePhase,
+    settings: NoticeSettings,
+) -> Option<Notice> {
+    if !settings.enabled || previous == next {
+        return None;
+    }
+    match next {
+        UpdatePhase::Available(offer) => Some(Notice {
+            level: NoticeLevel::Info,
+            title: format!("Wisp {} is available", offer.version),
+            body: "Open Wisp to install it. It is downloaded and verified.".to_owned(),
+        }),
+        UpdatePhase::RollbackOffered(offer)
+            if !matches!(previous, UpdatePhase::RollbackOffered(_)) =>
+        {
+            Some(Notice {
+                level: NoticeLevel::Error,
+                title: "The engine failed after the update".to_owned(),
+                body: format!(
+                    "Open Wisp to go back to version {}. Your images and volumes stay.",
+                    offer.version,
+                ),
+            })
+        }
+        _ => None,
     }
 }
 

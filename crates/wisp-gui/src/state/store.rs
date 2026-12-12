@@ -17,7 +17,7 @@ use crate::{
         pull::{PullPhase, PullView},
         resources::{Change, FeedStatus, Resources, format},
         settings::{self, startup::StartupProbe},
-        troubleshoot, volumes,
+        troubleshoot, update, volumes,
     },
     ui::{
         self, AppWindow, FeedPhase, KeyValue, ResourceFeed, StatusTone, ThemePreference,
@@ -284,6 +284,7 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Settings(SettingsUpdate::Applied(config)) => settings::applied(app, &config),
         Update::Settings(SettingsUpdate::Rejected(message)) => settings::rejected(app, message),
         Update::Troubleshoot(update) => troubleshoot::apply(app, update),
+        Update::UpdateState(state) => update::apply(app, state.as_deref()),
     }
 }
 

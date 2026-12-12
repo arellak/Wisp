@@ -1,0 +1,41 @@
+import { ButtonKind } from "../types.slint";
+import { UpdateConfirm, UpdateState } from "../globals/update-state.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+
+export component UpdateDialogs inherits Rectangle {
+    in property <int> running-containers;
+
+    if UpdateState.confirm == UpdateConfirm.install: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Install Wisp " + UpdateState.view.version + "?";
+        message: (root.running-containers > 0
+            ? root.running-containers + " running container(s) stop with the engine; those with a restart policy start again afterwards. "
+            : "")
+            + "Wisp closes, installs the update for your account without an administrator prompt and starts again. Settings, images, containers and volumes stay; the engine image is updated at its next start.";
+        confirm-text: root.running-containers > 0 ? "Stop containers and install" : "Install and restart";
+        confirm-kind: root.running-containers > 0 ? ButtonKind.danger : ButtonKind.primary;
+        confirmed => {
+            UpdateState.confirm = UpdateConfirm.none;
+            UpdateState.install();
+        }
+        cancelled => {
+            UpdateState.confirm = UpdateConfirm.none;
+        }
+    }
+    if UpdateState.confirm == UpdateConfirm.downgrade: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Go back to Wisp " + UpdateState.view.version + "?";
+        message: "Wisp downloads and verifies version " + UpdateState.view.version + ", removes this version and installs that one, keeping your settings, images, containers and volumes. The engine image goes back at its next start.";
+        confirm-text: "Go back";
+        confirm-kind: ButtonKind.danger;
+        confirmed => {
+            UpdateState.confirm = UpdateConfirm.none;
+            UpdateState.downgrade();
+        }
+        cancelled => {
+            UpdateState.confirm = UpdateConfirm.none;
+        }
+    }
+}

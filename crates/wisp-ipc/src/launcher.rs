@@ -121,12 +121,12 @@ pub async fn connect_or_launch(
 
 /// Starts a hidden process that outlives the caller and inherits none of its handles (GH-82).
 #[cfg(windows)]
-fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
+pub fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
     crate::win32::spawn_detached(program, &command_line(program, args))
 }
 
 #[cfg(not(windows))]
-fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
+pub fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<u32> {
     let mut command = Command::new(program);
     if let Some(dir) = program.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         command.current_dir(dir);

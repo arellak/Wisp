@@ -25,6 +25,7 @@ wisp-core.workspace = true
 wisp-engine.workspace = true
 wisp-ipc.workspace = true
 wisp-platform.workspace = true
+wisp-update.workspace = true
 
 [build-dependencies]
 resvg = { version = "0.49", default-features = false }

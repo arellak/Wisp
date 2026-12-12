@@ -65,9 +65,16 @@ notify_idle_stop = false       # notify when the idle shutdown stops the engine
 # window = { x = 100, y = 80, width = 1180, height = 720 }  # written by the GUI on close, physical pixels
 
 [updates]
-check = true
+check = true                   # check GitHub Releases for a new version; false turns off the automatic check
 channel = "stable"             # stable | beta
+interval = "1d"                # time between automatic checks (min 1h)
 ```
+
+### Updates
+
+With `updates.check = true`, the installed wispd reads the signed release manifest from `https://github.com/arellak/Wisp/releases` two minutes after it starts and then every `updates.interval` (default one day, at least one hour; a failed check is retried after an hour). `channel = "beta"` follows the release tagged `beta` instead of the latest one. With `check = false`, no request leaves the PC unless you press **Check now** in Settings → About. A test instance (custom `WISP_HOME`, endpoint, pipe, distro or bundle) and a wispd that does not run from `%LOCALAPPDATA%\Wisp\bin` never update. See [install.md](install.md#automatic-updates) for what an update does.
+
+wispd keeps its update files in `%LOCALAPPDATA%\Wisp\updates`: `downloads\` (the verified MSI of the offered version, and of the installed one until its engine passed a start), `logs\` (the msiexec logs), `checked.json`, and while an update is in progress `pending.json`, `plan.json`, `result.json` and `wisp-updater.exe` (a copy of wispd that runs msiexec while wispd is closed).
 
 ### Docker context
 

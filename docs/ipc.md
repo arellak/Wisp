@@ -45,11 +45,11 @@ Every message is one frame: a `u32` little-endian length, then that many bytes o
 The client's first message is `hello`. The server answers `hello_ack`, or an `error` and closes the connection.
 
 ```json
-{"type":"hello","protocol_version":{"major":1,"minor":6},"client":{"name":"wisp-cli","version":"0.1.0"}}
-{"type":"hello_ack","protocol_version":{"major":1,"minor":6},"server":{"name":"wispd","version":"0.1.0"}}
+{"type":"hello","protocol_version":{"major":1,"minor":7},"client":{"name":"wisp-cli","version":"0.1.0"}}
+{"type":"hello_ack","protocol_version":{"major":1,"minor":7},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.6. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.7. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -103,7 +103,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `set_config` | `Config` | `"ok"`; validated, then written atomically to `config.toml` |
 | `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
 | `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":6}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":7}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
@@ -112,6 +112,10 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `disk_trim` | | `{"disk_trim": {"discarded_bytes", "elapsed_ms", "allocated_before", "allocated_after"}}`; `engine_not_running` while stopped (since 1.2) |
 | `disk_compact` | optional `{"running_engine": "stop" \| "keep"}` (since 1.6) | `{"disk_compact": {"method": "trim" \| "wsl_compact", "allocated_before", "allocated_after", "sparse"}}`; may start and stop the engine ([disk.md](research/disk.md)); `engine_busy` while the engine starts or stops or another compaction runs (since 1.2). A disk that is not sparse yet is compacted with the engine stopped, which stops its containers: `"keep"` answers `conflict` instead when the engine runs, for a client that did not ask the user because the engine was stopped when it looked. Without params, or with `null`, a running engine is stopped, as in 1.2. |
 | `get_metrics` | | `{"metrics": [MetricsSample, ...]}`: the last samples of the `metrics` topic, oldest first, at most 150 (5 min); empty before anyone subscribed (since 1.3) |
+| `get_update` | | `{"update": UpdateState}`; see [Updates](#updates) (since 1.7) |
+| `check_update` | | `{"update": UpdateState}` right away; the check and the download run in the background and report on the `update` topic. `update_unavailable` when this wispd does not update itself, `conflict` while a downgrade is offered (since 1.7) |
+| `install_update` | `{"version": "0.2.0", "stop_containers": false}` | `"ok"`, after which wispd stops the engine and exits for the installer. `not_found` without an offer, `conflict` for another version or while containers run and `stop_containers` is not `true`, `update_rejected` when the downloaded package changed (since 1.7) |
+| `downgrade_update` | `{"version": "0.1.0"}` | `"ok"`; downloads the offered earlier version and installs it like an update. `not_found` without an offer (since 1.7) |
 
 `EngineStats` describes the engine's cgroup `/wisp` ([ADR-012](adr/012-resource-limits-and-reclaim.md)), read from the agent at the time of the request:
 
@@ -169,6 +173,7 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 | `oom` | `{"kills": 1, "total": 3, "memory_max": 536870912}`: the kernel killed `kills` processes in the engine for going over `resources.memory_max` (`total` since the engine started). wispd checks every 10 s while the engine runs ([engine poll](#the-engine-poll)). Since 1.1. |
 | `show_gui` | `{"page": GuiPage}`, `page` optional; only wisp-gui subscribes. Since 1.2. |
 | `metrics` | `MetricsSample`, every 2 s while at least one client subscribes; see [Resource metrics](#resource-metrics). Since 1.3. |
+| `update` | `UpdateState`, on every change; see [Updates](#updates). Since 1.7. |
 
 `EngineState` is `{"status": ...}` with status `not_installed`, `stopped`, `starting`, `running`, `stopping` or `failed`; `failed` adds `code` and `message`:
 
@@ -223,6 +228,24 @@ While the engine runs, wispd sends wisp-agent one `stats` request every 10 s, wh
 
 A client older than 1.2 sends `{"name":"show_gui"}` without `params`; wispd reads that as `{}`.
 
+### Updates
+
+`UpdateState` is what the tray and the GUI show about updates ([install.md](install.md#automatic-updates)):
+
+```json
+{"current":"0.1.0","checked_at":1765459200,
+ "phase":{"status":"available","version":"0.2.0","notes":"…","size":48213504,"min_distro_version":"0.1.0"}}
+```
+
+`checked_at` is the last successful check in Unix seconds, absent before the first. `phase.status` is one of:
+
+- `disabled` with `reason`: this wispd does not update itself (a test instance, a build with the placeholder key, a copy outside `%LOCALAPPDATA%\Wisp\bin`), or `updates.check` is off; `check_update` still works in the second case
+- `idle`, `checking`, `downloading` with `version`
+- `available` with `version`, `notes`, `size` and `min_distro_version`: the manifest's signature and the package's SHA256 and size are verified
+- `installing` with `version`: wispd exits for the installer
+- `failed` with `code` (`update_rejected` for a bad signature, hash, size or URL; `update_unavailable` for a network or HTTP error) and `message`
+- `rollback_offered` with `version` and `message`: the engine failed its first start after the update; `downgrade_update` installs `version` again
+
 ## Errors
 
 Every error is `{"code": ErrorCode, "message": "..."}`. `code` is a stable snake_case `wisp_core::ErrorCode`; `message` is for humans. Codes used by the protocol itself:
@@ -237,6 +260,8 @@ Every error is `{"code": ErrorCode, "message": "..."}`. `code` is a stable snake
 | `invalid_argument` | wrong params or topic |
 | `not_implemented` | the method exists but wispd cannot do it yet |
 | `permission_denied` | the pipe belongs to another account |
+| `update_rejected` | an update manifest or package failed verification (since 1.7) |
+| `update_unavailable` | no update could be read, or this wispd does not update itself (since 1.7) |
 
 ## Single instance
 

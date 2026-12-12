@@ -20,6 +20,7 @@ use crate::{
     gui::OpenGui,
     metrics::History,
     resources::{ResourceState, request_stats},
+    update::UpdateApi,
 };
 
 pub struct Daemon<H> {
@@ -31,6 +32,7 @@ pub struct Daemon<H> {
     disk: Option<Arc<dyn DiskApi>>,
     gui: Arc<dyn OpenGui>,
     metrics: Arc<History>,
+    updates: Option<Arc<dyn UpdateApi>>,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -51,7 +53,22 @@ impl<H: EngineHost> Daemon<H> {
             disk: None,
             gui,
             metrics: Arc::default(),
+            updates: None,
         }
+    }
+
+    pub fn with_updates(mut self, updates: Arc<dyn UpdateApi>) -> Self {
+        self.updates = Some(updates);
+        self
+    }
+
+    fn updates(&self, method: &'static str) -> Result<&dyn UpdateApi, ErrorPayload> {
+        self.updates.as_deref().ok_or_else(|| {
+            ErrorPayload::new(
+                ErrorCode::NotImplemented,
+                format!("`{method}` is not available in this wispd"),
+            )
+        })
     }
 
     pub fn with_disk(mut self, disk: Arc<dyn DiskApi>) -> Self {
@@ -197,6 +214,20 @@ impl<H: EngineHost> Handler for Daemon<H> {
                 .compact(params.unwrap_or_default().running_engine)
                 .await
                 .map(Reply::DiskCompact),
+            Method::GetUpdate => Ok(Reply::Update(Box::new(self.updates("get_update")?.state()))),
+            Method::CheckUpdate => self
+                .updates("check_update")?
+                .check()
+                .map(|state| Reply::Update(Box::new(state))),
+            Method::InstallUpdate(params) => self
+                .updates("install_update")?
+                .install(params)
+                .await
+                .map(|()| Reply::Ok),
+            Method::DowngradeUpdate(params) => self
+                .updates("downgrade_update")?
+                .downgrade(params)
+                .map(|()| Reply::Ok),
             Method::ShowGui(request) => self
                 .gui
                 .show(request)
@@ -693,6 +724,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
         assert_eq!(gui.requests.lock().unwrap()[0], troubleshoot);
+    }
+
+    #[tokio::test]
+    async fn update_methods_need_the_update_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _) = daemon(&dir, StubEngine::new(false));
+        let err = daemon.handle(Method::GetUpdate).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotImplemented);
+        assert!(err.message.contains("get_update"));
     }
 
     #[tokio::test]

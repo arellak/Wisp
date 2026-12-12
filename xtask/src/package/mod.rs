@@ -30,7 +30,7 @@ use third_party::{Pins, ThirdParty};
 use validate::Difference;
 use versions::InstallerVersions;
 use wix::WixToolset;
-use wxs::MsiVersion;
+pub use wxs::MsiVersion;
 pub(crate) use wxs::UPGRADE_CODE;
 
 #[derive(clap::Args)]
@@ -53,6 +53,9 @@ pub struct PackageArgs {
     /// Limit cargo build parallelism (sets CARGO_BUILD_JOBS)
     #[arg(short, long)]
     jobs: Option<u16>,
+    /// Build with the placeholder update key: the MSI works but never updates itself (development only)
+    #[arg(long)]
+    allow_placeholder_key: bool,
 }
 
 /// The release binaries the MSI ships.
@@ -67,6 +70,14 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
         set_jobs(jobs);
     }
     let root = workspace_root();
+    if let Err(e) = crate::release::committed_key(&root) {
+        if !args.allow_placeholder_key {
+            return Err(e.context("refusing to build a release that cannot verify updates; pass --allow-placeholder-key for a development build"));
+        }
+        println!(
+            "building with the placeholder update key (--allow-placeholder-key): this MSI never updates itself",
+        );
+    }
     let out_dir = match args.out {
         Some(dir) => std::path::absolute(dir)?,
         None => args.arch.dir(root.join("dist")),

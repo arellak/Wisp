@@ -24,6 +24,7 @@ pub mod store;
 pub mod terminal;
 pub mod timestamp;
 pub mod troubleshoot;
+pub mod update;
 pub mod volumes;
 pub mod window;
 

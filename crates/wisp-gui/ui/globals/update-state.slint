@@ -1,0 +1,31 @@
+export enum UpdateStage { disabled, idle, checking, downloading, available, installing, failed, rollback }
+
+export enum UpdateConfirm { none, install, downgrade }
+
+export struct UpdateView {
+    stage: UpdateStage,
+    current: string,
+    version: string,
+    title: string,
+    message: string,
+    notes: string,
+    checked: string,
+    can-check: bool,
+}
+
+export global UpdateState {
+    in property <UpdateView> view: {
+        stage: UpdateStage.disabled,
+        current: "",
+        version: "",
+        title: "Updates",
+        message: "Connecting to wispd",
+        notes: "",
+        checked: "",
+        can-check: false,
+    };
+    in-out property <UpdateConfirm> confirm: UpdateConfirm.none;
+    callback check();
+    callback install();
+    callback downgrade();
+}

@@ -1,0 +1,30 @@
+[package]
+name = "wisp-update"
+description = "Signed release manifests and verified downloads for Wisp's auto-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+wisp-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

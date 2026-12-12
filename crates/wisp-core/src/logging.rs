@@ -13,6 +13,7 @@ pub enum LogApp {
     Cli,
     Gui,
     Agent,
+    Updater,
 }
 
 impl LogApp {
@@ -22,6 +23,7 @@ impl LogApp {
             Self::Cli => "wisp-cli",
             Self::Gui => "wisp-gui",
             Self::Agent => "wisp-agent",
+            Self::Updater => "wisp-updater",
         }
     }
 }

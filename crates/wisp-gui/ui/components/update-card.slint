@@ -1,0 +1,76 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { UpdateConfirm, UpdateStage, UpdateState } from "../globals/update-state.slint";
+import { Button } from "button.slint";
+import { Card } from "card.slint";
+import { Icons } from "icon.slint";
+import { Spinner } from "spinner.slint";
+
+export component UpdateCard inherits Card {
+    title: "Updates";
+
+    HorizontalLayout {
+        spacing: Theme.space-m;
+        alignment: start;
+        if UpdateState.view.stage == UpdateStage.checking || UpdateState.view.stage == UpdateStage.downloading || UpdateState.view.stage == UpdateStage.installing: VerticalLayout {
+            alignment: center;
+            Spinner { }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: UpdateState.view.title;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                font-weight: Theme.weight-semibold;
+                wrap: word-wrap;
+            }
+            Text {
+                text: UpdateState.view.message;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+            }
+            if UpdateState.view.checked != "": Text {
+                text: UpdateState.view.checked;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+            }
+        }
+    }
+    if UpdateState.view.notes != "": Text {
+        text: UpdateState.view.notes;
+        color: Theme.fg;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        alignment: start;
+        Button {
+            text: "Check now";
+            icon: Icons.refresh;
+            enabled: UpdateState.view.can-check;
+            clicked => {
+                UpdateState.check();
+            }
+        }
+        if UpdateState.view.stage == UpdateStage.available: Button {
+            text: "Install " + UpdateState.view.version;
+            icon: Icons.download;
+            kind: ButtonKind.primary;
+            clicked => {
+                UpdateState.confirm = UpdateConfirm.install;
+            }
+        }
+        if UpdateState.view.stage == UpdateStage.rollback: Button {
+            text: "Go back to " + UpdateState.view.version;
+            icon: Icons.download;
+            kind: ButtonKind.danger;
+            clicked => {
+                UpdateState.confirm = UpdateConfirm.downgrade;
+            }
+        }
+    }
+}

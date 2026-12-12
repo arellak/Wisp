@@ -9,6 +9,9 @@ import { ConnectionBanner } from "components/connection-banner.slint";
 import { Icons } from "components/icon.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { Toast } from "components/toast.slint";
+import { UpdateBanner } from "components/update-banner.slint";
+import { UpdateDialogs } from "components/update-dialogs.slint";
+import { UpdateStage, UpdateState } from "globals/update-state.slint";
 import { ComposePage } from "pages/compose.slint";
 import { ContainerDetailPage } from "pages/container-detail.slint";
 import { ContainersPage } from "pages/containers.slint";
@@ -196,6 +199,11 @@ export component AppWindow inherits Window {
                         root.retry-connection();
                     }
                 }
+            }
+            if UpdateState.view.stage == UpdateStage.available || UpdateState.view.stage == UpdateStage.rollback: HorizontalLayout {
+                padding: Theme.space-l;
+                padding-bottom: 0;
+                UpdateBanner { }
             }
             Rectangle {
                 vertical-stretch: 1;
@@ -459,6 +467,12 @@ export component AppWindow inherits Window {
                 root.start-engine();
             }
         }
+    }
+
+    UpdateDialogs {
+        width: parent.width;
+        height: parent.height;
+        running-containers: root.engine.phase == EnginePhase.running ? root.container-stats.active : 0;
     }
 
     if root.confirm-stop: ConfirmDialog {

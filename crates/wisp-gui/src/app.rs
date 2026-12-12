@@ -429,6 +429,7 @@ fn wire_callbacks(app: &AppWindow, commands: &UnboundedSender<Command>) {
     app.on_retry_connection(send(|| Command::Reconnect));
     app.on_start_engine(send(|| Command::Engine(EngineAction::Start)));
     app.on_stop_engine(send(|| Command::Engine(EngineAction::Stop)));
+    crate::state::update::bind(app, commands);
 }
 
 struct Senders {

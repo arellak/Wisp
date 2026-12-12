@@ -1,0 +1,15 @@
+import { StatusTone } from "../theme.slint";
+import { UpdateConfirm, UpdateStage, UpdateState } from "../globals/update-state.slint";
+import { ConnectionBanner } from "connection-banner.slint";
+import { Icons } from "icon.slint";
+
+export component UpdateBanner inherits ConnectionBanner {
+    title: UpdateState.view.title;
+    message: UpdateState.view.message;
+    tone: UpdateState.view.stage == UpdateStage.rollback ? StatusTone.danger : StatusTone.info;
+    action-text: UpdateState.view.stage == UpdateStage.rollback ? "Go back to " + UpdateState.view.version : "Install update";
+    action-icon: Icons.download;
+    action => {
+        UpdateState.confirm = UpdateState.view.stage == UpdateStage.rollback ? UpdateConfirm.downgrade : UpdateConfirm.install;
+    }
+}

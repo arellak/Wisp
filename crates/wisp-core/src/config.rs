@@ -157,13 +157,18 @@ pub enum UpdateChannel {
 pub struct UpdatesConfig {
     pub check: bool,
     pub channel: UpdateChannel,
+    #[serde(with = "duration")]
+    pub interval: Duration,
 }
+
+pub const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self {
             check: true,
             channel: UpdateChannel::Stable,
+            interval: Duration::from_secs(24 * 60 * 60),
         }
     }
 }
@@ -244,6 +249,11 @@ impl Config {
         if self.engine.start_timeout < Duration::from_secs(5) {
             return Err(ConfigError::Invalid(
                 "engine.start_timeout must be at least 5s".to_owned(),
+            ));
+        }
+        if self.updates.interval < MIN_UPDATE_INTERVAL {
+            return Err(ConfigError::Invalid(
+                "updates.interval must be at least 1h".to_owned(),
             ));
         }
         self.docker.daemon.validate()?;
@@ -399,6 +409,21 @@ mod tests {
             Some(SizeLimit::Bytes(crate::ByteSize::gib(4))),
         );
         assert_eq!(loaded.config.docker, DockerConfig::default());
+    }
+
+    #[test]
+    fn update_checks_are_daily_and_at_most_hourly() {
+        let updates = Config::default().updates;
+        assert!(updates.check);
+        assert_eq!(updates.interval, Duration::from_secs(24 * 60 * 60));
+        let loaded = Config::parse("[updates]\ncheck = false\ninterval = \"6h\"\n", &p()).unwrap();
+        assert!(!loaded.config.updates.check);
+        assert_eq!(
+            loaded.config.updates.interval,
+            Duration::from_secs(6 * 60 * 60),
+        );
+        let err = Config::parse("[updates]\ninterval = \"10m\"\n", &p()).unwrap_err();
+        assert!(err.to_string().contains("updates.interval"), "{err}");
     }
 
     #[test]

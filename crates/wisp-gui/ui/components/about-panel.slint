@@ -6,6 +6,7 @@ import { Card } from "card.slint";
 import { Icons } from "icon.slint";
 import { KeyValueList } from "key-value-list.slint";
 import { LegalNotice } from "legal-notice.slint";
+import { UpdateCard } from "update-card.slint";
 
 export component AboutPanel inherits VerticalLayout {
     callback show-document(doc: LegalDoc);
@@ -13,6 +14,7 @@ export component AboutPanel inherits VerticalLayout {
     spacing: Theme.space-l;
     alignment: start;
 
+    UpdateCard { }
     LegalNotice {
         notices: AboutData.legal;
         open-project => {

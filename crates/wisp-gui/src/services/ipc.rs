@@ -17,8 +17,8 @@ use wisp_core::{
     resources::{EngineStats, OomEvent},
 };
 use wisp_ipc::{
-    Client, ClientError, Endpoint, EngineVersions, Event, LogLine, PeerInfo, ShowGui, Subscription,
-    Topic,
+    Client, ClientError, DowngradeUpdate, Endpoint, EngineVersions, Event, InstallUpdate, LogLine,
+    PeerInfo, ShowGui, Subscription, Topic, UPDATE_VERSION, UpdateState,
 };
 
 use crate::{
@@ -78,6 +78,18 @@ pub enum DiskAction {
     Compact,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCommand {
+    Check,
+    Install {
+        version: String,
+        stop_containers: bool,
+    },
+    Downgrade {
+        version: String,
+    },
+}
+
 #[derive(Debug)]
 pub enum Command {
     Reconnect,
@@ -98,6 +110,7 @@ pub enum Command {
     },
     /// Save the Settings page's config with `set_config`.
     ApplyConfig(Box<Config>),
+    Update(UpdateCommand),
     SaveWindow {
         geometry: WindowGeometry,
         done: SyncSender<()>,
@@ -133,6 +146,8 @@ pub enum Update {
     Config(Box<Config>),
     Settings(SettingsUpdate),
     Troubleshoot(TroubleshootUpdate),
+    /// `None` when wispd is too old to update itself.
+    UpdateState(Option<Box<UpdateState>>),
 }
 
 impl From<SettingsRequest> for Command {
@@ -261,6 +276,7 @@ async fn session(
     };
     let mut ooms = optional_subscription(&client, Topic::Oom).await;
     let mut show_requests = optional_subscription(&client, Topic::ShowGui).await;
+    let mut updates = watch_updates(&client, sink).await;
     let mut metrics = if *metrics_wanted {
         watch_metrics(&client, sink).await
     } else {
@@ -311,6 +327,11 @@ async fn session(
                 Some(_) => {}
                 None => show_requests = None,
             },
+            event = next_event(&mut updates) => match event {
+                Some(Event::Update(state)) => sink(Update::UpdateState(Some(state))),
+                Some(_) => {}
+                None => updates = None,
+            },
             event = next_event(&mut metrics) => match event {
                 Some(Event::Metrics(sample)) => sink(Update::Metrics(MetricsUpdate::Sample(sample))),
                 Some(_) => {}
@@ -342,6 +363,7 @@ async fn session(
                     spawn_erase(client.clone(), sink.clone(), reinstall, confirmation);
                 }
                 Some(Command::ApplyConfig(config)) => spawn_apply(client.clone(), *config, sink.clone()),
+                Some(Command::Update(command)) => spawn_update(client.clone(), command, sink.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
                         warn!(error = %error, "cannot save the window geometry");
@@ -367,6 +389,61 @@ async fn optional_subscription(client: &Client, topic: Topic) -> Option<Subscrip
             None
         }
     }
+}
+
+/// Subscribes before reading, so no change falls between the state and the first event.
+async fn watch_updates(client: &Client, sink: &Sink) -> Option<Subscription> {
+    let subscription = optional_subscription(client, Topic::Update).await;
+    if subscription.is_none() {
+        sink(Update::UpdateState(None));
+        return None;
+    }
+    match client.get_update().await {
+        Ok(state) => sink(Update::UpdateState(Some(Box::new(state)))),
+        Err(error) => warn!(error = %error, "cannot read the update state"),
+    }
+    subscription
+}
+
+fn spawn_update(client: Arc<Client>, command: UpdateCommand, sink: Sink) {
+    if client.server().protocol_version < UPDATE_VERSION {
+        sink(Update::Action(ActionUpdate::Failed {
+            title: "This wispd cannot update itself".to_owned(),
+            message: "Restart Wisp to use the installed version.".to_owned(),
+        }));
+        return;
+    }
+    tokio::spawn(async move {
+        let (title, result) = match command {
+            UpdateCommand::Check => (
+                "Could not check for updates",
+                client.check_update().await.map(|_| ()),
+            ),
+            UpdateCommand::Install {
+                version,
+                stop_containers,
+            } => (
+                "Could not install the update",
+                client
+                    .install_update(InstallUpdate {
+                        version,
+                        stop_containers,
+                    })
+                    .await,
+            ),
+            UpdateCommand::Downgrade { version } => (
+                "Could not go back to the earlier version",
+                client.downgrade_update(DowngradeUpdate { version }).await,
+            ),
+        };
+        if let Err(error) = result {
+            warn!(error = %error, "the update request failed");
+            sink(Update::Action(ActionUpdate::Failed {
+                title: title.to_owned(),
+                message: error.to_string(),
+            }));
+        }
+    });
 }
 
 async fn next_event(subscription: &mut Option<Subscription>) -> Option<Event> {
@@ -613,7 +690,12 @@ async fn wait_offline(
                 Some(Command::ApplyConfig(_)) => sink(Update::Settings(SettingsUpdate::Rejected(
                     "wispd is not running. Reconnect to start it, then apply again.".to_owned(),
                 ))),
-                Some(Command::Disk(_) | Command::ResetSettings | Command::EraseEngine { .. }) => {
+                Some(
+                    Command::Disk(_)
+                    | Command::ResetSettings
+                    | Command::EraseEngine { .. }
+                    | Command::Update(_),
+                ) => {
                     sink(Update::Action(ActionUpdate::Failed {
                         title: "wispd is not running".to_owned(),
                         message: "Reconnect to start it, then try again.".to_owned(),
