@@ -106,11 +106,18 @@ fn bind_resources(app: &AppWindow, resources: &Resources) {
 }
 
 fn apply_resources(app: &AppWindow, changes: Vec<Change>) {
+    let removed: Vec<String> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::ContainerRemoved(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
     let applied = bindings::view(app, |view| {
         dashboard::note_changes(app, &view, &changes);
         view.apply_all(changes);
         bindings::sync(app, &view);
-        detail::sync(app, &view);
+        detail::sync(app, &view, &removed);
         dashboard::sync(app, &view);
     });
     if applied.is_none() {

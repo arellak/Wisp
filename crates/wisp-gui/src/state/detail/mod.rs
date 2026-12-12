@@ -96,6 +96,15 @@ fn session(detail: &ContainerDetail) -> u64 {
     u64::try_from(detail.session).unwrap_or_default()
 }
 
+fn log_session(detail: &ContainerDetail) -> u64 {
+    u64::try_from(detail.log_session).unwrap_or_default()
+}
+
+/// A number no earlier view or log query used, so their late updates are dropped.
+fn next_number(detail: &ContainerDetail) -> i32 {
+    detail.session.max(detail.log_session).saturating_add(1)
+}
+
 fn target(detail: &ContainerDetail) -> Target {
     Target {
         id: detail.id.to_string(),
@@ -130,15 +139,19 @@ fn header(detail: &mut ContainerDetail, container: Option<&Container>) {
     }
 }
 
-/// Updates the header after the lists changed; the list is empty while the engine is stopped,
-/// which does not mean the container is gone.
-pub fn sync(app: &AppWindow, view: &ResourceView<'_>) {
+/// Updates the header after the lists changed. The list is empty while the engine is stopped,
+/// which does not mean the container is gone; `removed` holds the containers the engine
+/// reported removed in this change.
+pub fn sync(app: &AppWindow, view: &ResourceView<'_>, removed: &[String]) {
     let mut detail = app.get_container_detail();
     if !detail.open || detail.status == DetailStatus::EngineStopped {
         return;
     }
     let container = view.containers.get(&detail.id);
-    if container.is_none() && view.containers.is_empty() {
+    if container.is_none()
+        && view.containers.is_empty()
+        && !removed.iter().any(|id| detail.id == *id)
+    {
         return;
     }
     let before = detail.clone();
@@ -163,12 +176,12 @@ fn clear_models(app: &AppWindow) {
 }
 
 pub fn open(app: &AppWindow, requests: &Requests, container: &Container, tab: i32) {
-    let previous = app.get_container_detail();
-    let number = previous.session.saturating_add(1);
+    let number = next_number(&app.get_container_detail());
     clear_models(app);
     let mut detail = ContainerDetail {
         open: true,
         session: number,
+        log_session: number,
         id: container.id.as_str().into(),
         status: DetailStatus::Loading,
         ..ContainerDetail::default()
@@ -245,16 +258,12 @@ fn engine_running(app: &AppWindow) -> bool {
     app.get_engine().phase == EnginePhase::Running
 }
 
+/// Only the log is read again; the inspect result and the stats still belong to the view.
 fn reload_logs(app: &AppWindow, requests: &Requests, since: LogSince) {
     let mut detail = app.get_container_detail();
-    detail.session = detail.session.saturating_add(1);
-    let files = app.global::<ui::FileState>();
-    if files.get_busy() {
-        files.set_busy(false);
-        files.set_note("Refresh to check for changes.".into());
-    }
+    detail.log_session = next_number(&detail);
     detail.log_note = "".into();
-    let number = session(&detail);
+    let number = log_session(&detail);
     app.set_container_detail(detail);
     with_logs(app, |logs| {
         logs.clear();
@@ -475,20 +484,22 @@ fn inspected(app: &AppWindow, detail: &mut ContainerDetail, inspect: &ContainerI
     with_inspect(app, |rows| rows.set(json));
 }
 
-fn update_session(update: &DetailUpdate) -> u64 {
+fn current(detail: &ContainerDetail, update: &DetailUpdate) -> bool {
     match update {
+        DetailUpdate::Logs { session, .. } | DetailUpdate::LogsEnded { session, .. } => {
+            *session == log_session(detail)
+        }
         DetailUpdate::Inspected { session, .. }
-        | DetailUpdate::Logs { session, .. }
-        | DetailUpdate::LogsEnded { session, .. }
         | DetailUpdate::Stats { session, .. }
-        | DetailUpdate::EngineStopped { session } => *session,
+        | DetailUpdate::EngineStopped { session } => *session == self::session(detail),
     }
 }
 
-/// Applies what the detail service reported, unless it belongs to a view already left.
+/// Applies what the detail service reported, unless it belongs to a view or a log query
+/// already left.
 pub fn apply(app: &AppWindow, update: DetailUpdate) {
     let mut detail = app.get_container_detail();
-    if !detail.open || update_session(&update) != session(&detail) {
+    if !detail.open || !current(&detail, &update) {
         return;
     }
     match update {

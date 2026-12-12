@@ -392,6 +392,14 @@ async fn since_is_measured_on_the_engine_clock() {
                 h.recorder.take().last(),
                 Some(DetailUpdate::Logs { session: 2, .. }),
             ));
+            h.signal(SignalKind::Stopped).await;
+            assert!(
+                h.recorder
+                    .take()
+                    .iter()
+                    .any(|update| matches!(update, DetailUpdate::Inspected { session: 1, .. })),
+                "the inspect result keeps the view's session",
+            );
         })
         .await;
 }
