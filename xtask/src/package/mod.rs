@@ -2,6 +2,7 @@ mod alpine;
 mod crates;
 mod notices;
 mod rtf;
+mod sbom;
 mod stage;
 mod third_party;
 mod validate;
@@ -173,6 +174,10 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
 
     let size = fs::metadata(&msi)?.len();
     let sha256 = sha256_file(&msi)?;
+    let inventory = msi.with_extension("cdx.json");
+    let bom = sbom::render(&notices, args.arch, &sha256, &staged)?;
+    fs::write(&inventory, serde_json::to_vec_pretty(&bom)?)
+        .with_context(|| format!("cannot write {}", inventory.display()))?;
     let checksum = msi.with_extension("msi.sha256");
     let file_name = msi
         .file_name()
@@ -184,6 +189,7 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
     println!("msi       {}", msi.display());
     println!("size      {:.1} MB ({size} bytes)", size as f64 / 1e6);
     println!("sha256    {sha256}");
+    println!("sbom      {}", inventory.display());
     println!("unsigned  SmartScreen will warn until the code signing of GH-56 exists");
     Ok(())
 }

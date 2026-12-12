@@ -28,7 +28,18 @@ to accept the same-account authority above or narrow it before public distributi
 | Root agent | [ADR-011](adr/011-transport.md) separates control and Docker streams. [Data handshake tests](../crates/wisp-agent/src/data_preamble.rs) cover token checks. | Verify host peer restrictions, per-start credentials, stream limits, fallback behavior, and cleanup on disconnect for both transports. No secret material in traces. |
 | Migration and diagnostics | [Migration notes](../crates/wisp-migrate/src/notes.rs) describe credential helpers. [Settings tests](../crates/wisp-migrate/src/settings.rs) cover proxy credentials. [Bundle tests](../crates/wisp-doctor/src/bundle.rs) check redacted output. | Use synthetic values in Docker config, [credential stores](https://docs.docker.com/reference/cli/docker/login/), proxy settings and errors. Check success, failure and cancellation. No auth values or helper output in previews, logs or exported archives. Review the archive before sharing. |
 | Updates and signing | The [owner decision](https://github.com/arellak/Wisp/issues/56) permits unsigned private builds. [GH-60](https://github.com/arellak/Wisp/issues/60) tracks SHA256 verification and recovery. | Pending updater implementation. Check digest mismatch before execution, compatibility, failed health checks and recovery with user data intact. Review publisher authentication and [rollback protection](https://theupdateframework.io/docs/security/) before public release. Signing remains required for any future SYSTEM broker. |
-| Supply chain | Pins for [CLI](../cli/versions.toml), [distro](../distro/versions.toml) and [installer tooling](../installer/versions.toml), plus [Cargo policy](../deny.toml). | Reconcile every shipped file with its source and SHA256 for each architecture. Attach the release's `cargo deny check` results and a software bill of materials covering Rust, the Linux packages, engine, CLI and plugins. Both artifacts are pending. |
+| Supply chain | Pins for [CLI](../cli/versions.toml), [distro](../distro/versions.toml) and [installer tooling](../installer/versions.toml), plus [Cargo policy](../deny.toml). | Reconcile every shipped file with its source and SHA256 for each architecture. Attach the release's `cargo deny check` results and a software bill of materials covering Rust, the Linux packages, engine, CLI and plugins. Candidate evidence is pending. See [release inventory](#release-inventory). |
+
+## Release inventory
+
+`cargo xtask package` writes a [CycloneDX 1.6 JSON](https://cyclonedx.org/docs/1.6/json/)
+file named `Wisp-<version>-<arch>.cdx.json` next to the MSI. Match the top-level
+application hash to the MSI and compare the file hashes with an administrative
+extraction. The component list reuses the notice inputs for bundled programs, the
+Alpine package database and the Rust runtime dependency graph for both targets.
+The distro archive is hashed as one staged file. Packages inside it are inventoried
+by name and version. The inventory does not enumerate transitive Go modules inside
+upstream binaries. Regenerate it if the MSI changes after packaging.
 
 ## Checks to record on the candidate
 
