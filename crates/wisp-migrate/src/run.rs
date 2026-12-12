@@ -62,6 +62,18 @@ pub enum SkipReason {
     Container(ContainerSkip),
 }
 
+impl SkipReason {
+    /// The target has the item already, so skipping it leaves nothing undone.
+    pub fn is_on_target(&self) -> bool {
+        matches!(
+            self,
+            Self::Image(ImageSkip::OnTarget)
+                | Self::Volume(VolumeSkip::AlreadyMigrated)
+                | Self::Container(ContainerSkip::Recreated { .. }),
+        )
+    }
+}
+
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -141,6 +153,16 @@ impl Report {
         self.items
             .iter()
             .filter(|item| matches!(item.outcome, Outcome::Failed { .. }))
+            .count()
+    }
+
+    /// Items left alone because something on the target stood in the way.
+    pub fn skipped(&self) -> usize {
+        self.items
+            .iter()
+            .filter(
+                |item| matches!(&item.outcome, Outcome::Skipped { reason } if !reason.is_on_target()),
+            )
             .count()
     }
 }

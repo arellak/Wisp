@@ -77,6 +77,13 @@ pub fn install_dir(paths: &Paths, distro: &DistroName) -> Result<PathBuf, MoveEr
     resolve_install_dir(paths, distro, false)
 }
 
+/// The folder of the engine's disk, for checks that only need its drive. `wisp disk move` can
+/// put it on another drive than the data directory; a move that cannot be verified counts as
+/// not made.
+pub fn disk_dir(paths: &Paths, distro: &DistroName) -> PathBuf {
+    install_dir(paths, distro).unwrap_or_else(|_| paths.distro_dir())
+}
+
 /// Only the daemon holds the instance lock and may finalize a recovered move. A future
 /// purge can then leave the engine unregistered without making recovery ambiguous.
 pub(super) fn resolve_install_dir(
@@ -212,5 +219,19 @@ mod tests {
             write_atomic(&path, text.as_bytes()).unwrap();
             assert!(install_dir(&paths, &distro).is_err());
         }
+    }
+
+    #[test]
+    fn the_disk_dir_follows_a_finished_move() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::under(home.path().join("c"), PathBuf::new());
+        let distro = DistroName::new("wisp-test-disk-dir").unwrap();
+        assert_eq!(disk_dir(&paths, &distro), paths.distro_dir());
+        let moved = home.path().join("d").join("wisp");
+        fs::create_dir_all(paths.state_dir()).unwrap();
+        write_atomic(&record(&paths, &distro), moved.to_str().unwrap().as_bytes()).unwrap();
+        assert_eq!(disk_dir(&paths, &distro), moved);
+        write_atomic(&record(&paths, &distro), b"relative").unwrap();
+        assert_eq!(disk_dir(&paths, &distro), paths.distro_dir());
     }
 }

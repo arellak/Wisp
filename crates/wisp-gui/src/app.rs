@@ -551,13 +551,14 @@ fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
 }
 
 fn start_migration(app: &AppWindow, options: &Options, endpoint: &Endpoint) {
-    let migration_options = match MigrationOptions::new(&options.paths, &options.docker_pipe) {
-        Ok(migration_options) => migration_options,
-        Err(error) => {
-            warn!(error = %error, "the Docker Desktop migration is not available");
-            return;
-        }
-    };
+    let migration_options =
+        match MigrationOptions::new(&options.paths, &options.distro, &options.docker_pipe) {
+            Ok(migration_options) => migration_options,
+            Err(error) => {
+                warn!(error = %error, "the Docker Desktop migration is not available");
+                return;
+            }
+        };
     let wizard = migration::SharedWizard::default();
     let sink = migration::sink(app, wizard.clone());
     match migration_service::spawn(migration_options, endpoint.clone(), sink) {

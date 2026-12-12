@@ -29,12 +29,13 @@ use wisp_migrate::{
     endpoint::DESKTOP_LINUX_ENGINE,
     inventory::Inventory,
     notes::{self, ClientConfig, Note},
-    plan::{ImageAction, Scope},
-    run::{ItemKind, Outcome, new_run_id},
+    plan::{ContainerAction, ImageAction, Scope},
+    run::{ItemKind, ItemReport, Outcome, SkipReason, new_run_id},
     settings::{ConfigKey, SettingsPlan},
     stall::STALL_TIMEOUT,
     state::ItemStatus,
 };
+use wisp_platform::wsl::{self, DistroName};
 
 /// Byte counts reach the window at most this often.
 const BYTES_INTERVAL_MS: u64 = 100;
@@ -43,30 +44,45 @@ const BYTES_INTERVAL_MS: u64 = 100;
 pub struct MigrationOptions {
     pub source: Host,
     pub target: Host,
-    /// Wisp's data directory, which holds the state file and decides the drive for the space
-    /// check.
-    pub data_dir: PathBuf,
+    /// Wisp's directories; the data directory holds the state file.
+    pub paths: Paths,
+    /// The engine's distro, whose disk's drive the space check reads.
+    pub distro: DistroName,
     pub desktop: DesktopDirs,
     /// The docker CLI's config directory; `None` finds it as docker does.
     pub docker_config_dir: Option<PathBuf>,
     /// How long a source stream may send nothing before its item fails.
     pub stall_timeout: Duration,
+    /// Free bytes on the drive of a path.
+    pub free_bytes: fn(&Path) -> Option<u64>,
 }
 
 impl MigrationOptions {
-    pub fn new(paths: &Paths, docker_pipe: &str) -> Result<Self, MigrateError> {
+    pub fn new(
+        paths: &Paths,
+        distro: &DistroName,
+        docker_pipe: &str,
+    ) -> Result<Self, MigrateError> {
         Ok(Self {
             source: DESKTOP_LINUX_ENGINE.parse()?,
             target: Host::named_pipe(docker_pipe),
-            data_dir: paths.data_dir.clone(),
+            paths: paths.clone(),
+            distro: distro.clone(),
             desktop: DesktopDirs::from_env(),
             docker_config_dir: None,
             stall_timeout: STALL_TIMEOUT,
+            free_bytes: wisp_platform::disk::free_bytes,
         })
     }
 
     fn state_file(&self) -> StateFile {
-        StateFile::in_data_dir(&self.data_dir)
+        StateFile::in_data_dir(&self.paths.data_dir)
+    }
+
+    /// Read again for every check: `wisp disk move` can put the disk on another drive while
+    /// the window is open (GH-187).
+    fn free_bytes(&self) -> Option<u64> {
+        (self.free_bytes)(&wsl::disk_dir(&self.paths, &self.distro))
     }
 
     fn docker_config_dir(&self) -> Result<PathBuf, ContextError> {
@@ -107,15 +123,37 @@ pub struct Choices {
 
 impl Choices {
     /// Picked names count as explicit, as `--image` and `--volume` do, so a dangling image,
-    /// an anonymous volume or a volume in use is copied once the user ticks it.
+    /// an anonymous volume or a volume in use is copied once the user ticks it. A volume in
+    /// use is copied only if ticked itself, not because a ticked container needs it (GH-186).
     pub fn selection(&self) -> Selection {
         Selection {
             images: Scope::Only(self.images.clone()),
             volumes: Scope::Only(self.volumes.clone()),
             containers: Scope::Only(self.containers.clone()),
-            include_in_use: true,
+            in_use: Scope::Only(self.volumes.clone()),
             ..Selection::default()
         }
+    }
+
+    /// Ticked containers the plan cannot recreate, such as one whose volume in use is not
+    /// ticked; the run reports them as skipped instead of leaving them out unseen.
+    fn held_back(&self, plan: &Plan) -> Vec<ItemReport> {
+        plan.containers
+            .iter()
+            .filter(|item| self.containers.contains(&item.container.name))
+            .filter_map(|item| match &item.action {
+                ContainerAction::Skip { reason } => {
+                    Some((item, SkipReason::Container(reason.clone())))
+                }
+                ContainerAction::Recreate { .. } => None,
+            })
+            .filter(|(_, reason)| !reason.is_on_target())
+            .map(|(item, reason)| ItemReport {
+                kind: ItemKind::Container,
+                name: item.container.name.clone(),
+                outcome: Outcome::Skipped { reason },
+            })
+            .collect()
     }
 }
 
@@ -215,6 +253,24 @@ pub struct Finish {
     pub settings: Option<SettingsResult>,
     pub credentials: Option<Result<CredentialSwitch, ContextError>>,
     pub notes: Vec<Note>,
+}
+
+impl Finish {
+    pub fn settings_failed(&self) -> bool {
+        matches!(self.settings, Some(SettingsResult::Failed(_)))
+    }
+
+    pub fn credentials_failed(&self) -> bool {
+        matches!(self.credentials, Some(Err(_)))
+    }
+
+    /// Something the user picked did not reach Wisp, so a retry may still bring it.
+    pub fn incomplete(&self) -> bool {
+        self.report.failed() > 0
+            || self.report.skipped() > 0
+            || self.settings_failed()
+            || self.credentials_failed()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -336,13 +392,6 @@ async fn inventory(host: &Host) -> Result<Inventory, MigrateError> {
     Engine::connect(host)?.inventory().await
 }
 
-fn free_space(data_dir: &Path) -> Option<u64> {
-    let existing = data_dir.ancestors().find(|dir| dir.exists())?;
-    wisp_platform::disk::drive_space(existing)
-        .ok()
-        .map(|space| space.free_bytes)
-}
-
 fn settings_work(settings: &SettingsPlan) -> bool {
     !settings.daemon.is_empty() || settings.resources.apply
 }
@@ -422,7 +471,7 @@ impl<C: WispConfig> Service<C> {
             notes: notes::notes(&plan, &self.options.client_config()),
             plan,
             settings: self.options.desktop.settings_plan(),
-            free_bytes: free_space(&self.options.data_dir),
+            free_bytes: self.options.free_bytes(),
             installation,
             credentials: self
                 .options
@@ -489,14 +538,28 @@ impl<C: WispConfig> Service<C> {
         )?;
         let space = Space {
             needed_bytes: plan.bytes_to_copy(),
-            free_bytes: free_space(&self.options.data_dir),
+            free_bytes: self.options.free_bytes(),
         };
         if !space.is_enough() {
             return Err(RunError::NoSpace {
                 needed: space.needed_bytes,
             });
         }
-        self.send(MigrationUpdate::Running(work_items(&plan)));
+        let held_back = choices.held_back(&plan);
+        let mut work = work_items(&plan);
+        work.extend(held_back.iter().map(|item| WorkItem {
+            kind: item.kind,
+            name: item.name.clone(),
+            expected_bytes: None,
+        }));
+        self.send(MigrationUpdate::Running(work));
+        for item in &held_back {
+            self.send(MigrationUpdate::Progress(ItemProgress::Finished {
+                kind: item.kind,
+                name: item.name.clone(),
+                outcome: item.outcome.clone(),
+            }));
+        }
         let mut migration = Migration {
             source: &source,
             target: &target,
@@ -510,9 +573,10 @@ impl<C: WispConfig> Service<C> {
             started: Instant::now(),
             last_bytes_ms: AtomicU64::new(0),
         };
-        let report = migration
+        let mut report = migration
             .execute(&plan, &|progress| observer.observe(progress))
             .await?;
+        report.items.extend(held_back);
         let settings = if choices.settings {
             self.apply_settings().await
         } else {

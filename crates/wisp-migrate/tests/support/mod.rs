@@ -200,6 +200,8 @@ pub struct EngineState {
     pub stall: Vec<String>,
     /// User-defined networks, besides the built-in ones.
     pub networks: Vec<String>,
+    /// What `/system/df` reports per volume; without any it is not answered.
+    pub volume_sizes: BTreeMap<String, u64>,
     clock: u64,
 }
 
@@ -526,7 +528,15 @@ fn route(
             StatusCode::OK,
             json!({"ApiVersion": state.api_version, "Arch": "amd64", "Os": "linux", "Version": "24.0.7"}),
         ),
-        (Method::GET, ["system", "df"]) => not_found("endpoint"),
+        (Method::GET, ["system", "df"]) if state.volume_sizes.is_empty() => not_found("endpoint"),
+        (Method::GET, ["system", "df"]) => {
+            let volumes: Vec<Value> = state
+                .volume_sizes
+                .iter()
+                .map(|(name, size)| json!({"Name": name, "UsageData": {"Size": size, "RefCount": 1}}))
+                .collect();
+            reply(StatusCode::OK, json!({"Volumes": volumes}))
+        }
         (Method::GET, ["images", "json"]) => {
             let label = label_filter(query);
             let images: Vec<Value> = state

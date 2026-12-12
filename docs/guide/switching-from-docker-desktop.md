@@ -7,7 +7,7 @@
 - **Do not update Docker Desktop before migrating.** Newer versions convert their storage on update and can switch to the containerd image store, which hides the images you already have.
 - **Start Docker Desktop**, with Linux containers. Wisp reads from its running engine on `npipe:////./pipe/dockerDesktopLinuxEngine`.
 - **Install Wisp** ([Getting started](getting-started.md)). `wisp migrate` starts Wisp's engine itself if it is stopped.
-- **Check free space.** The copy goes into Wisp's engine disk under `%LOCALAPPDATA%\Wisp`. The plan shows how much space it needs, and the run refuses to start when the drive has too little.
+- **Check free space.** The copy goes into Wisp's engine disk, under `%LOCALAPPDATA%\Wisp` unless `wisp disk move` put it elsewhere. The plan shows how much space it needs, and the run refuses to start when the drive that holds the disk has too little.
 - **Pause heavy work.** Both engines share one WSL VM. In one real run, Docker Desktop stopped answering during a large copy, most likely from memory pressure. A re-run finished the rest (see [Resume after a failure](#resume-after-a-failure)).
 
 ## See the plan first

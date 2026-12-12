@@ -27,6 +27,8 @@ pub struct ReviewItem {
     pub tone: StatusTone,
     pub selectable: bool,
     pub selected: bool,
+    /// The containers, by key, whose ticking copies this unticked volume as well.
+    pub follows: Vec<String>,
 }
 
 impl ReviewItem {
@@ -60,6 +62,7 @@ pub fn image_items(plan: &Plan) -> Vec<ReviewItem> {
                 tone: StatusTone::Neutral,
                 selectable: true,
                 selected: true,
+                follows: Vec::new(),
             };
             match &item.action {
                 ImageAction::Copy => {}
@@ -95,11 +98,13 @@ pub fn volume_items(plan: &Plan) -> Vec<ReviewItem> {
                 tone: StatusTone::Neutral,
                 selectable: true,
                 selected: true,
+                follows: Vec::new(),
             };
             match &item.action {
                 VolumeAction::Copy if volume.is_anonymous() && !item.used_by.is_empty() => {
                     row.selected = false;
                     row.reason = text::volume_used_by(&item.used_by);
+                    row.follows.clone_from(&item.used_by);
                 }
                 VolumeAction::Copy => {}
                 VolumeAction::Replace { resume: true } => {
@@ -148,6 +153,7 @@ pub fn container_items(plan: &Plan) -> Vec<ReviewItem> {
                 tone: StatusTone::Neutral,
                 selectable: true,
                 selected: false,
+                follows: Vec::new(),
             };
             match &item.action {
                 ContainerAction::Recreate { name, warnings, .. } => {
@@ -291,6 +297,24 @@ impl Wizard {
             .filter(|item| item.selected)
     }
 
+    /// Unticked volumes the run copies all the same, for the ticked containers that keep
+    /// their data in them (GH-170, GH-186).
+    fn implied(&self) -> impl Iterator<Item = &ReviewItem> {
+        let containers: Vec<&str> = self
+            .containers
+            .iter()
+            .filter(|item| item.selected)
+            .map(|item| item.key.as_str())
+            .collect();
+        self.volumes.iter().filter(move |item| {
+            !item.selected
+                && item
+                    .follows
+                    .iter()
+                    .any(|container| containers.contains(&container.as_str()))
+        })
+    }
+
     pub fn choices(&self) -> Choices {
         let keys = |items: &[ReviewItem]| {
             items
@@ -310,7 +334,11 @@ impl Wizard {
 
     pub fn space(&self) -> Space {
         Space {
-            needed_bytes: self.selected().filter_map(|item| item.bytes).sum(),
+            needed_bytes: self
+                .selected()
+                .chain(self.implied())
+                .filter_map(|item| item.bytes)
+                .sum(),
             free_bytes: self.free_bytes,
         }
     }
@@ -336,7 +364,22 @@ impl Wizard {
             ItemKind::Container => &self.containers,
         };
         let selected = items.iter().filter(|item| item.selected).count();
-        format!("{selected} of {} selected", items.len())
+        let implied = match kind {
+            ItemKind::Volume => self.implied().count(),
+            _ => 0,
+        };
+        match implied {
+            0 => format!("{selected} of {} selected", items.len()),
+            _ => format!(
+                "{selected} of {} selected, {implied} more with {}",
+                items.len(),
+                if implied == 1 {
+                    "its container"
+                } else {
+                    "their containers"
+                },
+            ),
+        }
     }
 
     pub fn running(&mut self, work: Vec<WorkItem>) {

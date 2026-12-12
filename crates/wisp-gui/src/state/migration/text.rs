@@ -3,7 +3,7 @@
 
 use wisp_engine::context::{ContextError, CredentialSwitch, SaveOutcome};
 use wisp_migrate::{
-    MigrateError, Plan, Space,
+    MigrateError, Plan, Report, Space,
     containers::{ContainerSkip, ContainerWarning},
     desktop::Installation,
     notes::Note,
@@ -152,6 +152,10 @@ pub fn container_skip(reason: &ContainerSkip) -> String {
              {name} on Wisp (its volumes stay) and check again.",
             volumes.join(", "),
         ),
+        ContainerSkip::ImageConflict { image, id } => format!(
+            "Wisp's {image} is another image than the one it was created from ({id}). Copy \
+             that image to Wisp first.",
+        ),
         ContainerSkip::VolumeNotReady { volume } => {
             format!("Its volume {volume} did not reach Wisp. Start the migration again.")
         }
@@ -192,7 +196,11 @@ pub fn outcome(outcome: &Outcome) -> (&'static str, String, StatusTone) {
                 SkipReason::Volume(reason) => volume_skip(reason),
                 SkipReason::Container(reason) => container_skip(reason),
             },
-            StatusTone::Neutral,
+            if reason.is_on_target() {
+                StatusTone::Neutral
+            } else {
+                StatusTone::Warning
+            },
         ),
         Outcome::Failed { error } => ("Failed", error.clone(), StatusTone::Danger),
     }
@@ -212,19 +220,22 @@ pub fn space(space: Space, has_work: bool) -> MigrationSummary {
             "Not enough disk space",
             format!(
                 "The migration writes up to {needed} plus headroom, but the drive that holds \
-                 Wisp's data has only {} free. Free some space or pick fewer items.",
+                 the engine disk has only {} free. Free some space or pick fewer items.",
                 size(free),
             ),
             StatusTone::Danger,
         ),
         Some(free) => summary(
             format!("Writes up to {needed}"),
-            format!("{} free on the drive that holds Wisp's data.", size(free)),
+            format!(
+                "{} free on the drive that holds the engine disk.",
+                size(free),
+            ),
             StatusTone::Info,
         ),
         None => summary(
             format!("Writes up to {needed}"),
-            "The free space of the drive that holds Wisp's data is unknown.",
+            "The free space of the drive that holds the engine disk is unknown.",
             StatusTone::Info,
         ),
     }
@@ -598,58 +609,116 @@ pub fn found_without_engine(unavailable: &Unavailable) -> Vec<KeyValue> {
     }
 }
 
-pub fn finished(finish: &Finish) -> MigrationSummary {
-    let report = &finish.report;
-    let failed = report.failed();
-    if failed > 0 {
-        let noun = if failed == 1 { "item" } else { "items" };
-        return summary(
-            format!("{failed} {noun} failed"),
-            "Docker Desktop's data is unchanged. Make sure Docker Desktop still runs, then \
-             retry: finished items are skipped and the failed ones copied again.",
-            StatusTone::Danger,
-        );
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
     }
+}
+
+/// What reached Wisp, as one sentence without its full stop; `None` when nothing did.
+fn copied(report: &Report) -> Option<String> {
     let (images, volumes) = (report.images, report.volumes);
     let created = report
         .items
         .iter()
         .filter(|item| matches!(item.outcome, Outcome::Created { .. }))
         .count();
-    if report
+    let tagged = report
         .items
         .iter()
-        .all(|item| matches!(item.outcome, Outcome::Skipped { .. }))
-    {
+        .any(|item| matches!(item.outcome, Outcome::Tagged { .. }));
+    if images.items + volumes.items + created == 0 && !tagged {
+        return None;
+    }
+    Some(format!(
+        "Copied {} ({}) and {} ({}){}",
+        count(images.items, "image"),
+        size(images.bytes),
+        count(volumes.items, "volume"),
+        size(volumes.bytes),
+        if created > 0 {
+            format!(", and created {}, stopped", count(created, "container"))
+        } else {
+            String::new()
+        },
+    ))
+}
+
+/// Every selected operation counts: items, settings and the credential helper (GH-188).
+pub fn finished(finish: &Finish) -> MigrationSummary {
+    let report = &finish.report;
+    let mut problems = Vec::new();
+    if finish.settings_failed() {
+        problems.push("Docker Desktop's settings did not reach Wisp; the settings list says why.");
+    }
+    if finish.credentials_failed() {
+        problems.push("config.json still names Docker Desktop's credential helper.");
+    }
+    let failed = report.failed();
+    if failed > 0 {
+        let mut detail = "Docker Desktop's data is unchanged. Make sure Docker Desktop still \
+                          runs, then retry: finished items are skipped and the failed ones \
+                          copied again."
+            .to_owned();
+        for problem in &problems {
+            detail.push(' ');
+            detail.push_str(problem);
+        }
         return summary(
+            format!("{} failed", count(failed, "item")),
+            detail,
+            StatusTone::Danger,
+        );
+    }
+    let done = copied(report).map_or_else(
+        || "Nothing was copied.".to_owned(),
+        |copied| format!("{copied}."),
+    );
+    if !problems.is_empty() {
+        let title = match (finish.settings_failed(), finish.credentials_failed()) {
+            (true, true) => "Settings and logins were not migrated",
+            (true, false) => "Settings were not applied",
+            _ => "Logins were not switched",
+        };
+        return summary(
+            title,
+            format!(
+                "{done} {} Retry tries again; copied items are not copied twice.",
+                problems.join(" "),
+            ),
+            StatusTone::Danger,
+        );
+    }
+    let skipped = report.skipped();
+    if skipped > 0 {
+        return summary(
+            format!("{} skipped", count(skipped, "item")),
+            format!(
+                "{done} Wisp did not take the skipped ones; their rows say why. Retry once that \
+                 is fixed.",
+            ),
+            StatusTone::Warning,
+        );
+    }
+    match copied(report) {
+        Some(copied) => summary(
+            "Migration complete",
+            format!("{copied}. Docker Desktop still holds all its data."),
+            StatusTone::Success,
+        ),
+        None if finish.settings.is_some() || finish.credentials.is_some() => summary(
+            "Migration complete",
+            "The settings you picked are on Wisp; no image or volume needed copying.",
+            StatusTone::Success,
+        ),
+        None => summary(
             "Migration complete",
             "Nothing needed copying; Wisp has everything you picked.",
             StatusTone::Success,
-        );
-    }
-    let count = |n: usize, noun: &str| {
-        if n == 1 {
-            format!("1 {noun}")
-        } else {
-            format!("{n} {noun}s")
-        }
-    };
-    summary(
-        "Migration complete",
-        format!(
-            "Copied {} ({}) and {} ({}){}. Docker Desktop still holds all its data.",
-            count(images.items, "image"),
-            size(images.bytes),
-            count(volumes.items, "volume"),
-            size(volumes.bytes),
-            if created > 0 {
-                format!(", and created {}, stopped", count(created, "container"))
-            } else {
-                String::new()
-            },
         ),
-        StatusTone::Success,
-    )
+    }
 }
 
 pub fn run_failed(error: &RunError) -> MigrationSummary {
