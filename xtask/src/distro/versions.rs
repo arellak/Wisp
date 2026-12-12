@@ -147,6 +147,52 @@ mod tests {
         assert!(arm.moby.bundle.url.contains("/aarch64/"));
     }
 
+    fn check_arm64_archive(path: &Path, mut wanted: Vec<String>) -> anyhow::Result<()> {
+        use std::{fs::File, io::Read};
+        let reader = flate2::read::GzDecoder::new(File::open(path)?);
+        for entry in tar::Archive::new(reader).entries()? {
+            let mut entry = entry?;
+            let name = entry.path()?.to_string_lossy().replace('\\', "/");
+            let name = name.strip_prefix("./").unwrap_or(&name);
+            let Some(index) = wanted.iter().position(|w| w == name) else {
+                continue;
+            };
+            let mut header = [0; 20];
+            entry.read_exact(&mut header)?;
+            ensure!(
+                &header[..6] == b"\x7fELF\x02\x01" && header[18..] == [0xb7, 0],
+                "{name} is not a little-endian AArch64 ELF64 binary"
+            );
+            eprintln!("AArch64: {name}");
+            wanted.swap_remove(index);
+        }
+        ensure!(
+            wanted.is_empty(),
+            "missing binaries in {}: {wanted:?}",
+            path.display()
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "downloads the pinned ARM64 minirootfs and Moby archives without running them"]
+    fn arm64_archive_machines() -> anyhow::Result<()> {
+        use crate::{arch::Arch, download::fetch};
+        let root = workspace_root();
+        let arm = Versions::for_arch(&root, Arch::Arm64)?;
+        let cache = Arch::Arm64.dir(root.join(".cache")).join("downloads");
+        let alpine = fetch(&arm.alpine.minirootfs, &cache)?;
+        check_arm64_archive(&alpine, vec!["bin/busybox".to_owned()])?;
+        let engine = fetch(&arm.moby.bundle, &cache)?;
+        let binaries = arm
+            .moby
+            .binaries
+            .iter()
+            .map(|name| format!("docker/{name}"))
+            .collect();
+        check_arm64_archive(&engine, binaries)
+    }
+
     #[test]
     fn repository_versions_file_is_valid() {
         let versions = Versions::load(&workspace_root().join("distro/versions.toml")).unwrap();
