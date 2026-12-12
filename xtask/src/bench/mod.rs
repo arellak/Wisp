@@ -43,11 +43,21 @@ pub enum Target {
     DockerDesktop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Scenarios {
+    All,
+    /// Only the idle and the engine-running scenarios (Wisp)
+    EngineIdle,
+}
+
 #[derive(Debug, Args)]
 pub struct BenchArgs {
     /// The product to measure
     #[arg(long, value_enum)]
     target: Target,
+    /// The scenarios to run
+    #[arg(long, value_enum, default_value_t = Scenarios::All)]
+    scenario: Scenarios,
     /// Runs of each scenario; the report gives the median run
     #[arg(long, default_value_t = 3)]
     runs: usize,
@@ -270,6 +280,7 @@ fn measure_wisp(
     workloads: &Workloads,
     suffix: &str,
     runs: usize,
+    scenarios: Scenarios,
 ) -> anyhow::Result<Measured> {
     let mut session = wisp::WispSession::start(paths, suffix)?;
     let prepared = wisp::prepare(&mut session, sampler, workloads)?;
@@ -281,6 +292,7 @@ fn measure_wisp(
             clock,
             workloads,
             run,
+            scenarios,
         )?);
     }
     Ok(Measured {
@@ -323,6 +335,10 @@ fn measure_desktop(
 pub fn run(args: BenchArgs) -> anyhow::Result<()> {
     ensure!(cfg!(windows), "bench requires Windows and WSL 2");
     ensure!(args.runs > 0, "--runs must be at least 1");
+    ensure!(
+        args.target == Target::Wisp || args.scenario == Scenarios::All,
+        "--scenario engine-idle needs --target wisp",
+    );
     ctrlc::set_handler(|| {
         if !INTERRUPTED.swap(true, Ordering::SeqCst) {
             eprintln!("\ninterrupted, cleaning up");
@@ -360,7 +376,15 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
         warm_starts: args.warm_starts,
     };
     let measured = match args.target {
-        Target::Wisp => measure_wisp(&paths, &sampler, &clock, &workloads, &suffix, args.runs),
+        Target::Wisp => measure_wisp(
+            &paths,
+            &sampler,
+            &clock,
+            &workloads,
+            &suffix,
+            args.runs,
+            args.scenario,
+        ),
         Target::DockerDesktop => measure_desktop(
             &paths,
             &args.desktop_pipe,

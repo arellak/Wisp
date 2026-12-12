@@ -64,7 +64,7 @@ Limits apply at once to a running engine. They only affect Wisp's engine, not yo
 
 Linux keeps freed memory as page cache. Wisp gives the engine's cache back to Windows (`resources.reclaim`):
 
-- `gentle` (default): 60 s after the last pull, build, image load or prune, if no request came since.
+- `gentle` (default): once 60 s after the engine starts, and 60 s after the last pull, build, image load or prune, if no request came since.
 - `aggressive`: as `gentle`, plus every 5 minutes while more than 256 MiB could be freed.
 - `off`: never.
 

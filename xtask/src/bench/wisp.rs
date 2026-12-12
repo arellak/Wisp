@@ -12,7 +12,7 @@ use anyhow::{Context, bail, ensure};
 use wisp_platform::vm_memory::ProcessHandle;
 
 use super::{
-    Clock, Paths,
+    Clock, Paths, Scenarios,
     docker::{Docker, SHORT, checked, run_limited},
     parse::{self, DistroState},
     report::{Extras, Scenario, ScenarioRun},
@@ -338,6 +338,7 @@ pub fn run_once(
     clock: &Clock,
     workloads: &Workloads,
     run: usize,
+    scenarios: Scenarios,
 ) -> anyhow::Result<Vec<ScenarioRun>> {
     let d = clock.durations;
     let mut results = Vec::new();
@@ -383,6 +384,10 @@ pub fn run_once(
             ..Extras::default()
         },
     );
+    if scenarios == Scenarios::EngineIdle {
+        session.stop_engine()?;
+        return Ok(results);
+    }
 
     println!("==> run {run}: compose stack");
     workloads.compose_up(&session.docker)?;

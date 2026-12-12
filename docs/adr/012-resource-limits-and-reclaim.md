@@ -41,6 +41,7 @@ Findings on WSL 3.0.5, kernel 6.18:
 **Budget and stability**
 
 - [M] Engine idle with 0 containers uses 182 MB in its cgroup before reclaim and about 130 MB after. The `vmmemWSL` delta is about 110–135 MB. That is within the ADR-009 limit of ≤ 200 MB.
+- [M] #157, Docker 29.10.2: a freshly started engine sat at 237 MiB until reclaimed: 26 MiB anon, 92 MiB mapped binaries and 114 MiB of unmapped cache, most likely readahead of the same binaries [I]. A start-up `light` reclaim brings it to 128–164 MiB ([benchmarks](../benchmarks.md)).
 - [M] When Windows ran low on commit, the VM kernel panicked with a machine check and every distro died. So a VM that grows to its full default size (50 % of host RAM) is a stability risk, not only a RAM cost.
 
 ## Decision
@@ -95,16 +96,16 @@ OOM events come from the `oom_kill` counter in `/wisp/memory.events`. The agent 
 
 The agent's `Reclaim { mode }` has two modes:
 
-- **`light`**: write `"<file − file_mapped − 64 MiB> swappiness=0"` to `/wisp/memory.reclaim`, and only if that amount is over 128 MiB. Treat `EAGAIN` as success.
+- **`light`**: write `"<file − file_mapped − 32 MiB> swappiness=0"` to `/wisp/memory.reclaim`, and only if that amount is over 32 MiB. Treat `EAGAIN` as success. Amended by #157: the first version kept 64 MiB and skipped less than 128 MiB, so it never freed the about 114 MiB of unmapped cache an engine start reads in [M].
 - **`full`**: `light`, then `echo 1 > /proc/sys/vm/compact_memory`. Amended by #39: compaction is VM-wide, and on WSL the VM runs the user's other distros, so an agent on the stdio carrier (WSL) refuses `full` with `unsupported` and wispd never asks for it. `full` stays for an own VM (ADR-013), where the VM is Wisp's alone.
 
 `drop_caches` is not used: it is VM-wide and evicts other distros' cache, and in our tests it worked no better.
 
 Policy in wispd (`resources.reclaim = off|gentle|aggressive`, default `gentle`):
 
-- **`gentle`**: run `light` 60 s after the last pull, build, load or prune with no API activity.
+- **`gentle`**: run `light` 60 s after the last pull, build, load or prune with no API activity, and once 60 s after the engine is ready with no API activity (#157).
 - **`aggressive`**: as `gentle`, plus `light` every 5 min while reclaimable file cache is over 256 MiB, plus `full` when idle shutdown is skipped because containers still run (own VM only, see above).
-- **Never during heavy I/O**: no reclaim while a pull, build (including BuildKit sessions), image load, save, push, commit, export, archive copy or prune is in flight. Each needs at least 192 MiB of reclaimable cache (`light` keeps 64 MiB and skips less than 128 MiB). [#39]
+- **Never during heavy I/O**: no reclaim while a pull, build (including BuildKit sessions), image load, save, push, commit, export, archive copy or prune is in flight. Each needs at least 64 MiB of reclaimable cache (`light` keeps 32 MiB and skips less than 32 MiB). [#39, #157]
 - **Rate limits**: at most one `light` per 60 s and one `full` per 10 min.
 - **Logging**: each run logs `memory.current` before and after, and the `vmmemWSL` working set 10 s later.
 

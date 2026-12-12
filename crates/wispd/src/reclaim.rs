@@ -17,11 +17,13 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
 pub const PERIODIC: Duration = Duration::from_secs(5 * 60);
 /// `aggressive`'s periodic reclaim needs at least this much reclaimable cache.
 pub const PERIODIC_THRESHOLD: u64 = 256 * 1024 * 1024;
-/// The agent keeps 64 MiB and skips requests under 128 MiB, so less than this frees nothing.
-pub const WORTHWHILE: u64 = 192 * 1024 * 1024;
+/// The agent keeps 32 MiB and skips requests under 32 MiB, so less than this frees nothing.
+pub const WORTHWHILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
+    /// The engine started and the API has been quiet since: the cache its start read in.
+    AfterStart,
     /// A pull, build, load or prune ended and the API has been quiet since.
     AfterHeavy,
     /// `aggressive`: the cache grew again while containers kept running.
@@ -37,13 +39,24 @@ pub struct Snapshot {
     pub reclaimable: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ReclaimScheduler {
     last_run: Option<Instant>,
     handled_heavy: Option<Instant>,
+    /// When the engine became ready, until its start-up reclaim is decided.
+    ready: Option<Instant>,
 }
 
 impl ReclaimScheduler {
+    /// One scheduler per engine run.
+    pub fn new(ready: Instant) -> Self {
+        Self {
+            last_run: None,
+            handled_heavy: None,
+            ready: Some(ready),
+        }
+    }
+
     /// Decides whether to reclaim now. A `Some` counts as a run for the rate limit.
     pub fn decide(&mut self, mode: ReclaimMode, snapshot: &Snapshot) -> Option<Trigger> {
         if mode == ReclaimMode::Off {
@@ -66,9 +79,16 @@ impl ReclaimScheduler {
         let pending_heavy = usage
             .last_heavy
             .filter(|&at| self.handled_heavy != Some(at));
+        let start_due = self
+            .ready
+            .is_some_and(|at| now.saturating_duration_since(at) >= QUIET);
         let trigger = if pending_heavy.is_some() {
             self.handled_heavy = pending_heavy;
+            self.ready = None;
             (reclaimable >= WORTHWHILE).then_some(Trigger::AfterHeavy)
+        } else if start_due {
+            self.ready = None;
+            (reclaimable >= WORTHWHILE).then_some(Trigger::AfterStart)
         } else if mode == ReclaimMode::Aggressive
             && reclaimable >= PERIODIC_THRESHOLD
             && self
@@ -158,7 +178,7 @@ mod tests {
     #[test]
     fn gentle_reclaims_once_60s_after_a_pull_or_build() {
         let mut clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         clock.heavy_ended(100);
         let runs = run(
             &mut scheduler,
@@ -171,9 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn nothing_happens_without_a_pull_or_build_in_gentle_mode() {
+    fn gentle_gives_the_start_up_cache_back_once_60s_after_the_start() {
         let clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         let runs = run(
             &mut scheduler,
             ReclaimMode::Gentle,
@@ -181,13 +201,91 @@ mod tests {
             every_10s(0, 3600),
             2048 * MIB,
         );
-        assert!(runs.is_empty(), "{runs:?}");
+        assert_eq!(runs, [(60, Trigger::AfterStart)]);
+    }
+
+    #[test]
+    fn api_activity_after_the_start_postpones_the_start_up_reclaim() {
+        let mut clock = Clock::new();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
+        clock.request(45);
+        let runs = run(
+            &mut scheduler,
+            ReclaimMode::Gentle,
+            &clock,
+            every_10s(0, 600),
+            300 * MIB,
+        );
+        assert_eq!(runs, [(110, Trigger::AfterStart)]);
+    }
+
+    #[test]
+    fn a_pull_after_the_start_replaces_the_start_up_reclaim() {
+        let mut clock = Clock::new();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
+        clock.heavy_ended(30);
+        let runs = run(
+            &mut scheduler,
+            ReclaimMode::Gentle,
+            &clock,
+            every_10s(0, 3600),
+            800 * MIB,
+        );
+        assert_eq!(runs, [(90, Trigger::AfterHeavy)]);
+    }
+
+    #[test]
+    fn the_start_up_reclaim_waits_for_a_pull_in_flight() {
+        let mut clock = Clock::new();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
+        clock.request(20);
+        clock.usage.heavy = 1;
+        let during = run(
+            &mut scheduler,
+            ReclaimMode::Gentle,
+            &clock,
+            every_10s(20, 600),
+            800 * MIB,
+        );
+        assert!(during.is_empty(), "{during:?}");
+        clock.usage.heavy = 0;
+        clock.heavy_ended(600);
+        let runs = run(
+            &mut scheduler,
+            ReclaimMode::Gentle,
+            &clock,
+            every_10s(600, 3600),
+            800 * MIB,
+        );
+        assert_eq!(runs, [(660, Trigger::AfterHeavy)]);
+    }
+
+    #[test]
+    fn a_small_start_up_cache_is_left_alone_and_not_retried() {
+        let clock = Clock::new();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
+        let small = run(
+            &mut scheduler,
+            ReclaimMode::Gentle,
+            &clock,
+            every_10s(0, 100),
+            WORTHWHILE - 1,
+        );
+        assert!(small.is_empty(), "{small:?}");
+        let later = run(
+            &mut scheduler,
+            ReclaimMode::Gentle,
+            &clock,
+            every_10s(110, 3600),
+            2048 * MIB,
+        );
+        assert!(later.is_empty(), "{later:?}");
     }
 
     #[test]
     fn api_activity_postpones_the_reclaim() {
         let mut clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         clock.heavy_ended(100);
         assert!(
             run(
@@ -213,7 +311,7 @@ mod tests {
     #[test]
     fn never_during_a_pull_or_build() {
         let mut clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         clock.heavy_ended(10);
         clock.usage.heavy = 1;
         for mode in [ReclaimMode::Gentle, ReclaimMode::Aggressive] {
@@ -241,7 +339,7 @@ mod tests {
     #[test]
     fn small_caches_are_left_alone() {
         let mut clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         clock.heavy_ended(0);
         let runs = run(
             &mut scheduler,
@@ -256,7 +354,7 @@ mod tests {
     #[test]
     fn off_never_reclaims() {
         let mut clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         clock.heavy_ended(0);
         let runs = run(
             &mut scheduler,
@@ -271,7 +369,7 @@ mod tests {
     #[test]
     fn aggressive_also_reclaims_every_5_minutes_while_cache_builds_up() {
         let clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         let runs = run(
             &mut scheduler,
             ReclaimMode::Aggressive,
@@ -282,7 +380,7 @@ mod tests {
         assert_eq!(
             runs,
             [
-                (60, Trigger::Periodic),
+                (60, Trigger::AfterStart),
                 (360, Trigger::Periodic),
                 (660, Trigger::Periodic),
             ],
@@ -300,7 +398,7 @@ mod tests {
     #[test]
     fn each_build_gets_its_own_reclaim() {
         let mut clock = Clock::new();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(clock.at(0));
         clock.heavy_ended(0);
         assert_eq!(
             scheduler.decide(ReclaimMode::Gentle, &clock.snapshot(60, 800 * MIB)),

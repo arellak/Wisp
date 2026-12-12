@@ -239,7 +239,7 @@ impl<H: EngineHost> ResourceMonitor<H> {
         let mut applied = None;
         self.apply(control, &resources, &mut applied).await;
         let mut oom = OomWatch::default();
-        let mut scheduler = ReclaimScheduler::default();
+        let mut scheduler = ReclaimScheduler::new(Instant::now());
         loop {
             tokio::select! {
                 () = sleep(STATS_POLL) => {}
@@ -642,7 +642,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_quiet_engine_gives_the_cache_of_a_pull_back() {
+    async fn a_quiet_engine_gives_the_cache_of_its_start_and_of_a_pull_back() {
         let engine = FakeEngine::running();
         engine.control.stats.lock().unwrap().memory.file = GIB / 2;
         let activity = Arc::new(Activity::default());
@@ -659,17 +659,23 @@ pub(crate) mod tests {
             .with_working_set(|| Some(3 * GIB))
             .run(),
         );
+        sleep(Duration::from_secs(55)).await;
+        assert_eq!(reclaims(&engine.control), 0, "60 s after the start");
+        sleep(Duration::from_secs(20)).await;
+        assert_eq!(reclaims(&engine.control), 1, "the start-up cache");
         sleep(Duration::from_secs(300)).await;
-        assert_eq!(reclaims(&engine.control), 0, "no pull or build yet");
+        assert_eq!(reclaims(&engine.control), 1, "no pull or build yet");
 
+        *engine.control.stats.lock().unwrap() = stats(0);
+        engine.control.stats.lock().unwrap().memory.file = GIB / 2;
         let pull = activity.enter(RequestKind::Heavy).await;
         sleep(Duration::from_secs(300)).await;
-        assert_eq!(reclaims(&engine.control), 0, "never during a pull");
+        assert_eq!(reclaims(&engine.control), 1, "never during a pull");
         drop(pull);
         sleep(Duration::from_secs(55)).await;
-        assert_eq!(reclaims(&engine.control), 0, "60 s of quiet first");
+        assert_eq!(reclaims(&engine.control), 1, "60 s of quiet first");
         sleep(Duration::from_secs(20)).await;
-        assert_eq!(reclaims(&engine.control), 1);
+        assert_eq!(reclaims(&engine.control), 2);
         let record = state.last_reclaim().unwrap();
         assert_eq!(record.memory_before, GIB);
         assert_eq!(record.reclaimed(), GIB / 2);
@@ -684,7 +690,7 @@ pub(crate) mod tests {
         config.send_modify(|c| c.resources.reclaim = wisp_core::config::ReclaimMode::Off);
         drop(activity.enter(RequestKind::Heavy).await);
         sleep(Duration::from_secs(600)).await;
-        assert_eq!(reclaims(&engine.control), 1, "reclaim = off");
+        assert_eq!(reclaims(&engine.control), 2, "reclaim = off");
         task.abort();
     }
 

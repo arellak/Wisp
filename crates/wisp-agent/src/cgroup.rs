@@ -19,8 +19,8 @@ pub const COMPACT_MEMORY: &str = "/proc/sys/vm/compact_memory";
 
 const MIB: u64 = 1024 * 1024;
 const ENGINE_MEMORY_LOW: u64 = 64 * MIB;
-const RECLAIM_KEEP: u64 = 64 * MIB;
-const RECLAIM_MIN: u64 = 128 * MIB;
+const RECLAIM_KEEP: u64 = 32 * MIB;
+const RECLAIM_MIN: u64 = 32 * MIB;
 const CPU_PERIOD_USEC: u64 = 100_000;
 const EAGAIN: i32 = 11;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -306,7 +306,7 @@ pub fn own_cgroup(proc_self_cgroup: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Unmapped page cache minus 64 MiB, or 0 when that is not worth more than 128 MiB.
+/// Unmapped page cache minus 32 MiB, or 0 when that is not worth more than 32 MiB.
 pub fn light_reclaim_request(file: u64, file_mapped: u64) -> u64 {
     let request = file
         .saturating_sub(file_mapped)
@@ -468,7 +468,7 @@ mod tests {
             ("memory.swap.max", "1073741824"),
             ("containers/memory.high", "1073741824"),
             ("cpu.max", "150000 100000"),
-            ("memory.reclaim", "469762048 swappiness=0"),
+            ("memory.reclaim", "503316480 swappiness=0"),
         ] {
             assert_eq!(
                 fs::read_to_string(wisp.join(file)).unwrap(),
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(cgroups.cpu_stats().unwrap().nr_throttled, 2);
 
         let report = cgroups.reclaim(ReclaimMode::Full).unwrap();
-        assert_eq!(report.requested_bytes, 943718400 - 104857600 - 64 * MIB);
+        assert_eq!(report.requested_bytes, 943718400 - 104857600 - 32 * MIB);
         assert_eq!(
             fs::read_to_string(wisp.join("memory.reclaim")).unwrap(),
             format!("{} swappiness=0", report.requested_bytes),
@@ -529,7 +529,12 @@ mod tests {
     fn light_reclaim_skips_small_caches() {
         assert_eq!(light_reclaim_request(150 * MIB, 93 * MIB), 0);
         assert_eq!(light_reclaim_request(MIB, 2 * MIB), 0);
-        assert_eq!(light_reclaim_request(1000 * MIB, 100 * MIB), 836 * MIB);
+        assert_eq!(light_reclaim_request(1000 * MIB, 100 * MIB), 868 * MIB);
+    }
+
+    #[test]
+    fn light_reclaim_frees_the_cache_an_engine_start_reads_in() {
+        assert_eq!(light_reclaim_request(206 * MIB, 92 * MIB), 82 * MIB);
     }
 
     #[test]
