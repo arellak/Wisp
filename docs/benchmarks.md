@@ -1,22 +1,24 @@
 # Benchmarks: Wisp vs Docker Desktop
 
-Measured with `cargo xtask bench` ([#42](https://github.com/arellak/Wisp/issues/42)) against the budgets of [ADR-009](adr/009-resource-budget.md). MiB is 2^20 bytes; ADR-009's "MB" budgets are compared as written (1 MB = 10^6 bytes), so 200 MB is 190.7 MiB.
+The original comparison uses `cargo xtask bench` ([#42](https://github.com/arellak/Wisp/issues/42)) and the budgets in [ADR-009](adr/009-resource-budget.md). MiB is 2^20 bytes. The budgets use decimal MB (1 MB = 10^6 bytes), so 200 MB is 190.7 MiB.
 
-Status (2026-12-12): Wisp is measured, three runs per scenario. The engine-running row was measured again after the start-up reclaim of [#157](https://github.com/arellak/Wisp/issues/157) (`--scenario engine-idle`); the other rows are from the first run ([#42](https://github.com/arellak/Wisp/issues/42)). Docker Desktop was measured later the same day, after the owner restarted it, with `cargo xtask bench --target docker-desktop` (three runs; see [Docker Desktop](#docker-desktop)). Both products ran on the same machine, but not at the same time. The warm start was split into phases and measured before and after [#158](https://github.com/arellak/Wisp/issues/158)'s changes with the warm-start test, not the benchmark ([Warm start phases](#warm-start-phases)).
+On 2026-12-12 we measured three runs per scenario on the same PC, with Wisp and [Docker Desktop](#docker-desktop) measured in separate sessions. We repeated the engine-idle measurement after [#157](https://github.com/arellak/Wisp/issues/157). After [#158](https://github.com/arellak/Wisp/issues/158), the benchmark warm start improved from 2.94 s to 2.80 s. A separate [warm start test](#warm-start-phases) breaks down the startup phases on an empty engine.
+
+The [running commands](#commands-with-the-engine-running), [startup experiments](#startup-experiments-with-the-installed-msi) and [isolated WSL memory](#wsl-memory-with-no-other-distribution) sections report additional measurements from the installed MSI. Each section gives its own sample count.
 
 ## Results against the ADR-009 budgets
 
-Medians of three runs. ✅ within budget, ❌ missed, – not measured.
+Medians of three runs. ✅ means within budget and ❌ means the target was missed. “Not measured” means the benchmark collected no timing or memory figure. “N/A” means the Wisp-specific operation does not apply to Docker Desktop.
 
 | ADR-009 state | Budget | Wisp (measured) | | Docker Desktop |
 |---|---|---|---|---|
 | wispd idle, engine stopped | ≤ 15 MB private WS, ~0 % CPU, 0 MB VM memory | `wispd.exe` 6.5 MiB (6.8 MB), 0.00 % CPU; distro stopped, so 0 MB in the VM | ✅ | host processes 235.7 MiB, 0.05 % CPU; its engine keeps running in the VM (`vmmemWSL` 1068 MiB) |
 | Engine running, 0 containers, after 5 min | ≤ 200 MB in the VM attributable to the distro | engine cgroup 160.0 MiB (168 MB), whole distro cgroup 202.4 MiB (212 MB); `vmmemWSL` delta 176.8 MiB (185 MB). Host side 13.3 MiB (`wispd` 6.8 + the agent's `wsl.exe`, `conhost.exe`, `wslhost.exe` 6.4). Before #157: engine 235.9 MiB (247 MB) | ✅ | same as the idle row: its engine never stops |
 | GUI window open / closed | ≤ 60 MB / 0 MB | `wisp-gui.exe` 11.2 MiB (11.7 MB), 0.02 % CPU; after it exits, 0 | ✅ | not measured |
-| `wisp` CLI | short-lived, ≤ 10 MB | `wisp status --json`: peak working set 8.1 MiB (8.5 MB), private working set at most 0.9 MiB | ✅ | n/a |
+| `wisp` CLI | short-lived, ≤ 10 MB | `wisp status --json`: peak working set 8.1 MiB (8.5 MB), private working set at most 0.9 MiB | ✅ | N/A (Wisp CLI) |
 | Cold start (VM not running) → `docker ps` | ≤ 4 s | 5.55 s (runs: 5.55, 5.60, 4.78 s; measured by hand after `wsl --shutdown` with the owner's approval, see [Caveats](#caveats)), [#168](https://github.com/arellak/Wisp/issues/168) | ❌ | not measured: the benchmark never restarts Docker Desktop |
-| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.80 s with the benchmark after [#158](https://github.com/arellak/Wisp/issues/158)'s changes (runs: 2.83, 2.80, 2.78 s, measured 2026-12-12); 2.94 s before them (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s). An empty engine in its own network namespace: 2.19 s before [#158](https://github.com/arellak/Wisp/issues/158)'s changes, 2.09 s after ([Warm start phases](#warm-start-phases)); 2.02 s with iptables and 1.53 s with the opt-in nftables firewall backend ([#191](https://github.com/arellak/Wisp/issues/191), [Warm start per firewall backend](#warm-start-per-firewall-backend)) | ❌ | n/a |
-| Idle shutdown after the last container stops | default 5 min | the distro stopped 303 s after the last API call in all three runs | ✅ | – |
+| Warm start (VM up, distro stopped) → `docker ps` | ≤ 1.5 s | 2.80 s with the benchmark after [#158](https://github.com/arellak/Wisp/issues/158)'s changes (runs: 2.83, 2.80, 2.78 s, measured 2026-12-12); 2.94 s before them (runs: 2.86, 2.94, 3.02 s; single starts 2.78–3.88 s). An empty engine in its own network namespace: 2.19 s before [#158](https://github.com/arellak/Wisp/issues/158)'s changes, 2.09 s after ([Warm start phases](#warm-start-phases)); 2.02 s with iptables and 1.53 s with the opt-in nftables firewall backend ([#191](https://github.com/arellak/Wisp/issues/191), [Warm start per firewall backend](#warm-start-per-firewall-backend)) | ❌ | not measured (the benchmark leaves Docker Desktop running) |
+| Idle shutdown after the last container stops | default 5 min | the distro stopped 303 s after the last API call in all three runs | ✅ | N/A (the tested version kept its engine running) |
 
 The first start, which imports the distro from the bundled tarball, took 8.0 s.
 
@@ -102,6 +104,76 @@ The nftables backend saves about 0.47 s of dockerd's setup and about 0.5 s of th
 
 The benchmark's warm start ran dockerd in the network namespace that all WSL distros share and with the benchmark's images, networks and build cache. Repeated after the changes above, its median went from 2.94 s to 2.80 s (iptables backend, the default).
 
+## Commands with the engine running
+
+With the engine already running, `docker ps` took **125 ms** at the median. Starting a new container from a local image, printing `OK` and removing it took **499 ms**. Both timings include the Windows CLI process. The [startup benchmarks](#results-against-the-adr-009-budgets) also include starting the engine.
+
+| Command | Samples | Median | p95 |
+|---|---:|---:|---:|
+| `wisp status --json` | 30 | 51 ms | 68 ms |
+| `docker ps` | 30 | 125 ms | 195 ms |
+| `docker image ls` | 30 | 121 ms | 197 ms |
+| `docker network ls` | 30 | 123 ms | 169 ms |
+| `docker volume ls` | 30 | 122 ms | 156 ms |
+| `docker inspect <local-tag>` | 30 | 125 ms | 158 ms |
+| `docker run --rm --pull=never --network none <local-tag> /bin/echo OK` | 15 | 499 ms | 530 ms |
+
+These [#219](https://github.com/arellak/Wisp/issues/219) measurements and the two startup experiments below used the installed Wisp 0.1.0 MSI on the [same PC](#machine) on 2026-12-12. Its bundled distro was 0.1.1 at `a31e3389df47`, with Moby 29.10.2. Each experiment used a disposable distro, a temporary `WISP_HOME`, dedicated pipes, an empty `DOCKER_CONFIG`, a 2 GiB engine cap and an isolated network namespace (`unshare -n`). There were no new Docker Desktop runs.
+
+For the running-engine test, the regular Wisp distro was the only other active distro. The test engine used iptables with idle shutdown disabled. We imported the cached, checksum-verified [Alpine 3.25.0 x86-64 minirootfs](../distro/versions.toml) once with `docker import`. The test engine had zero containers before and after the measurements.
+
+After one untimed call per query, we ran the first six commands sequentially for 30 cycles, rotating the starting command by one each cycle. We then ran the container command once to prime it and 15 more times for timing. A monotonic clock measured each process from launch to successful exit with output captured. We checked the output of every call. Times are rounded to the nearest millisecond. The nearest-rank p95 is the 29th of 30 sorted samples, or the slowest of 15 for the container command.
+
+## Startup experiments with the installed MSI
+
+### Restoring saved networks
+
+We kept one local image and zero containers throughout [the bridge experiment](https://github.com/arellak/Wisp/issues/158#issuecomment-7659344254). For each firewall backend, we varied the number of extra bridge networks from 0 to 1, 4 and 8, then back to 4, 1 and 0. Docker’s three built-in networks stayed in place. Each warm start followed a one-second pause with the distro stopped and VM running. The table shows medians in milliseconds over four starts per cell. The time between Docker’s `Loading containers: start` and `done` messages is part of the total `docker ps` time.
+
+| Extra bridges | iptables load | nftables load | iptables total | nftables total |
+|---:|---:|---:|---:|---:|
+| 0 | 748 | 253 | 2087 | 1574 |
+| 1 | 780 | 278.5 | 2183 | 1556 |
+| 4 | 900.5 | 391 | 2175 | 1626 |
+| 8 | 1160.5 | 523.5 | 2474 | 1812 |
+
+Eight saved bridges added 412.5 ms to the median loading phase with the default iptables backend and 270.5 ms with [opt-in nftables](config.md#firewall-backend). In separate, untimed runs, the number of external firewall commands rose from 186 to 338 with iptables and from 9 to 17 with nftables, excluding version checks. The counts alone cannot tell us how much time those commands took.
+
+### Paired cold and warm starts
+
+In [three pairs](https://github.com/arellak/Wisp/issues/168#issuecomment-7659320071) we used iptables and an empty engine. For each cold start we waited for WSL to exit naturally and checked that no distro or `vmmem` process was running. We excluded this wait. For the warm partner we stopped only the test engine and waited one second, verifying that the distro had stopped and the VM was still up.
+
+| Median over three starts | Cold | Warm |
+|---|---:|---:|
+| Start in wispd → WSL process launched | 74 ms | 75 ms |
+| Start in wispd → agent connected | 3626 ms | 737 ms |
+| Distro init → agent wrapper, measured in Linux | 950 ms | 410 ms |
+| Windows CLI launch → successful `docker ps` exit | 5.334 s | 2.216 s |
+
+The intervals overlap. We measured the guest interval from PID 1’s start tick to the uptime recorded just before launching the agent. Within each pair, the cold start added 3021, 2705 and 2555 ms to the time until the agent connected. Of those delays, 610, 440 and 300 ms fell in the guest init interval. The median paired differences (2705 and 440 ms) differ from the differences between the table’s medians. These isolated runs used a different workload from the original 5.55 s and 2.94 s results.
+
+## WSL memory with no other distribution
+
+What does Windows see when Wisp is the only reason WSL is running? On this PC, the whole VM used **1,230.1 MiB** with the empty engine running. Stopping the distro reduced its private working set by **373.8 MiB** at the median. WSL kept the VM alive briefly with no distros running. The `vmmemWSL` process then exited on its own in all three runs.
+
+| Run | VM running (MiB) | VM after stop (MiB) | Decrease (MiB) | Engine cgroup (MiB) | Distro cgroup (MiB) |
+|---|---:|---:|---:|---:|---:|
+| 1 | 1,235.062 | 861.262 | 373.800 | 192.21 | 318.27 |
+| 2 | 1,227.875 | 858.387 | 369.488 | 191.27 | 317.60 |
+| 3 | 1,230.066 | 832.953 | 397.113 | 191.91 | 318.04 |
+
+We used the [installed MSI setup](#commands-with-the-engine-running), iptables and a primed empty engine. Before each cold `docker ps` we waited for natural VM exit and checked that no distro or VM process was running. We checked the list of running distros before and after each window. Only the test distro ran during the first window. None ran during the second.
+
+1. Wait 65 seconds after the command succeeds. Sample `vmmemWSL` private working set once a second for 30 seconds using `K32GetProcessMemoryInfo` and `PROCESS_MEMORY_COUNTERS_EX2`.
+2. Read `memory.current` once for both the engine and distro in the same WSL call. Run `wisp stop`, wait five seconds and sample the same Windows process for another 30 seconds.
+3. Take the median of each window. Subtract within each run before taking the median decrease.
+
+The VM includes WSL overhead and cached memory. The post-stop window captures a transient state. The Linux readings overlap with the VM and each other, and come from about 95 seconds after startup. Use the original five-minute engine measurement for ADR-009.
+
+### Measurement files
+
+The raw data for the additional experiments covers [CLI queries](benchmarks/commands.csv), [container runs](benchmarks/containers.csv), [saved bridges](benchmarks/bridges.csv), [firewall command counts](benchmarks/firewall.csv), [cold and warm pairs](benchmarks/boot.csv) and [WSL memory samples](benchmarks/wsl.csv). Timing columns use milliseconds. Each memory column starts at sample 1 of its own window.
+
 ## All scenarios (Wisp)
 
 `a / b` is median / peak over the window. Memory in MiB, CPU in % of all 12 logical processors. "Distro cgroup" is the root of the test distro's cgroup namespace; "Engine cgroup" is its `/wisp` subtree. VHDX is the allocated size of the distro's disk.
@@ -161,13 +233,13 @@ Notes:
 - AMD Ryzen 5 3600 (6 cores, 12 logical processors), 32 GiB RAM, Windows 11 Pro 10.0.26300.
 - WSL 3.0.5.0, kernel 6.18.58.1-1, default `.wslconfig` (not read or changed by the benchmark).
 - Engine in the test distro: Docker Engine 29.10.2 from `wisp-distro-0.1.1`. Docker CLI 29.10.2 with the bundled compose and buildx.
-- Docker Desktop 4.26.1.131620, running throughout (its two distros run in the same VM). During the Wisp runs its engine was unreachable; it was restarted for its own runs.
+- Docker Desktop 4.26.1.131620 ran throughout the original memory scenarios. Its engine was unreachable during the original Wisp runs and was restarted for its own runs.
 - Load: the benchmark waited 22 min for other builds to finish; none ran during the measurement. Other agents may have used the machine otherwise. The #157 re-measure waited its 15 min (`--wait-minutes 15`) and ran with three other `cargo` processes still running; it used a distro tarball built from the #157 agent.
 
 ## Caveats
 
-- **Shared VM.** Docker Desktop's distros ran in the same WSL VM all the time, so `vmmemWSL` was about 0.85–1.0 GiB before Wisp started anything, and the VM floor "with no other distro running" that ADR-013 asks for could not be measured. The `vmmemWSL` deltas include whatever Docker Desktop did in between.
-- **Cold start** was measured by hand, not by `cargo xtask bench`, at 130192a with the release build and the distro built from that commit. Each run: `wisp stop`, `wsl --shutdown`, wait until no `vmmem` process is left and no distro runs (Docker Desktop did not restart its distros), then time `docker ps` against wispd's pipe. The agent reported dockerd ready 1.36–1.81 s after its config; the rest is VM boot, distro start and the agent handshake. It was not measured again after #158's changes, because that needs `wsl --shutdown`. On a cold VM the host's file cache does not hold the engine's disk either, so the prefetch should save more than the 0.1 s of a warm start, and the cold log showed the `--validate` gate (340–475 ms) holding dockerd back after containerd was ready (263–543 ms); an estimated 0.1–0.3 s, which leaves the cold start at about 5.2–5.4 s.
+- **Shared VM.** During the original memory runs, Docker Desktop's distros shared the VM. Its `vmmemWSL` process already used about 0.85–1.0 GiB and the deltas include Docker Desktop activity. The [isolated follow-up](#wsl-memory-with-no-other-distribution) measures the whole VM with Wisp alone.
+- **Cold start.** The original 5.55 s median came from manual timings at `130192a`. The owner approved a global WSL shutdown for that series. A cold measurement requires a stopped VM, which can also happen naturally after all distros exit. The [paired follow-up](#paired-cold-and-warm-starts) used natural exit and verified the VM state before timing `docker ps`. If another distro stays active, skip the cold sample.
 - **Durations.** The scenarios use the issue's durations (5 min engine, 10 min compose, 5 min idle after the build). The idle scenario is 60 s; the engine and build-idle results are their last 60 s.
 - **Idle shutdown** is off (`engine.idle_timeout = 0`) except after the build, so that the engine stays up for the 5-minute scenario. The engine therefore ran with a non-default setting in scenarios 2, 3 and 6; the setting does not change its memory.
 - **GUI close** is simulated by ending `wisp-gui.exe`; the 0 MB row only shows that nothing of it stays behind.
@@ -203,7 +275,7 @@ All WSL distros run in one utility VM, so `vmmemWSL` contains Docker Desktop's d
 | 4 build + idle | `docker build` of a 1 GiB random layer plus a gzip pass; then 5 min idle, result = the last 60 s. Idle shutdown is set to the default 5 min here and the time to the distro stopping is recorded | same, no idle shutdown |
 | 5 warm start | `wisp stop` (VM stays up because other distros run), then the time of the first `docker ps`, 5 per run | not measured: Docker Desktop is never restarted by the benchmark |
 | 6 GUI | `wisp-gui --page dashboard` with the engine running; 15 s settle, 60 s; then the process is ended and the tree is sampled again | not measured: the benchmark does not open Docker Desktop's window. Its UI processes run in the background anyway and are part of row 1 |
-| CLI | `wisp status --json`, its private and peak working set read every 2 ms while it runs, 5 per run | – |
+| CLI | `wisp status --json`, its private and peak working set read every 2 ms while it runs, 5 per run | N/A (Wisp CLI) |
 
 Everything the benchmark creates is named `wisp-bench-*` (compose project, volumes, network, build tag) and removed by exact name; on Docker Desktop, pulled images are removed only if the engine did not have them before, and build cache records are removed by their IDs. Wisp runs from a release `wispd` in a disposable `wisp-test-bench-*` distro with its own `WISP_HOME`, pipes and `DOCKER_CONFIG`; the distro is unregistered at the end, also on failure.
 
