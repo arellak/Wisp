@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { ButtonKind } from "../types.slint";
 import { Button } from "../components/button.slint";
 import { BuildList } from "../components/build-list.slint";
+import { ManageBuilderDialog } from "../components/manage-builder-dialog.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { LogView } from "../components/log-view.slint";
 import { Notice } from "../components/notice.slint";
@@ -12,6 +13,7 @@ import { BuildState } from "../globals/build-state.slint";
 
 export component BuildsPage inherits Rectangle {
     in property <bool> running;
+    property <bool> manage;
     callback start-engine();
     property <bool> confirm;
     property <bool> choose;
@@ -23,6 +25,7 @@ export component BuildsPage inherits Rectangle {
         root.choose = false;
         root.trace = false;
         if root.running { BuildState.refresh(); }
+        root.manage = false;
     }
     VerticalLayout {
         padding: Theme.space-xl;
@@ -64,6 +67,11 @@ export component BuildsPage inherits Rectangle {
                     horizontal-stretch: 1;
                     overflow: elide;
                     vertical-alignment: center;
+                }
+                Button {
+                    text: "Manage builders…";
+                    enabled: !BuildState.busy;
+                    clicked => { root.manage = true; }
                 }
                 Button {
                     text: "Prune cache";
@@ -147,5 +155,10 @@ export component BuildsPage inherits Rectangle {
             BuildState.prune();
         }
         cancelled => { root.confirm = false; }
+    }
+    if root.running && root.manage: ManageBuilderDialog {
+        width: parent.width;
+        height: parent.height;
+        closed => { root.manage = false; }
     }
 }

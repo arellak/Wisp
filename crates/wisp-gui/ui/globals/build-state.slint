@@ -19,6 +19,9 @@ export global BuildState {
     in property <string> note;
     in property <bool> busy;
     callback refresh();
+    callback create-builder(string);
+    callback stop-builder(string);
+    callback remove-builder(string);
     callback inspect(string);
     callback prune();
 }

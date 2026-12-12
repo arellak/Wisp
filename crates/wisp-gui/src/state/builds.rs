@@ -1,3 +1,4 @@
+use crate::services::builds::BuilderAction;
 use crate::{
     services::{
         Command,
@@ -15,6 +16,7 @@ use tokio::sync::{
 };
 
 enum Request {
+    Manage(BuilderAction, String),
     Refresh,
     Inspect(String),
     Builder(bool),
@@ -30,6 +32,7 @@ pub(crate) struct Job {
 }
 
 enum Reply {
+    Managed(String),
     Overview(Result<Vec<Record>, String>, Result<String, String>),
     Display {
         id: String,
@@ -71,6 +74,16 @@ pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
     let state = app.global::<BuildState>();
     let refresh = send.clone();
     state.on_refresh(move || refresh(Request::Refresh));
+    let create = send.clone();
+    state.on_create_builder(move |name| {
+        create(Request::Manage(BuilderAction::Create, name.to_string()))
+    });
+    let stop = send.clone();
+    state.on_stop_builder(move |name| stop(Request::Manage(BuilderAction::Stop, name.to_string())));
+    let remove = send.clone();
+    state.on_remove_builder(move |name| {
+        remove(Request::Manage(BuilderAction::Remove, name.to_string()))
+    });
     let inspect = send.clone();
     state.on_inspect(move |id| inspect(Request::Inspect(id.to_string())));
     let (weak, select) = (app.as_weak(), send.clone());
@@ -109,6 +122,11 @@ fn show(app: &AppWindow, result: Result<Reply, String>) {
     let state = app.global::<BuildState>();
     state.set_busy(false);
     match result {
+        Ok(Reply::Managed(message)) => {
+            state.set_rows(ModelRc::default());
+            state.set_cache("Refresh to update".into());
+            state.set_note(message.into());
+        }
         Err(error) => state.set_note(error.into()),
         Ok(Reply::Saved) => state.set_note("Trace saved.".into()),
         Ok(Reply::Display { id, title, text }) => {
@@ -220,6 +238,9 @@ pub(crate) async fn run(
                     }
                 }
                 Request::Refresh => {}
+                Request::Manage(action, name) => {
+                    return client.manage(action, &name).await.map(Reply::Managed);
+                }
             }
             Ok(Reply::Overview(
                 client.history().await,
