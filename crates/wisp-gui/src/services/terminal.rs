@@ -99,15 +99,19 @@ impl TerminalLauncher {
     }
 
     pub fn plan(&self, target: &Target) -> Launch {
+        self.console(&target.name, self.exec_args(target))
+    }
+
+    fn console(&self, title: &str, command: Vec<OsString>) -> Launch {
         match &self.windows_terminal {
             Some(wt) => {
                 let mut args: Vec<OsString> = vec![
                     "new-tab".into(),
                     "--title".into(),
-                    format!("{} (Wisp)", target.name).into(),
+                    format!("{title} (Wisp)").into(),
                     self.docker.clone().into(),
                 ];
-                args.extend(self.exec_args(target));
+                args.extend(command);
                 Launch {
                     program: wt.clone(),
                     args,
@@ -116,10 +120,47 @@ impl TerminalLauncher {
             }
             None => Launch {
                 program: self.docker.clone(),
-                args: self.exec_args(target),
+                args: command,
                 new_console: true,
             },
         }
+    }
+
+    fn toolbox_plan(&self, id: &str, image: &str) -> io::Result<Launch> {
+        let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid(id) || !image.strip_prefix("sha256:").is_some_and(valid) {
+            return Err(io::Error::other(
+                "Cannot verify the container or toolbox image ID.",
+            ));
+        }
+        let command = [
+            "--host",
+            &self.host,
+            "run",
+            "--rm",
+            "--pull=never",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user=65534:65534",
+            "--pids-limit=64",
+            "--memory=64m",
+            "--no-healthcheck",
+            &format!("--network=container:{id}"),
+            "--entrypoint=/bin/sh",
+            "-it",
+            image,
+            "-i",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        Ok(self.console(&format!("Toolbox for {}", &id[..12]), command))
+    }
+
+    pub(crate) fn toolbox(&self, id: &str, image: &str) -> io::Result<()> {
+        spawn(&self.toolbox_plan(id, image)?)
+            .map_err(|_| io::Error::other("Cannot open a terminal for the toolbox."))
     }
 
     pub fn launch(&self, target: &Target) -> Result<(), TerminalError> {
@@ -175,6 +216,32 @@ mod tests {
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn toolbox_uses_only_the_selected_network_and_an_existing_disposable_image() {
+        let terminal = launcher(None);
+        let id = "b".repeat(64);
+        let image = format!("sha256:{}", "a".repeat(64));
+        let command = args(&terminal.toolbox_plan(&id, &image).unwrap());
+        assert!(command.contains(&format!("--network=container:{id}")));
+        assert!(command.contains(&image));
+        for arg in [
+            "--rm",
+            "--pull=never",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--user=65534:65534",
+        ] {
+            assert!(command.iter().any(|a| a == arg));
+        }
+        assert!(
+            !command
+                .iter()
+                .any(|a| a.starts_with("--pid=") || a.starts_with("--mount")),
+        );
+        assert!(terminal.toolbox_plan("other;bad", &image).is_err());
+        assert!(terminal.toolbox_plan(&id, "busybox").is_err());
     }
 
     #[test]

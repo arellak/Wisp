@@ -13,6 +13,17 @@ export global FileState {
     in property <string> note;
     in property <bool> busy;
     in-out property <string> source;
+    in property <string> editor-path;
+    in property <string> revision;
+    in property <string> original;
+    in-out property <string> draft;
+    in property <bool> showing-changes;
+    in property <[string]> changes;
+    callback open-text(string);
+    callback apply-text(bool);
+    callback show-changes();
+    callback toolbox();
+    callback close-view();
     callback browse(string);
     callback explore();
     callback download(string);

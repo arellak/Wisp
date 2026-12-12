@@ -163,6 +163,7 @@ pub fn sync(app: &AppWindow, view: &ResourceView<'_>, removed: &[String]) {
 
 fn clear_models(app: &AppWindow) {
     app.global::<ui::TerminalState>().invoke_disconnect();
+    crate::state::files::clear_view(app);
     let files = app.global::<ui::FileState>();
     files.set_busy(false);
     files.set_path("".into());

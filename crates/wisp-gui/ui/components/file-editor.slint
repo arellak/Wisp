@@ -1,0 +1,117 @@
+import { ListView, TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { FileState } from "../globals/file-state.slint";
+import { Button } from "button.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+import { Notice } from "notice.slint";
+
+export component FileEditor inherits Rectangle {
+    in property <string> container;
+    in property <bool> running;
+    property <bool> deleting;
+    property <bool> discarding;
+    property <bool> changed: FileState.draft != FileState.original;
+
+    VerticalLayout {
+        spacing: Theme.space-s;
+        Text {
+            text: root.container + "   " + FileState.editor-path;
+            font-family: Theme.mono-family;
+            color: Theme.fg;
+            wrap: char-wrap;
+        }
+        Notice { text: FileState.note; }
+        if !root.running: Notice {
+            text: "Read-only. Start or resume the container to save or delete.";
+        }
+        TextEdit {
+            vertical-stretch: 1;
+            text <=> FileState.draft;
+            read-only: FileState.busy || !root.running;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            accessible-label: FileState.editor-path;
+        }
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            Button {
+                text: "Delete…";
+                kind: ButtonKind.danger;
+                enabled: !FileState.busy && root.running;
+                clicked => { root.deleting = true; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Close";
+                enabled: !FileState.busy;
+                clicked => {
+                    if root.changed { root.discarding = true; }
+                    else { FileState.close-view(); }
+                }
+            }
+            Button {
+                text: "Save";
+                kind: ButtonKind.primary;
+                enabled: !FileState.busy && root.running && root.changed;
+                clicked => { FileState.apply-text(false); }
+            }
+        }
+    }
+    if root.deleting || root.discarding: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: root.deleting ? "Delete this file from " + root.container + "?" : "Discard unsaved edits?";
+        message: FileState.editor-path + (root.deleting ? "\nThis deletes the file and discards any unsaved edits." : "");
+        confirm-kind: ButtonKind.danger;
+        confirm-text: root.deleting ? "Delete file" : "Discard";
+        confirmed => {
+            if root.deleting { FileState.apply-text(true); }
+            else { FileState.close-view(); }
+            root.deleting = false;
+            root.discarding = false;
+        }
+        cancelled => {
+            root.deleting = false;
+            root.discarding = false;
+        }
+    }
+}
+
+export component FileChanges inherits VerticalLayout {
+    in property <string> container;
+    spacing: Theme.space-m;
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        Text {
+            horizontal-stretch: 1;
+            text: "Changes in " + root.container;
+            color: Theme.fg;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Button {
+            text: "Refresh";
+            enabled: !FileState.busy;
+            clicked => { FileState.show-changes(); }
+        }
+        Button {
+            text: "Close";
+            enabled: !FileState.busy;
+            clicked => { FileState.close-view(); }
+        }
+    }
+    Notice { text: FileState.note; }
+    ListView {
+        vertical-stretch: 1;
+        for change in FileState.changes: Text {
+            height: Theme.control-height;
+            vertical-alignment: center;
+            text: change;
+            color: Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            overflow: elide;
+        }
+    }
+}

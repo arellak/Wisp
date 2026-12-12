@@ -6,6 +6,7 @@ use slint::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::services::terminal::TerminalLauncher;
 use crate::{
     services::docker::{
         BollardApi,
@@ -13,6 +14,7 @@ use crate::{
         files::{
             Action, Files, Response,
             explorer::{Shown, Snapshot},
+            inspect::{Task, View},
         },
     },
     ui::{
@@ -74,8 +76,75 @@ fn start(app: &AppWindow, sender: &UnboundedSender<Job>, path: &str, action: Act
     }
 }
 
-pub(crate) fn bind(app: &AppWindow, directory: PathBuf) -> UnboundedReceiver<Job> {
+pub(super) fn clear_view(app: &AppWindow) {
+    let state = app.global::<FileState>();
+    state.set_editor_path("".into());
+    state.set_revision("".into());
+    state.set_draft("".into());
+    state.set_original("".into());
+    state.set_showing_changes(false);
+    state.set_changes(ModelRc::default());
+}
+
+fn bind_inspection(app: &AppWindow, sender: &UnboundedSender<Job>, terminal: TerminalLauncher) {
+    let state = app.global::<FileState>();
+    let (weak, send) = (app.as_weak(), sender.clone());
+    state.on_open_text(move |path| {
+        if let Some(app) = weak.upgrade() {
+            start(&app, &send, &path, Action::Inspect(Task::Read));
+        }
+    });
+    let (weak, send) = (app.as_weak(), sender.clone());
+    state.on_apply_text(move |delete| {
+        if let Some(app) = weak.upgrade() {
+            let state = app.global::<FileState>();
+            if !app.get_container_detail().can_exec || state.get_revision().is_empty() {
+                return;
+            }
+            let task = Task::Apply {
+                revision: state.get_revision().to_string(),
+                replacement: (!delete).then(|| state.get_draft().to_string()),
+            };
+            start(&app, &send, &state.get_editor_path(), Action::Inspect(task));
+        }
+    });
+    let (weak, send) = (app.as_weak(), sender.clone());
+    state.on_show_changes(move || {
+        if let Some(app) = weak.upgrade() {
+            start(&app, &send, "/", Action::Inspect(Task::Changes));
+        }
+    });
+    let (weak, send) = (app.as_weak(), sender.clone());
+    state.on_toolbox(move || {
+        if let Some(app) = weak.upgrade()
+            && app.get_container_detail().can_exec
+        {
+            start(
+                &app,
+                &send,
+                "/",
+                Action::Inspect(Task::Toolbox(terminal.clone())),
+            );
+        }
+    });
+    let weak = app.as_weak();
+    state.on_close_view(move || {
+        if let Some(app) = weak.upgrade()
+            && !app.global::<FileState>().get_busy()
+        {
+            clear_view(&app);
+            app.global::<FileState>().set_note("".into());
+        }
+    });
+}
+
+pub(crate) fn bind(
+    app: &AppWindow,
+    directory: PathBuf,
+    terminal: TerminalLauncher,
+) -> UnboundedReceiver<Job> {
     let (sender, receiver) = unbounded_channel();
+    bind_inspection(app, &sender, terminal);
     let (weak, send) = (app.as_weak(), sender.clone());
     app.global::<VolumeState>().on_explore(move || {
         let Some(app) = weak.upgrade() else { return };
@@ -157,7 +226,12 @@ pub(crate) fn bind(app: &AppWindow, directory: PathBuf) -> UnboundedReceiver<Job
             && active(&app)
         {
             let state = app.global::<FileState>();
-            if !state.get_busy() && !state.get_path().is_empty() && state.get_source().is_empty() {
+            if !state.get_busy()
+                && !state.get_path().is_empty()
+                && state.get_source().is_empty()
+                && state.get_editor_path().is_empty()
+                && !state.get_showing_changes()
+            {
                 if let Some(path) = source.to_str() {
                     state.set_source(path.into());
                 } else {
@@ -245,6 +319,27 @@ pub(crate) async fn run(
                 }
                 Ok(Response::Saved(folder)) => format!("Saved in {}", folder.display()),
                 Ok(Response::Uploaded) => "Uploaded. Refresh to see the changes.".into(),
+                Ok(Response::Inspected(View::Editor { revision, content })) => {
+                    state.set_revision(revision.into());
+                    state.set_original(content.as_str().into());
+                    state.set_draft(content.into());
+                    state.set_editor_path(path.into());
+                    "UTF-8 text up to 64 KiB. Saving replaces the file in the writable layer.".into()
+                }
+                Ok(Response::Inspected(View::Applied { deleted })) => {
+                    clear_view(&app);
+                    if deleted { "Deleted. Refresh to update this directory.".into() }
+                    else { "Saved.".into() }
+                }
+                Ok(Response::Inspected(View::Changes { rows, total })) => {
+                    let rows = rows.into_iter().map(slint::SharedString::from).collect::<Vec<_>>();
+                    state.set_changes(ModelRc::from(rows.as_slice()));
+                    state.set_showing_changes(true);
+                    format!("Showing {} of {total} changes in the writable layer. Mount contents are excluded.", rows.len())
+                }
+                Ok(Response::Inspected(View::Toolbox)) => {
+                    "Opening the toolbox in a terminal. Exit the shell to remove the toolbox.".into()
+                }
                 Ok(Response::List(items)) => {
                     let prefix = path.trim_end_matches('/');
                     let up = prefix.rsplit_once('/').map_or("", |(parent, _)| parent);

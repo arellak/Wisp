@@ -2,17 +2,22 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Button } from "button.slint";
 import { ConfirmDialog } from "confirm-dialog.slint";
+import { FileEditor, FileChanges } from "file-editor.slint";
 import { Notice } from "notice.slint";
 import { TextField } from "text-field.slint";
 import { FileState } from "../globals/file-state.slint";
 
 export component FileBrowser inherits Rectangle {
+    in property <string> container;
+    in property <bool> running;
+    property <bool> toolbox;
+    property <bool> browsing: FileState.editor-path == "" && !FileState.showing-changes;
     init => {
         if FileState.path == "" {
             FileState.browse("/");
         }
     }
-    VerticalLayout {
+    if root.browsing: VerticalLayout {
         spacing: Theme.space-m;
         HorizontalLayout {
             spacing: Theme.space-s;
@@ -37,6 +42,16 @@ export component FileBrowser inherits Rectangle {
                 text: "Refresh";
                 enabled: !FileState.busy && FileState.path != "";
                 clicked => { FileState.browse(FileState.path); }
+            }
+            Button {
+                text: "Changes";
+                enabled: !FileState.busy;
+                clicked => { FileState.show-changes(); }
+            }
+            Button {
+                text: "Toolbox…";
+                enabled: root.running && !FileState.busy;
+                clicked => { root.toolbox = true; }
             }
         }
         if FileState.path != "": HorizontalLayout {
@@ -79,6 +94,11 @@ export component FileBrowser inherits Rectangle {
                         enabled: !FileState.busy;
                         clicked => { FileState.browse(row.path); }
                     }
+                    if !row.directory && row.downloadable: Button {
+                        text: root.running ? "Edit…" : "View";
+                        enabled: !FileState.busy;
+                        clicked => { FileState.open-text(row.path); }
+                    }
                     Button {
                         text: "Download";
                         enabled: !FileState.busy && row.downloadable;
@@ -87,6 +107,25 @@ export component FileBrowser inherits Rectangle {
                 }
             }
         }
+    }
+    if FileState.editor-path != "": FileEditor {
+        container: root.container;
+        running: root.running;
+    }
+    if FileState.showing-changes: FileChanges {
+        container: root.container;
+    }
+    if root.toolbox: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Debug the network of " + root.container + "?";
+        message: "Run the local busybox:1.37 image in a separate read-only container. It can reach services on this container’s network, including localhost. It cannot see its files or processes. Exit the shell to remove the toolbox.";
+        confirm-text: "Open toolbox";
+        confirmed => {
+            root.toolbox = false;
+            FileState.toolbox();
+        }
+        cancelled => { root.toolbox = false; }
     }
     if FileState.source != "": ConfirmDialog {
         width: parent.width;

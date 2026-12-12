@@ -1,5 +1,6 @@
 //! Container archives work without a running process or utilities in the image.
 pub mod explorer;
+pub mod inspect;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -34,6 +35,7 @@ pub enum Action {
     Explore,
     Download { directory: PathBuf },
     Upload(PathBuf),
+    Inspect(inspect::Task),
 }
 
 pub enum Response {
@@ -41,6 +43,7 @@ pub enum Response {
     Snapshot(explorer::Snapshot),
     Saved(PathBuf),
     Uploaded,
+    Inspected(inspect::View),
 }
 
 #[derive(Default)]
@@ -57,6 +60,11 @@ impl Files {
         path: String,
         action: Action,
     ) -> io::Result<Response> {
+        if let Action::Inspect(task) = action {
+            return inspect::run(&docker, &id, &path, task)
+                .await
+                .map(Response::Inspected);
+        }
         if let Action::Upload(source) = action {
             let modes = std::mem::take(&mut self.modes);
             let (archive, modes) =
