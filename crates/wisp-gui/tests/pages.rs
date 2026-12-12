@@ -250,6 +250,47 @@ fn containers_and_images_pages_with_data() {
         [Request::Containers { op: ContainerOp::Remove { volumes: true }, targets }] if targets.len() == 3,
     ));
 
+    let removed = |recorded: &Recorded| match recorded.take().as_slice() {
+        [
+            Request::Containers {
+                op: ContainerOp::Remove { volumes },
+                targets,
+            },
+        ] if targets.len() == 1 => *volumes,
+        other => panic!("expected one removal, got {other:?}"),
+    };
+    click_row(&app, 1);
+    press(&app, Key::Delete);
+    press(&app, Key::Tab);
+    press(&app, " ");
+    press(&app, Key::Escape);
+    assert!(recorded.take().is_empty(), "Cancel removes nothing");
+    click_row(&app, 2);
+    press(&app, Key::Delete);
+    for _ in 0..3 {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    assert!(
+        !removed(&recorded),
+        "GH-192: the option ticked before Cancel is not carried over",
+    );
+    click_row(&app, 3);
+    press(&app, Key::Delete);
+    press(&app, Key::Tab);
+    press(&app, " ");
+    press(&app, Key::Tab);
+    press(&app, Key::Tab);
+    press(&app, Key::Return);
+    assert!(removed(&recorded), "an explicit opt-in removes the volumes");
+    click_row(&app, 4);
+    press(&app, Key::Delete);
+    for _ in 0..3 {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    assert!(!removed(&recorded), "the next deletion starts unchecked");
+
     click_row(&app, 0);
     with_modifier(&app, Key::Control, "a");
     assert_eq!(

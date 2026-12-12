@@ -1,13 +1,13 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { ButtonKind, ColumnDef, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
-import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { ColumnDef, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
 import { ContainerCells, ContainerGroupCells } from "../components/container-cells.slint";
 import { ContainerRowMenu } from "../components/container-row-menu.slint";
 import { ContainerToolbar } from "../components/container-toolbar.slint";
 import { ContainersEmptyState } from "../components/containers-empty.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
+import { RemoveContainerDialog } from "../components/remove-container-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
@@ -42,7 +42,6 @@ export component ContainersPage inherits Rectangle {
     ];
     property <int> cursor: -1;
     property <bool> confirm-remove;
-    property <bool> remove-volumes;
 
     ResourcePage {
         title: "Containers";
@@ -163,21 +162,14 @@ export component ContainersPage inherits Rectangle {
         }
     }
 
-    if root.confirm-remove: ConfirmDialog {
+    if root.confirm-remove: RemoveContainerDialog {
         width: parent.width;
         height: parent.height;
         title: root.selection.count == 1 ? "Delete " + root.selection.names + "?" : "Delete " + root.selection.count + " containers?";
         message: (root.selection.count == 1 ? "" : root.selection.names + ". ") + "Running containers are stopped first. This cannot be undone.";
-        confirm-text: "Delete";
-        confirm-kind: ButtonKind.danger;
-        option-text: "Also remove anonymous volumes";
-        option-checked <=> root.remove-volumes;
-        init => {
-            self.focus();
-        }
-        confirmed => {
+        remove(volumes) => {
             root.confirm-remove = false;
-            root.remove(root.remove-volumes);
+            root.remove(volumes);
         }
         cancelled => {
             root.confirm-remove = false;
