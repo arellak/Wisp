@@ -15,7 +15,7 @@ import { VolumeCells } from "../components/volume-cells.slint";
 import { VolumeToolbar } from "../components/volume-toolbar.slint";
 import { ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
 
-export enum VolumeDialog { none, create, remove, prune, details, export, import, backups }
+export enum VolumeDialog { none, create, remove, prune, details, export, import }
 
 export component VolumesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -36,6 +36,7 @@ export component VolumesPage inherits Rectangle {
     ];
     property <int> cursor: -1;
     property <VolumeDialog> dialog;
+    property <bool> managing-backups;
 
     function details() {
         VolumeState.inspect();
@@ -66,7 +67,7 @@ export component VolumesPage inherits Rectangle {
             }
             backups => {
                 VolumeState.manage-backups();
-                root.dialog = VolumeDialog.backups;
+                root.managing-backups = true;
             }
             import => {
                 root.dialog = VolumeDialog.import;
@@ -143,6 +144,11 @@ export component VolumesPage inherits Rectangle {
         }
     }
 
+    if root.managing-backups: VolumeBackups {
+        width: parent.width;
+        height: parent.height;
+        closed => { root.managing-backups = false; }
+    }
     if root.dialog == VolumeDialog.create: CreateVolumeDialog {
         width: parent.width;
         height: parent.height;
@@ -202,11 +208,6 @@ export component VolumesPage inherits Rectangle {
         closed => {
             root.dialog = VolumeDialog.none;
         }
-    }
-    if root.dialog == VolumeDialog.backups: VolumeBackups {
-        width: parent.width;
-        height: parent.height;
-        closed => { root.dialog = VolumeDialog.none; }
     }
     if root.dialog == VolumeDialog.export: ExportVolumeDialog {
         width: parent.width;
