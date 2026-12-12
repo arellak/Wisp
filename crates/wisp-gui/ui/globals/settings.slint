@@ -4,6 +4,7 @@ import { EditableEntry, LockedEntry } from "../types.slint";
 export enum SettingKey {
     start-at-login,
     theme,
+    telemetry,
     notifications,
     tray,
     notify-idle-stop,
@@ -39,6 +40,7 @@ export struct SettingValue {
 export struct SettingsForm {
     start-at-login: SettingValue,
     theme: SettingValue,
+    telemetry: SettingValue,
     notifications: SettingValue,
     tray: SettingValue,
     notify-idle-stop: SettingValue,

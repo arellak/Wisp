@@ -21,6 +21,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
+ureq.workspace = true
 wisp-agent-proto.workspace = true
 wisp-core.workspace = true
 wisp-engine.workspace = true

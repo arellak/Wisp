@@ -61,6 +61,19 @@ export component GeneralSettings inherits VerticalLayout {
         }
     }
     Card {
+        title: "Privacy";
+        ToggleSetting {
+            title: "Share performance telemetry";
+            description: "Help improve Wisp by sharing startup and resource measurements, CPU and RAM ranges, and Windows and WSL versions. Reports exclude identifiers and logs. Turn this off and click Apply to stop sharing and discard pending reports.";
+            checked: SettingsData.form.telemetry.on;
+            enabled: !SettingsData.apply-state.busy;
+            note: SettingsData.form.telemetry.note;
+            toggled(on) => {
+                SettingsData.toggled(SettingKey.telemetry, on);
+            }
+        }
+    }
+    Card {
         title: "Notifications";
         ToggleSetting {
             title: "Notifications";
@@ -129,7 +142,7 @@ export component GeneralSettings inherits VerticalLayout {
         title: "Reset";
         ActionRow {
             title: "Reset to defaults";
-            description: "Writes the default config.toml. Images, containers and volumes stay.";
+            description: "Keeps your telemetry preference, images, containers and volumes.";
             action: "Reset settings";
             kind: ButtonKind.danger;
             enabled: !SettingsData.apply-state.busy;

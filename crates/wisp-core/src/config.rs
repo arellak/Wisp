@@ -31,6 +31,7 @@ pub struct Config {
 pub struct GeneralConfig {
     pub start_at_login: bool,
     pub notifications: bool,
+    pub telemetry: bool,
 }
 
 impl Default for GeneralConfig {
@@ -38,6 +39,7 @@ impl Default for GeneralConfig {
         Self {
             start_at_login: false,
             notifications: true,
+            telemetry: true,
         }
     }
 }
@@ -455,6 +457,19 @@ mod tests {
         let loaded = Config::parse(&text, &p()).unwrap();
         assert_eq!(loaded.config, cfg);
         assert!(loaded.unknown_keys.is_empty());
+    }
+
+    #[test]
+    fn telemetry_defaults_on_and_an_opt_out_survives_saving() {
+        let legacy = Config::parse("[general]\nnotifications = false\n", &p()).unwrap();
+        assert!(legacy.config.general.telemetry);
+        let mut config = Config::parse("[general]\ntelemetry = false\n", &p())
+            .unwrap()
+            .config;
+        config.general.notifications = false;
+        let saved = Config::parse(&config.to_toml().unwrap(), &p()).unwrap();
+        assert!(saved.unknown_keys.is_empty());
+        assert!(!saved.config.general.telemetry);
     }
 
     #[test]

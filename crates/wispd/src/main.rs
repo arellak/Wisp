@@ -14,6 +14,7 @@ mod idle;
 mod metrics;
 mod reclaim;
 mod resources;
+mod telemetry;
 mod tray;
 mod update;
 
@@ -358,7 +359,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let publisher = publish_engine_states(engine.subscribe(), events.clone());
     let memo = RestartMemo::new(paths.state_dir());
     let eager = eager_start_reason(&config.borrow(), &memo);
-    tokio::spawn({
+    let start_engine = {
         let engine = engine.clone();
         async move {
             let state = engine.refresh().await;
@@ -370,7 +371,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
                 }
             }
         }
-    });
+    };
     let host_paths = SharedHostPaths::new(
         WslHostPaths::new(MountRoot::default(), distro.as_str())
             .with_drive_probe(wisp_platform::drives::drive_state),
@@ -428,6 +429,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let disk = Arc::new(DiskService::new(engine.clone(), disk, relay.activity()));
     let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
     let containers = DockerContainers::new(engine.clone());
+    let counts = containers.count.clone();
     let running = containers.subscribe();
     let shutdown = Arc::new(Notify::new());
     let updates = UpdateService::new(
@@ -528,13 +530,25 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         config,
         config_path,
         shutdown.clone(),
-        resource_state,
+        resource_state.clone(),
         gui,
     )
     .with_disk(disk)
     .with_metrics(history)
     .with_lazy_starts(lazy_starts)
     .with_updates(Arc::new(updates) as Arc<dyn UpdateApi>);
+    let reporter = if normal_instance(args, std::env::var_os("WISP_HOME").is_some()) {
+        telemetry::spawn(
+            paths,
+            daemon.reporting(),
+            engine.subscribe(),
+            resource_state,
+            counts,
+        )
+    } else {
+        None
+    };
+    tokio::spawn(start_engine);
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             warn!(error = %e, "cannot listen for Ctrl+C");
@@ -554,6 +568,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             }
         })
         .await;
+    if let Some(reporter) = reporter {
+        reporter.abort();
+    }
     if let Err(e) = engine.stop().await {
         warn!(error = %e, "engine did not stop cleanly");
     }

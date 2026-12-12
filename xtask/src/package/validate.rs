@@ -117,6 +117,10 @@ pub fn expected_facts(version: &str) -> Vec<(&'static str, String)> {
             "<Custom Action=\"WispAutostartOn\" Condition=\"NOT REMOVE AND WISP_AUTOSTART\"".to_owned(),
         ),
         (
+            "persist telemetry opt-out before launch",
+            "<Custom Action=\"WispDisableTelemetry\" Condition=\"NOT REMOVE AND WISP_NO_TELEMETRY\"".to_owned(),
+        ),
+        (
             "WSL search",
             "Key=\"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\MSI\"".to_owned(),
         ),

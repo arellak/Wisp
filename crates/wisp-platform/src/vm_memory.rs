@@ -6,6 +6,25 @@ use std::{io, time::Duration};
 #[cfg(windows)]
 const VMMEM_WSL: &str = "vmmemwsl";
 
+/// Installed host RAM in bytes, independent of the shared WSL memory limit.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn host_memory() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the initialized structure has the required size and is exclusively borrowed.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status.ullTotalPhys)
+}
+
+#[cfg(not(windows))]
+pub fn host_memory() -> Option<u64> {
+    None
+}
+
 /// A process's memory and CPU time as Windows reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessUsage {

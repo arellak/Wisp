@@ -57,7 +57,7 @@ impl Handler for Shared {
             Method::GetConfig => Ok(Reply::Config(Box::new(
                 daemon.config.lock().unwrap().clone(),
             ))),
-            Method::SetConfig(config) => {
+            Method::SetConfig(config) | Method::SetConfigWithTelemetry(config) => {
                 *daemon.config.lock().unwrap() = *config;
                 Ok(Reply::Ok)
             }
@@ -234,6 +234,18 @@ async fn config_set_goes_through_wispd_when_it_runs() {
     let daemon = serve().await;
     let home = tempfile::tempdir().unwrap();
     let session = session(&daemon.name, home.path());
+    wisp_cli::config::run_set(&session, "general.telemetry", "false")
+        .await
+        .unwrap();
+    assert!(!daemon.daemon.config.lock().unwrap().general.telemetry);
+    assert!(
+        daemon
+            .daemon
+            .calls
+            .lock()
+            .unwrap()
+            .contains(&"set_config_with_telemetry"),
+    );
     wisp_cli::config::run_set(&session, "resources.memory_max", "3GiB")
         .await
         .unwrap();
@@ -252,10 +264,14 @@ async fn config_set_goes_through_wispd_when_it_runs() {
 async fn config_set_writes_the_file_without_wispd() {
     let home = tempfile::tempdir().unwrap();
     let session = session(&unique_name(), home.path());
+    wisp_cli::config::run_set(&session, "general.telemetry", "false")
+        .await
+        .unwrap();
     wisp_cli::config::run_set(&session, "engine.idle_timeout", "10m")
         .await
         .unwrap();
     let loaded = Config::load(&session.paths.config_file()).unwrap();
+    assert!(!loaded.config.general.telemetry);
     assert_eq!(
         loaded.config.engine.idle_timeout,
         std::time::Duration::from_secs(600),

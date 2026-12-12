@@ -26,6 +26,7 @@
     <!-- Choices of the options page; for a silent install pass WISP_USE_CONTEXT= or WISP_AUTOSTART=1. -->
     <Property Id="WISP_USE_CONTEXT" Value="1" Secure="yes" />
     <Property Id="WISP_AUTOSTART" Secure="yes" />
+    <Property Id="WISP_NO_TELEMETRY" Secure="yes" />
     <!-- Uninstall keeps the engine data unless `msiexec /x ... WISP_REMOVE_DATA=1` asks otherwise. -->
     <Property Id="WISP_REMOVE_DATA" Secure="yes" />
     <SetProperty Id="WISP_USE_CONTEXT" Value="[WISP_UNSET]" After="FindRelatedProducts" Sequence="first"
@@ -73,7 +74,7 @@
 
     <!--
       Per-user steps run the installed wisp.exe without a console window (WixQuietExec), as the
-      user, and never fail the install: a failure is in the MSI log and `wisp doctor` reports it.
+      user. Optional integration failures go to the MSI log. An explicit telemetry opt-out is required to succeed.
     -->
     <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[BINDIR]wisp.exe&quot; shutdown" Before="WispShutdown"
                  Sequence="execute" Condition="Installed OR WIX_UPGRADE_DETECTED" />
@@ -88,6 +89,10 @@
     <SetProperty Id="WispAutostartOn" Value="&quot;[BINDIR]wisp.exe&quot; autostart on" Before="WispAutostartOn" Sequence="execute" />
     <CustomAction Id="WispAutostartOn" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
 
+    <!-- A requested opt-out must succeed before the new daemon may run. Never re-enable on upgrade. -->
+    <SetProperty Id="WispDisableTelemetry" Value="&quot;[BINDIR]wisp.exe&quot; config set general.telemetry false" Before="WispDisableTelemetry" Sequence="execute" />
+    <CustomAction Id="WispDisableTelemetry" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="check" />
+
     <SetProperty Id="WispUninstall" Action="SetWispUninstallKeepData" Value="&quot;[BINDIR]wisp.exe&quot; uninstall --keep-data --yes"
                  Before="WispUninstall" Sequence="execute" Condition="NOT WISP_REMOVE_DATA" />
     <SetProperty Id="WispUninstall" Action="SetWispUninstallRemoveData" Value="&quot;[BINDIR]wisp.exe&quot; uninstall --yes"
@@ -100,6 +105,7 @@
       <Custom Action="WispPlugins" Before="InstallFinalize" Condition="NOT REMOVE" />
       <Custom Action="WispUseContext" After="WispPlugins" Condition="NOT REMOVE AND WISP_USE_CONTEXT" />
       <Custom Action="WispAutostartOn" After="WispUseContext" Condition="NOT REMOVE AND WISP_AUTOSTART" />
+      <Custom Action="WispDisableTelemetry" After="WispAutostartOn" Condition="NOT REMOVE AND WISP_NO_TELEMETRY" />
     </InstallExecuteSequence>
 
     <CustomAction Id="WispLaunch" Directory="BINDIR" ExeCommand="&quot;[BINDIR]wispd.exe&quot; --show" Return="asyncNoWait" />
@@ -129,7 +135,9 @@
                  Text="Make docker commands use Wisp (switch the docker context to wisp)" />
         <Control Id="Autostart" Type="CheckBox" X="20" Y="162" Width="330" Height="18" Property="WISP_AUTOSTART" CheckBoxValue="1"
                  Text="Start Wisp when I sign in to Windows" />
-        <Control Id="Unsigned" Type="Text" X="20" Y="190" Width="330" Height="30" NoPrefix="yes"
+        <Control Id="DisableTelemetry" Type="CheckBox" X="20" Y="182" Width="330" Height="18" Property="WISP_NO_TELEMETRY" CheckBoxValue="1"
+                 Text="Turn off sharing Wisp performance and PC specs (on by default)" />
+        <Control Id="Unsigned" Type="Text" X="20" Y="203" Width="330" Height="29" NoPrefix="yes"
                  Text="Wisp is not code-signed yet, so Windows SmartScreen may warn about it. Compare the SHA256 of the download with the one on the release page." />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Disabled="yes" Text="!(loc.WixUIBack)" />

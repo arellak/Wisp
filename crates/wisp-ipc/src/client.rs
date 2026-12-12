@@ -417,6 +417,12 @@ impl Client {
         self.expect_ok(Method::SetConfig(Box::new(config))).await
     }
 
+    /// Only for an explicit change to the user's reporting preference.
+    pub async fn set_config_with_telemetry(&self, config: Config) -> Result<(), ClientError> {
+        self.expect_ok(Method::SetConfigWithTelemetry(Box::new(config)))
+            .await
+    }
+
     pub async fn start_engine(&self) -> Result<(), ClientError> {
         self.expect_ok(Method::StartEngine).await
     }

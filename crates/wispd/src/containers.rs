@@ -164,6 +164,7 @@ pub struct DockerContainers<H> {
     engine: Arc<H>,
     restart_policies: Mutex<PolicyCache>,
     running: tokio::sync::watch::Sender<Vec<RunningContainer>>,
+    pub count: tokio::sync::watch::Sender<Option<usize>>,
     clock: fn() -> u64,
 }
 
@@ -173,6 +174,7 @@ impl<H: EngineHost> DockerContainers<H> {
             engine,
             restart_policies: Mutex::default(),
             running: tokio::sync::watch::Sender::new(Vec::new()),
+            count: tokio::sync::watch::Sender::new(None),
             clock: unix_secs,
         }
     }
@@ -243,6 +245,9 @@ impl<H: EngineHost> ContainerSource for DockerContainers<H> {
     async fn active(&self) -> Result<ActiveContainers, ContainerError> {
         self.forget_updated().await;
         let listed = self.get::<Vec<Listed>>("/containers/json").await;
+        if self.count.receiver_count() > 0 {
+            let _ = self.count.send(listed.as_ref().ok().map(Vec::len));
+        }
         if self.running.receiver_count() > 0 {
             let next = running(listed.as_deref().unwrap_or_default());
             self.running.send_replace(next);

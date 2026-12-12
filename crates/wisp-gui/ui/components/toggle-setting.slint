@@ -3,11 +3,13 @@ import { Switch } from "switch.slint";
 
 export component ToggleSetting inherits SettingRow {
     in property <bool> checked;
+    in property <bool> enabled: true;
     callback toggled(checked: bool);
 
     Switch {
         label: root.title;
         checked: root.checked;
+        enabled: root.enabled;
         toggled(checked) => {
             root.toggled(checked);
         }

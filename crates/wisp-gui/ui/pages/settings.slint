@@ -90,8 +90,8 @@ export component SettingsPage inherits Rectangle {
     if root.confirm-reset: ConfirmDialog {
         width: parent.width;
         height: parent.height;
-        title: "Reset all settings?";
-        message: "config.toml gets the defaults: limits, idle shutdown, theme, Docker and daemon.json settings. Images, containers and volumes stay.";
+        title: "Reset settings?";
+        message: "Restore default limits, idle shutdown, theme and Docker settings. Your telemetry preference, images, containers and volumes stay unchanged.";
         confirm-text: "Reset settings";
         confirm-kind: ButtonKind.danger;
         confirmed => {

@@ -13,7 +13,10 @@ use crate::update::{DowngradeUpdate, InstallUpdate, UpdateState};
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 9 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 10,
+};
 /// The first version whose `disk_compact` takes [`CompactParams`].
 pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
 /// The first version with the update methods and the `update` topic.
@@ -22,6 +25,11 @@ pub const UPDATE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 7
 pub const LAZY_START_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 8 };
 /// The first version whose `UpdateState` says that an install waits for a restart of Windows.
 pub const REBOOT_NOTICE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 9 };
+/// The first version with explicit telemetry preference writes.
+pub const TELEMETRY_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 10,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -141,6 +149,7 @@ methods! {
     PurgeEngine(String) => "purge_engine",
     GetConfig => "get_config",
     SetConfig(Box<Config>) => "set_config",
+    SetConfigWithTelemetry(Box<Config>) => "set_config_with_telemetry",
     GetVersion => "get_version",
     GetEngineVersions => "get_engine_versions",
     Shutdown => "shutdown",
@@ -399,10 +408,24 @@ pub fn decode_client_message(frame: &[u8]) -> Result<ClientMessage, Rejection> {
     let message = ClientMessage::deserialize(&value).map_err(|e| classify_rejection(&value, &e))?;
     if let ClientMessage::Request {
         id,
-        method: Method::SetConfig(_),
+        method: method @ (Method::SetConfig(_) | Method::SetConfigWithTelemetry(_)),
     } = &message
     {
-        reject_unknown_config_fields(*id, &value)?;
+        reject_unknown_config_fields(*id, method.name(), &value)?;
+        if matches!(method, Method::SetConfigWithTelemetry(_))
+            && value
+                .pointer("/method/params/general/telemetry")
+                .and_then(Value::as_bool)
+                .is_none()
+        {
+            return Err(Rejection {
+                id: Some(*id),
+                error: ErrorPayload::new(
+                    ErrorCode::InvalidArgument,
+                    "general.telemetry must be explicit",
+                ),
+            });
+        }
     }
     Ok(message)
 }
@@ -437,7 +460,11 @@ fn parse_frame(frame: &[u8]) -> Result<Value, Rejection> {
     })
 }
 
-fn reject_unknown_config_fields(id: RequestId, value: &Value) -> Result<(), Rejection> {
+fn reject_unknown_config_fields(
+    id: RequestId,
+    method: &str,
+    value: &Value,
+) -> Result<(), Rejection> {
     let Some(params) = value.pointer("/method/params") else {
         return Ok(());
     };
@@ -452,7 +479,7 @@ fn reject_unknown_config_fields(id: RequestId, value: &Value) -> Result<(), Reje
         error: ErrorPayload::new(
             ErrorCode::InvalidArgument,
             format!(
-                "invalid parameters for method `set_config`: unknown fields {}",
+                "invalid parameters for method `{method}`: unknown fields {}",
                 unknown.join(", "),
             ),
         ),
@@ -506,6 +533,7 @@ mod tests {
             Method::PurgeEngine("PURGE WISP".to_owned()),
             Method::GetConfig,
             Method::SetConfig(Box::default()),
+            Method::SetConfigWithTelemetry(Box::default()),
             Method::GetVersion,
             Method::GetEngineVersions,
             Method::Shutdown,
@@ -771,6 +799,22 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_writes_require_an_explicit_boolean() {
+        for params in [r#"{}"#, r#"{"general":{"telemetry":false,"extra":1}}"#] {
+            let frame = format!(
+                r#"{{"type":"request","id":9,"method":{{"name":"set_config_with_telemetry","params":{params}}}}}"#,
+            );
+            assert_eq!(
+                decode_client_message(frame.as_bytes())
+                    .unwrap_err()
+                    .error
+                    .code,
+                ErrorCode::InvalidArgument,
+            );
+        }
+    }
+
+    #[test]
     fn config_reply_with_unknown_fields_decodes() {
         let frame =
             br#"{"type":"response","id":3,"result":{"config":{"engine":{"turbo":true},"gpu":{}}}}"#;
@@ -866,7 +910,8 @@ mod tests {
 
     #[test]
     fn the_newest_feature_is_as_new_as_the_protocol() {
-        assert_eq!(REBOOT_NOTICE_VERSION, PROTOCOL_VERSION);
+        assert_eq!(TELEMETRY_VERSION, PROTOCOL_VERSION);
+        assert!(REBOOT_NOTICE_VERSION < TELEMETRY_VERSION);
         assert!(LAZY_START_VERSION < REBOOT_NOTICE_VERSION);
         assert!(UPDATE_VERSION < LAZY_START_VERSION);
         assert_eq!(Topic::Update.since(), UPDATE_VERSION);

@@ -55,7 +55,13 @@ impl Handler for FakeDaemon {
         match method {
             Method::GetState => Ok(Reply::State(self.state.lock().unwrap().clone())),
             Method::GetConfig => Ok(Reply::Config(Box::new(self.config.lock().unwrap().clone()))),
-            Method::SetConfig(config) => {
+            Method::SetConfig(mut config) => {
+                let mut current = self.config.lock().unwrap();
+                config.general.telemetry = current.general.telemetry;
+                *current = *config;
+                Ok(Reply::Ok)
+            }
+            Method::SetConfigWithTelemetry(config) => {
                 *self.config.lock().unwrap() = *config;
                 Ok(Reply::Ok)
             }
@@ -403,8 +409,10 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
     assert_eq!(read.resources.cpus, Some(3.0));
     next_connection(&mut updates).await;
 
+    // Another client opted out and changed the idle timeout while this GUI was open.
     let idle = Duration::from_secs(25 * 60);
     server.daemon.config.lock().unwrap().engine.idle_timeout = idle;
+    server.daemon.config.lock().unwrap().general.telemetry = false;
     let mut edited = read.clone();
     edited.engine.lazy_start = false;
     commands
@@ -416,6 +424,7 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
     let mut expected = read.clone();
     expected.engine.lazy_start = false;
     expected.engine.idle_timeout = idle;
+    expected.general.telemetry = false;
     loop {
         if let Update::Settings(update) = next(&mut updates).await {
             assert_eq!(update, SettingsUpdate::Applied(Box::new(expected.clone())));
@@ -427,6 +436,28 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
         expected,
         "GH-193: a change from another client survives",
     );
+
+    commands.send(Command::ResetSettings).unwrap();
+    let reset = loop {
+        if let Update::Config(reset) = next(&mut updates).await {
+            assert!(reset.engine.lazy_start);
+            assert!(!reset.general.telemetry);
+            break *reset;
+        }
+    };
+    commands
+        .send(Command::ApplyConfig(Box::new(ConfigChange {
+            base: Some(reset),
+            edited: Config::default(),
+        })))
+        .unwrap();
+    loop {
+        if let Update::Settings(update) = next(&mut updates).await {
+            assert_eq!(update, SettingsUpdate::Applied(Box::default()));
+            break;
+        }
+    }
+    assert!(server.daemon.config.lock().unwrap().general.telemetry);
 
     let _ = server.stop.send(());
     timeout(WAIT, server.task).await.unwrap().unwrap();

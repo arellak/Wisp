@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "release": "0.1.0",
+  "arch": "x64",
+  "cores": 2,
+  "ram": 3,
+  "windows": "11",
+  "wsl": "2",
+  "start": "unknown",
+  "startup": 3,
+  "daemon_memory": 1,
+  "engine_memory": 2,
+  "engine_cpu": 1,
+  "containers": 0
+}

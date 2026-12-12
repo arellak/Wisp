@@ -74,6 +74,9 @@ impl SettingsModel {
     /// A config read from wispd. Unsaved edits stay; without any, the page shows it.
     pub fn load(&mut self, config: Config) {
         let dirty = self.is_dirty();
+        if self.draft.telemetry == self.saved.general.telemetry {
+            self.draft.telemetry = config.general.telemetry;
+        }
         self.saved = config;
         if !dirty {
             self.draft = Draft::from_config(&self.saved);
@@ -198,10 +201,11 @@ impl SettingsModel {
         self.submit(config, true)
     }
 
-    /// The defaults, keeping the window geometry, which is not a setting.
+    /// Keep window geometry and the saved telemetry preference across resets.
     pub fn reset(&mut self) -> Option<ConfigChange> {
         let mut defaults = Config::default();
         defaults.ui.window = self.saved.ui.window;
+        defaults.general.telemetry = self.saved.general.telemetry;
         self.submit(defaults, false)
     }
 
@@ -319,6 +323,36 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_picks_up_remote_opt_out_without_discarding_an_unrelated_edit() {
+        let mut model = SettingsModel::new(Config::default());
+        model.edit(Edit::Toggle(Field::Notifications, false));
+        let mut remote = Config::default();
+        remote.general.telemetry = false;
+        model.load(remote);
+        assert!(!model.draft().telemetry);
+        assert_eq!(model.note(Field::Telemetry), None);
+        let change = model.apply().unwrap();
+        assert!(!change.telemetry_changed());
+        assert!(!change.edited.general.telemetry);
+        assert!(!change.edited.general.notifications);
+    }
+
+    #[test]
+    fn an_explicit_opt_out_survives_rebasing_onto_another_clients_edits() {
+        let mut model = SettingsModel::new(Config::default());
+        model.edit(Edit::Toggle(Field::Telemetry, false));
+        let change = model.apply().unwrap();
+        let mut remote = Config::default();
+        remote.general.notifications = false;
+        let saved = change.onto(&remote);
+        assert!(change.telemetry_changed());
+        assert!(!saved.general.telemetry);
+        assert!(!saved.general.notifications);
+        model.applied(saved);
+        assert!(!model.is_dirty());
+    }
+
+    #[test]
     fn apply_maps_the_verdict_and_tracks_a_pending_restart() {
         let mut model = SettingsModel::new(Config::default());
         model.engine_active(true);
@@ -388,7 +422,10 @@ mod tests {
 
         let mut cli = Config::default();
         cli.engine.idle_timeout = std::time::Duration::from_secs(25 * 60);
+        cli.general.telemetry = false;
         let saved = change.onto(&cli);
+        assert!(!change.telemetry_changed());
+        assert!(!saved.general.telemetry);
         assert!(!saved.general.notifications);
         assert_eq!(
             saved.engine.idle_timeout,
@@ -399,6 +436,7 @@ mod tests {
         model.applied(saved.clone());
         assert_eq!(model.saved(), &saved);
         assert_eq!(model.draft().idle_timeout, "25m");
+        assert!(!model.draft().telemetry);
         assert_eq!(model.draft().cpus, "2", "an edit made while saving stays");
         assert_eq!(model.changes().len(), 1);
         assert_eq!(model.changes()[0].field, Field::Cpus);
@@ -417,8 +455,9 @@ mod tests {
     }
 
     #[test]
-    fn reset_sends_the_defaults_but_keeps_the_window() {
+    fn reset_sends_the_defaults_but_keeps_the_window_and_telemetry_preference() {
         let mut saved = Config::default();
+        saved.general.telemetry = false;
         saved.resources.cpus = Some(4.0);
         saved.ui.window = Some(wisp_core::config::WindowGeometry {
             x: 0,
@@ -429,8 +468,10 @@ mod tests {
         let mut model = SettingsModel::new(saved.clone());
         let reset = model.reset().unwrap();
         assert_eq!(reset.base, None, "a reset writes every setting");
+        assert!(!reset.telemetry_changed());
         let defaults = reset.edited;
         assert_eq!(defaults.resources.cpus, None);
+        assert!(!defaults.general.telemetry);
         assert_eq!(defaults.ui.window, saved.ui.window);
         model.applied(defaults);
         assert_eq!(model.last_verdict().now, ["CPU limit"]);

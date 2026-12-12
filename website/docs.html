@@ -130,6 +130,7 @@
       <section id="start">
         <h2>Getting started</h2>
         <p>These steps build an experimental version of Wisp. Use a disposable environment and review the <a href="#status">development warning</a> first.</p>
+        <p>Performance reporting is on by default in Wisp. Builds with a configured receiver send broad hardware and software categories, engine startup times and resource measurements. Local builds without a receiver send nothing. Opt out in setup or run <code>wisp config set general.telemetry false</code> before starting the engine. See <a href="https://github.com/arellak/Wisp/blob/main/docs/telemetry.md">the privacy and retention details</a>.</p>
         <h3>1. Check your Windows machine</h3>
         <p>Use Windows 10 22H2 or Windows 11 on x64. Enable hardware virtualization in the firmware and check for WSL 2.0.0 or later in PowerShell.</p>
         <pre><code>wsl --version</code></pre>
@@ -239,6 +240,7 @@ wisp config edit</code></pre>
           <tbody>
             <tr><td>general.start_at_login</td><td>False. Use <code>wisp autostart on</code> for the tray at sign-in.</td></tr>
             <tr><td>general.notifications</td><td>True. Desktop notifications for engine events.</td></tr>
+            <tr><td>general.telemetry</td><td>True. Change performance reporting in Settings → General → Privacy and click Apply.</td></tr>
             <tr><td>engine.lazy_start</td><td>True. An ordinary Docker API request starts a stopped engine.</td></tr>
             <tr><td>engine.start_at_login</td><td>False. Set true to start the engine with the daemon at login.</td></tr>
             <tr><td>engine.idle_timeout</td><td>5m. Delay before stopping an idle engine.</td></tr>

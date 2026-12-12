@@ -1,5 +1,5 @@
 //! The Settings page (#53): every `config.toml` setting, checked like wispd checks it, saved
-//! with `set_config`, with what each change does to the running engine.
+//! over IPC, with what each change does to the running engine.
 
 pub mod daemon;
 pub mod field;
@@ -89,6 +89,7 @@ pub fn field(key: SettingKey) -> Field {
     match key {
         SettingKey::StartAtLogin => Field::StartAtLogin,
         SettingKey::Theme => Field::Theme,
+        SettingKey::Telemetry => Field::Telemetry,
         SettingKey::Notifications => Field::Notifications,
         SettingKey::Tray => Field::Tray,
         SettingKey::NotifyIdleStop => Field::NotifyIdleStop,
@@ -138,6 +139,7 @@ fn base_value(draft: &Draft, field: Field) -> SettingValue {
     match field {
         Field::StartAtLogin => on(draft.start_at_login),
         Field::Theme => choice(draft.theme),
+        Field::Telemetry => on(draft.telemetry),
         Field::Notifications => on(draft.notifications),
         Field::Tray => on(draft.tray),
         Field::NotifyIdleStop => on(draft.notify_idle_stop),
@@ -218,6 +220,7 @@ pub fn view(model: &SettingsModel) -> View {
     let form = ui::SettingsForm {
         start_at_login: value(Field::StartAtLogin),
         theme: value(Field::Theme),
+        telemetry: value(Field::Telemetry),
         notifications: value(Field::Notifications),
         tray: value(Field::Tray),
         notify_idle_stop: value(Field::NotifyIdleStop),

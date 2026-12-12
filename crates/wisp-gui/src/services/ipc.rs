@@ -69,6 +69,13 @@ pub struct ConfigChange {
 }
 
 impl ConfigChange {
+    /// Only a preference edited in this form may override another client's opt-out.
+    pub fn telemetry_changed(&self) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|base| field::Field::Telemetry.differs(base, &self.edited))
+    }
+
     pub fn onto(&self, current: &Config) -> Config {
         match &self.base {
             Some(base) => field::rebase(base, &self.edited, current),
@@ -121,13 +128,13 @@ pub enum Command {
     WatchMetrics(bool),
     /// Shut wispd down and start it again.
     RestartDaemon,
-    /// Write the default config, keeping the window geometry.
+    /// Write the defaults, keeping the window geometry and telemetry preference.
     ResetSettings,
     EraseEngine {
         reinstall: bool,
         confirmation: String,
     },
-    /// Save the Settings page's config with `set_config`.
+    /// Save the Settings page's edits.
     ApplyConfig(Box<ConfigChange>),
     Update(UpdateCommand),
     SaveWindow {
@@ -172,7 +179,7 @@ pub enum Update {
 impl From<SettingsRequest> for Command {
     fn from(request: SettingsRequest) -> Self {
         match request {
-            SettingsRequest::Apply(config) => Self::ApplyConfig(config),
+            SettingsRequest::Apply(change) => Self::ApplyConfig(change),
             SettingsRequest::RestartEngine => Self::Engine(EngineAction::Restart),
         }
     }
@@ -595,15 +602,15 @@ fn spawn_reset(client: Arc<Client>, sink: Sink) {
             let current = client.get_config().await?;
             let mut config = Config::default();
             config.ui.window = current.ui.window;
-            client.set_config(config.clone()).await?;
-            Ok::<_, ClientError>(config)
+            config.general.telemetry = current.general.telemetry;
+            save_settings(&client, config, false).await
         };
         match reset.await {
             Ok(config) => {
                 sink(Update::Config(Box::new(config)));
                 sink(Update::Action(ActionUpdate::Succeeded {
                     title: "Settings reset".to_owned(),
-                    message: "config.toml has the defaults now.".to_owned(),
+                    message: "Your telemetry preference is unchanged.".to_owned(),
                 }));
             }
             Err(error) => sink(Update::Action(ActionUpdate::Failed {
@@ -614,15 +621,33 @@ fn spawn_reset(client: Arc<Client>, sink: Sink) {
     });
 }
 
+async fn save_settings(
+    client: &Client,
+    config: Config,
+    telemetry_changed: bool,
+) -> Result<Config, ClientError> {
+    if telemetry_changed {
+        client.set_config_with_telemetry(config.clone()).await?;
+    } else {
+        client.set_config(config.clone()).await?;
+        // The daemon preserves its current telemetry preference on unrelated saves.
+        match client.get_config().await {
+            Ok(saved) => return Ok(saved),
+            Err(error) => warn!(%error, "cannot refresh settings after saving"),
+        }
+    }
+    Ok(config)
+}
+
 fn spawn_apply(client: Arc<Client>, change: ConfigChange, sink: Sink) {
     tokio::spawn(async move {
         let save = async {
+            let telemetry_changed = change.telemetry_changed();
             let config = match change.base {
                 Some(_) => change.onto(&client.get_config().await?),
                 None => change.edited,
             };
-            client.set_config(config.clone()).await?;
-            Ok::<_, ClientError>(config)
+            save_settings(&client, config, telemetry_changed).await
         };
         let update = match save.await {
             Ok(config) => {
