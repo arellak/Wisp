@@ -21,12 +21,18 @@ Wisp starts the engine lazily. While the engine is stopped, only wispd and the t
 
 Some requests do not start the engine:
 
-- `/_ping`, which IDEs poll. wispd answers it from its cache.
+- `GET` and `HEAD /_ping` once wispd has seen a successful ping. The first ping after wispd starts can wake the engine to learn its API version.
 - `docker events` and other event watchers. wispd holds them until something else starts the engine.
 
 Another program can start the engine again right after you stopped it: Docker Desktop, an IDE extension or a container dashboard that queries the pipe. `wisp status` names it while the engine runs, for example `started    by com.docker.backend.exe 2m ago, GET /containers/json`; so do the *Started by* row of the app's engine card, the tray's tooltip and wispd's log (`wisp logs --daemon`).
 
 To start the engine yourself, run `wisp start` or use *Start* in the app or *Start engine* in the tray. When the engine is not installed yet, the first start installs it, which takes a minute or two. To make the engine start whenever wispd starts at login, set `engine.start_at_login = true`.
+
+### Why does opening my IDE start the engine?
+
+An IDE may ask for more than a health check. For example, the VS Code Containers view can refresh the container list (`/containers/json`), and IntelliJ can query `/version` when connecting. These requests need a live engine. Repeated list requests also reset the idle timer. See the [IDE checks](../research/ide-polling.md) for the versions tested.
+
+If you want the engine to stay stopped, disconnect the IDE's Docker connection or disable the extension for that workspace. To prevent **all** clients from starting the engine, run `wisp config set engine.lazy_start false`. Use `wisp config set engine.lazy_start true` to restore the default.
 
 With `engine.lazy_start = false`, a request to a stopped engine fails with "Wisp engine is stopped. Run `wisp start`."
 
