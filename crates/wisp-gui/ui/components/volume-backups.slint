@@ -1,0 +1,90 @@
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { VolumeState } from "../globals/volume-state.slint";
+import { Button } from "button.slint";
+import { Checkbox } from "checkbox.slint";
+import { Dialog, DialogButtons } from "dialog.slint";
+import { TextField } from "text-field.slint";
+
+export component VolumeBackups inherits Dialog {
+    property <bool> approved;
+    callback closed();
+    title: "Volume backups";
+    description: "Save a tar archive now and at each interval while the engine is running. Missed intervals run once when available. Stop writers first for a consistent copy.";
+    card-width: 640px;
+    cancelled => { root.closed(); }
+
+    if VolumeState.backup-names.length > 0: VerticalLayout {
+        spacing: Theme.space-s;
+        ComboBox {
+            model: VolumeState.backup-names;
+            current-index: 0;
+            accessible-label: "Volume";
+            selected(name) => {
+                root.approved = false;
+                VolumeState.select-backup(name);
+            }
+        }
+        TextField {
+            label: "Existing destination folder";
+            placeholder: "D:\\Backups or \\\\server\\share";
+            mono: true;
+            text <=> VolumeState.backup-folder;
+            edited(value) => { root.approved = false; }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            TextField {
+                label: "Interval (hours)";
+                text <=> VolumeState.backup-hours;
+            }
+            TextField {
+                label: "Keep locally";
+                text <=> VolumeState.backup-keep;
+            }
+            TextField {
+                label: "Max GiB per export";
+                text <=> VolumeState.backup-limit;
+            }
+        }
+        Checkbox {
+            text: "Allow repeated transfers to this UNC share. Remote files are never pruned.";
+            checked: root.approved;
+            toggled(checked) => { root.approved = checked; }
+        }
+    }
+    Text {
+        text: VolumeState.backup-note;
+        wrap: word-wrap;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+    }
+    DialogButtons {
+        if VolumeState.backup-enabled: Button {
+            text: "Reload";
+            clicked => {
+                root.approved = false;
+                VolumeState.select-backup(VolumeState.backup-name);
+            }
+        }
+        if VolumeState.backup-enabled: Button {
+            text: "Disable";
+            enabled: VolumeState.backup-name != "";
+            clicked => { VolumeState.disable-backup(); }
+        }
+        Button {
+            text: "Close";
+            clicked => { root.closed(); }
+        }
+        if VolumeState.backup-name != "": Button {
+            text: VolumeState.backup-enabled ? "Update and run" : "Enable and run";
+            kind: ButtonKind.primary;
+            enabled: VolumeState.backup-folder != "";
+            clicked => {
+                VolumeState.save-backup(root.approved);
+                root.approved = false;
+            }
+        }
+    }
+}

@@ -81,6 +81,8 @@ The container detail view (#49) runs one service on the GUI's services thread, `
 
 The Volumes and Networks pages (#51) send their requests to the action service, which refuses them while wispd does not report the engine as `Running`.
 
+The [scheduled volume backup guide](guide/volume-backups.md) covers setup, retention and restore. The standard daemon checks local schedules once a minute while the engine runs. A due schedule launches `wisp-gui --scheduled-backups` without initializing Slint. The worker takes an exclusive lock in the user's state directory and exports one volume through the existing read-only helper.
+
 - **In use:** a volume's users are the containers that mount it by name, counted from the containers list, so the column follows the events feed. Sizes come from `GET /system/df?verbose=1` when "Measure sizes" is clicked, not on every refresh, because the engine walks every volume to measure it.
 - **Prune:** "Unused anonymous volumes" is `docker volume prune`; "All unused volumes" adds `all=true`, which also removes named volumes. The dialog lists what each choice removes and how much space it frees when sizes were measured.
 - **Export and import:** a helper container that is created but never started mounts the volume at `/wisp-vol` (no network, read-only for an export). An export streams `GET /containers/{id}/archive?path=/wisp-vol/.` into `<file>.part` and renames it when complete; an import streams the file into `PUT /containers/{id}/archive?path=/wisp-vol`, creating the volume when it does not exist. The helper uses the smallest local image, or an empty image imported for the purpose and removed again. Files, modes, owners, mtimes and links round-trip; the volume's root directory keeps the time of the import.

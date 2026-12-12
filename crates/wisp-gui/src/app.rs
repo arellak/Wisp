@@ -131,6 +131,11 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         diagnostics: context.diag_dir.clone(),
     };
     let app = build_window(&config, &context, &send)?;
+    crate::state::volumes::backups::bind(
+        &app,
+        options.paths.state_dir(),
+        options.instance() == InstanceArgs::default() && env::var_os("WISP_HOME").is_none(),
+    );
     if let Some(page) = options.page {
         app.set_page(navigation::ui_page(page));
     }

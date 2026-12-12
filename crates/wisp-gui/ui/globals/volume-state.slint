@@ -8,6 +8,18 @@ export global VolumeState {
     in property <ObjectDetail> detail;
     in property <bool> sizing;
     in property <bool> exploring;
+    in property <[string]> backup-names;
+    in property <string> backup-name;
+    in property <string> backup-note;
+    in property <bool> backup-enabled;
+    in-out property <string> backup-folder;
+    in-out property <string> backup-hours;
+    in-out property <string> backup-keep;
+    in-out property <string> backup-limit;
+    callback manage-backups();
+    callback select-backup(string);
+    callback save-backup(bool);
+    callback disable-backup();
     callback explore();
     callback sort-requested(column: int);
     pure callback check(form: VolumeForm) -> string;

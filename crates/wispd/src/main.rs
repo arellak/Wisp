@@ -485,11 +485,14 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         .with_disk(disk.clone() as Arc<dyn DiskSampler>)
         .run(),
     );
-    let gui: Arc<dyn OpenGui> = GuiControl::new(
-        events.clone(),
-        ExeLauncher::next_to_current_exe(args.instance()),
-        STARTUP_GRACE,
-    );
+    let launcher = ExeLauncher::next_to_current_exe(args.instance());
+    let backups = launcher
+        .as_ref()
+        .filter(|_| {
+            !docker.is_empty() && normal_instance(args, std::env::var_os("WISP_HOME").is_some())
+        })
+        .map(|launcher| launcher.schedule_backups(paths.state_dir(), engine.subscribe()));
+    let gui: Arc<dyn OpenGui> = GuiControl::new(events.clone(), launcher, STARTUP_GRACE);
     let tray = tray::spawn(
         engine.clone(),
         gui.clone(),
@@ -570,6 +573,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         .await;
     if let Some(reporter) = reporter {
         reporter.abort();
+    }
+    if let Some(backups) = backups {
+        backups.abort();
     }
     if let Err(e) = engine.stop().await {
         warn!(error = %e, "engine did not stop cleanly");

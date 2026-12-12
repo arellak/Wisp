@@ -149,6 +149,7 @@ fn volume_json(name: &str) -> Value {
         "Name": name,
         "Driver": "local",
         "Mountpoint": "",
+        "CreatedAt": "2026-10-15T12:00:00Z",
         "Labels": {},
         "Scope": "local",
         "Options": {},
@@ -454,6 +455,44 @@ fn folder_entries(dir: &std::path::Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[tokio::test]
+async fn scheduled_exports_retry_safely_and_restore_into_a_new_volume() {
+    let engine = FakeEngine::start(State {
+        images: vec![image('a', 100, &[])],
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("backup.tar");
+    let archive = engine.archive();
+    assert!(
+        archive
+            .backup("data", &path, 2048, Some("different"))
+            .await
+            .is_err(),
+    );
+    assert!(archive.backup("data", &path, 1024, None).await.is_err());
+    engine.with(|s| s.fail_archive = true);
+    assert!(archive.backup("data", &path, 2048, None).await.is_err());
+    engine.with(|s| {
+        s.fail_archive = false;
+        s.volumes[0].tar.truncate(1024);
+    });
+    assert!(archive.backup("data", &path, 2048, None).await.is_err());
+    assert!(folder_entries(folder.path()).is_empty());
+    engine.with(|s| s.volumes[0] = data_volume());
+    let saved = archive.backup("data", &path, 2048, None).await.unwrap();
+    assert_eq!(saved.size, 2048);
+    assert_eq!(saved.digest.len(), 64);
+    assert!(archive.backup("data", &path, 2048, None).await.is_err());
+    archive.import("restored", &path).await.unwrap();
+    engine.with(|s| {
+        assert_eq!(s.volume_mut("restored").unwrap().tar, data_volume().tar);
+        assert!(s.containers.is_empty());
+    });
 }
 
 /// GH-179: an export never replaces a backup without consent, and never touches a `.part` file
