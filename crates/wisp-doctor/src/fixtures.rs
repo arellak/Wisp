@@ -38,6 +38,7 @@ pub fn healthy() -> Facts {
             ..Default::default()
         }),
         inject_host_names: Some(true),
+        gateway_override: false,
         default_distro: Ok(Some("Ubuntu".to_owned())),
         distro: DistroFacts {
             name: "wisp".to_owned(),

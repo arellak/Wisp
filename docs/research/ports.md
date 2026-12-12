@@ -10,7 +10,10 @@ The check opens a TCP connection from Windows and closes it without sending appl
 
 - A wildcard publish on `0.0.0.0` is checked at `127.0.0.1`, and `::` at `::1`. Explicit loopback addresses keep their original address.
 - Exposed ports without a public mapping are ignored. Other host addresses are left untested to avoid connecting to arbitrary destinations. UDP needs a protocol-specific reply to demonstrate delivery.
-- Identical TCP targets are checked once. The first 128 sorted targets are eligible. Up to eight probes run at once with a 400 ms timeout per connection and two seconds overall. Outstanding targets count as untested. The report lists up to five failures in address order.
+- Identical TCP targets are checked once. Wisp sorts each address family separately, then alternates IPv4 and IPv6 until one runs out. Up to 128 targets are eligible. Up to eight probes run at once with a 400 ms timeout per connection and two seconds overall. The report lists up to five failures in address order.
+- The untested count separates UDP, other protocols, unsupported addresses and incomplete TCP checks. An incomplete check can mean the target limit or overall time budget was reached. It says nothing about whether the port is open. Check that particular service with its normal client.
+
+The **Host gateway settings** row covers the opposite direction, from a container to Windows. A manual `host-gateway-ip` or `host-gateway-ips` under `docker.daemon` overrides automatic address selection. The report identifies this override without showing private addresses. Verify it after a VPN or network change.
 
 ## Forwarding matrix
 

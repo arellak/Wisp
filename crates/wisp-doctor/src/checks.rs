@@ -226,8 +226,23 @@ fn host_gateway(facts: &Facts) -> Check {
         }
         Some(true) => {}
     }
+    let mut check = gateway_mode(id, facts);
+    if facts.gateway_override {
+        check
+            .summary
+            .push_str(" A manual Docker host gateway overrides Wisp's address selection.");
+        let hint = check.hint.get_or_insert_with(String::new);
+        if !hint.is_empty() {
+            hint.push(' ');
+        }
+        hint.push_str("Check host-gateway-ip or host-gateway-ips under docker.daemon. Verify the destination after network changes.");
+    }
+    check
+}
+
+fn gateway_mode(id: CheckId, facts: &Facts) -> Check {
     let Ok(settings) = &facts.wsl_settings else {
-        return Check::skipped(id, "cannot read the requested WSL network mode");
+        return Check::skipped(id, "Cannot read the requested WSL network mode.");
     };
     match settings.networking_mode.as_deref() {
         Some("mirrored") if settings.host_address_loopback != Some(true) => {
@@ -248,12 +263,26 @@ fn published_ports(facts: &Facts) -> Check {
     let Some(ports) = &facts.published_ports else {
         return Check::skipped(id, "requires a list of running containers");
     };
-    let counts = format!(
+    let mut counts = format!(
         "{} TCP reachable, {} failed, {} untested",
         ports.reachable,
         ports.failed.len(),
-        ports.skipped,
+        ports.skipped(),
     );
+    if ports.skipped() > 0 {
+        let reasons = [
+            (ports.udp, "UDP"),
+            (ports.other_protocol, "other protocol"),
+            (ports.unsupported_address, "non-loopback or unknown address"),
+            (ports.incomplete, "incomplete TCP checks"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+        counts.push_str(&format!(" ({reasons})"));
+    }
     if !ports.failed.is_empty() {
         let failed = ports
             .failed
@@ -266,7 +295,7 @@ fn published_ports(facts: &Facts) -> Check {
             "Check docker port, the listener inside the container, WSL forwarding and firewall rules.",
         );
     }
-    if ports.skipped > 0 {
+    if ports.skipped() > 0 {
         return Check::skipped(id, counts).hint(
             "Test non-loopback binds, UDP and any remaining ports with the application's client.",
         );

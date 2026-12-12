@@ -68,6 +68,34 @@ fn gateway_checks_settings_without_claiming_reachability_or_waking_the_engine() 
 }
 
 #[test]
+fn gateway_overrides_are_visible_without_disclosing_the_address() {
+    let mut facts = healthy();
+    let id = CheckId::HostGateway;
+    assert!(!find(&facts, id).summary.contains("manual"));
+    for setting in [
+        r#"host-gateway-ip = "192.0.2.10""#,
+        r#"host-gateway-ips = ["192.0.2.10"]"#,
+    ] {
+        let config: wisp_core::Config =
+            toml::from_str(&format!("[docker.daemon]\n{setting}")).unwrap();
+        facts.gateway_override = config.docker.daemon.has_host_gateway();
+        facts.wsl_settings.as_mut().unwrap().networking_mode = Some("nat".into());
+        let check = find(&facts, id);
+        assert!(check.summary.contains("manual Docker host gateway"));
+        assert!(!format!("{check:?}").contains("192.0.2.10"));
+        facts.wsl_settings.as_mut().unwrap().networking_mode = Some("mirrored".into());
+        let check = find(&facts, id);
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.summary.contains("hostAddressLoopback"));
+        assert!(check.hint.unwrap().contains("host-gateway-ips"));
+        facts.inject_host_names = Some(false);
+        assert_eq!(status_of(&facts, id), Status::Skipped);
+        assert!(!find(&facts, id).summary.contains("manual"));
+        facts.inject_host_names = Some(true);
+    }
+}
+
+#[test]
 fn firewall_distinguishes_block_all_from_the_normal_inbound_default() {
     use wisp_platform::firewall::{FirewallProfile, InboundPolicy};
 
