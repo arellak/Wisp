@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
@@ -332,6 +332,75 @@ impl Wisp<'_> {
     }
 }
 
+/// A source and a target engine. Fields drop in order: the engines go before their config.
+struct Pair {
+    source: Instance,
+    target: Instance,
+    docker_config: tempfile::TempDir,
+}
+
+impl Pair {
+    async fn start() -> Option<Self> {
+        let Some(tarball) = std::env::var_os(TARBALL_ENV).map(PathBuf::from) else {
+            eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
+            return None;
+        };
+        let suffix = format!(
+            "{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos(),
+        );
+        let docker_config = tempfile::tempdir().unwrap();
+        let plugins = docker_config.path().join("cli-plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::copy(
+            dist().join("cli-plugins/docker-buildx.exe"),
+            plugins.join("docker-buildx.exe"),
+        )
+        .unwrap();
+        let source = Instance::spawn("src", &suffix, &tarball, docker_config.path());
+        let target = Instance::spawn("dst", &suffix, &tarball, docker_config.path());
+        source.client().await;
+        target.client().await;
+        Some(Self {
+            source,
+            target,
+            docker_config,
+        })
+    }
+
+    fn src(&self) -> Docker<'_> {
+        Docker {
+            host: self.source.host(),
+            config: self.docker_config.path(),
+        }
+    }
+
+    fn dst(&self) -> Docker<'_> {
+        Docker {
+            host: self.target.host(),
+            config: self.docker_config.path(),
+        }
+    }
+
+    fn wisp(&self) -> Wisp<'_> {
+        Wisp {
+            target: &self.target,
+            source_host: self.source.host(),
+            docker_config: self.docker_config.path(),
+            fixtures: Path::new(env!("CARGO_MANIFEST_DIR")).join("../wisp-migrate/fixtures"),
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.source.stop().await;
+        self.target.stop().await;
+    }
+}
+
 fn mb_per_s(totals: &Value) -> f64 {
     let bytes = totals["bytes"].as_f64().unwrap();
     let seconds = totals["elapsed"].as_f64().unwrap();
@@ -531,44 +600,11 @@ fn source_with_a_volume_image(src: &Docker, dst: &Docker, wisp: &Wisp, scratch: 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, wispd built, dist/bin/docker.exe and network access"]
 async fn migrate_between_two_test_engines() {
-    let Some(tarball) = std::env::var_os(TARBALL_ENV).map(PathBuf::from) else {
-        eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
+    let Some(mut pair) = Pair::start().await else {
         return;
     };
-    let suffix = format!(
-        "{}-{:x}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos(),
-    );
-    let docker_config = tempfile::tempdir().unwrap();
-    let plugins = docker_config.path().join("cli-plugins");
-    std::fs::create_dir_all(&plugins).unwrap();
-    std::fs::copy(
-        dist().join("cli-plugins/docker-buildx.exe"),
-        plugins.join("docker-buildx.exe"),
-    )
-    .unwrap();
-    let mut source = Instance::spawn("src", &suffix, &tarball, docker_config.path());
-    let mut target = Instance::spawn("dst", &suffix, &tarball, docker_config.path());
-    source.client().await;
-    target.client().await;
-    let src = Docker {
-        host: source.host(),
-        config: docker_config.path(),
-    };
-    let dst = Docker {
-        host: target.host(),
-        config: docker_config.path(),
-    };
-    let wisp = Wisp {
-        target: &target,
-        source_host: source.host(),
-        docker_config: docker_config.path(),
-        fixtures: Path::new(env!("CARGO_MANIFEST_DIR")).join("../wisp-migrate/fixtures"),
-    };
+    let (src, dst, wisp) = (pair.src(), pair.dst(), pair.wisp());
+    let target = &pair.target;
     source_without_images(&src, &wisp);
     let scratch = tempfile::tempdir().unwrap();
     source_with_a_volume_image(&src, &dst, &wisp, scratch.path());
@@ -736,6 +772,232 @@ async fn migrate_between_two_test_engines() {
     assert_eq!(after, before, "the source engine is unchanged");
 
     src.run(&["rm", "-f", "wisp-test-mig-busy", "wisp-test-mig-web"]);
-    source.stop().await;
-    target.stop().await;
+    pair.stop().await;
+}
+
+const ANON_IMAGE: &str = "wisp-test-mig-anon:latest";
+const ANON_CONTAINER: &str = "wisp-test-mig-anon";
+const ANON_SCRIPT: &str = "echo gh-170 > /var/lib/postgresql/marker && echo cache > /cache/marker";
+
+/// Two images built in the same second list in either order.
+fn sorted_lines(text: &str) -> BTreeSet<String> {
+    text.lines().map(str::to_owned).collect()
+}
+
+/// Destination to volume name of every volume mount of a container.
+fn volume_mounts(docker: &Docker, container: &str) -> BTreeMap<String, String> {
+    docker
+        .run(&[
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{.Type}} {{.Destination}} {{.Name}}\n{{end}}",
+            container,
+        ])
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split(' ');
+            (parts.next()? == "volume").then_some(())?;
+            Some((parts.next()?.to_owned(), parts.next()?.to_owned()))
+        })
+        .collect()
+}
+
+fn assert_markers(dst: &Docker, mounts: &BTreeMap<String, String>) {
+    for (destination, volume) in mounts {
+        let expected = if destination == "/cache" {
+            "cache"
+        } else {
+            "gh-170"
+        };
+        assert_eq!(
+            dst.sh(volume, "cat /v/marker").trim(),
+            expected,
+            "{destination} on Wisp holds the source's data",
+        );
+    }
+}
+
+/// Turns the copy on the target into what a run before the fix left: a container with new,
+/// empty anonymous volumes, and a record that says it is done.
+fn break_copy(dst: &Docker, state_path: &Path, source_id: &str, copied: &BTreeMap<String, String>) {
+    dst.run(&["rm", ANON_CONTAINER]);
+    for volume in copied.values() {
+        dst.run(&["volume", "rm", volume]);
+    }
+    let broken = dst
+        .run(&[
+            "create",
+            "--name",
+            ANON_CONTAINER,
+            "--network",
+            "none",
+            "-v",
+            "/cache",
+            ANON_IMAGE,
+            "sh",
+            "-c",
+            ANON_SCRIPT,
+        ])
+        .trim()
+        .to_owned();
+    let mut state: Value =
+        serde_json::from_str(&std::fs::read_to_string(state_path).unwrap()).unwrap();
+    state["containers"][source_id]["target_id"] = Value::String(broken);
+    for volume in copied.values() {
+        state["volumes"].as_object_mut().unwrap().remove(volume);
+    }
+    std::fs::write(state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+}
+
+/// GH-170: a container whose image declares a `VOLUME` and that has a `-v /path` volume is
+/// recreated with copies of both anonymous volumes; a copy made before the fix is repaired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, wispd built, dist/bin/docker.exe and network access"]
+async fn a_recreated_container_keeps_its_anonymous_volumes() {
+    let Some(mut pair) = Pair::start().await else {
+        return;
+    };
+    let (src, dst, wisp) = (pair.src(), pair.dst(), pair.wisp());
+    let state_path = pair.target.home.path().join("data/migration/state.json");
+    src.run(&["pull", "-q", "alpine:3.21"]);
+    let context = tempfile::tempdir().unwrap();
+    std::fs::write(
+        context.path().join("Dockerfile"),
+        "FROM alpine:3.21\nVOLUME /var/lib/postgresql\n",
+    )
+    .unwrap();
+    src.run(&[
+        "build",
+        "-q",
+        "-t",
+        ANON_IMAGE,
+        context.path().to_str().unwrap(),
+    ]);
+    src.run(&[
+        "run",
+        "--name",
+        ANON_CONTAINER,
+        "--network",
+        "none",
+        "-v",
+        "/cache",
+        ANON_IMAGE,
+        "sh",
+        "-c",
+        ANON_SCRIPT,
+    ]);
+    let source_id = src
+        .run(&["inspect", "--format", "{{.Id}}", ANON_CONTAINER])
+        .trim()
+        .to_owned();
+    let source_mounts = volume_mounts(&src, ANON_CONTAINER);
+    assert_eq!(
+        source_mounts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["/cache", "/var/lib/postgresql"],
+    );
+    assert!(
+        source_mounts.values().all(|name| name.len() == 64),
+        "{source_mounts:?}",
+    );
+    let before = sorted_lines(&src.lists());
+
+    let select = ["--no-settings", "--container", ANON_CONTAINER];
+    let plan = wisp.json(&[&["--dry-run"][..], &select].concat());
+    for volume in source_mounts.values() {
+        let item = plan["plan"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["volume"]["name"] == volume.as_str())
+            .unwrap();
+        assert_eq!(item["action"], "copy", "{item}");
+        assert_eq!(
+            item["used_by"],
+            serde_json::json!([ANON_CONTAINER]),
+            "{item}",
+        );
+    }
+    let text = wisp.text(&[&["--dry-run"][..], &select].concat());
+    assert!(
+        text.contains(&format!("used by {ANON_CONTAINER}")),
+        "{text}",
+    );
+    eprintln!("GH-170 dry run:\n{text}");
+
+    let run = wisp.json(&[&["--yes"][..], &select].concat());
+    assert_eq!(run["report"]["volumes"]["items"], 2, "{run:#}");
+    assert!(
+        run["report"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == ANON_CONTAINER && item["outcome"] == "created"),
+        "{run:#}",
+    );
+    assert_eq!(volume_mounts(&dst, ANON_CONTAINER), source_mounts);
+    assert_markers(&dst, &source_mounts);
+    assert_eq!(
+        sorted_lines(&src.lists()),
+        before,
+        "the source is unchanged",
+    );
+    dst.run(&["start", "-a", ANON_CONTAINER]);
+    eprintln!("GH-170: {ANON_CONTAINER} on Wisp mounts {source_mounts:?} with the markers");
+
+    break_copy(&dst, &state_path, &source_id, &source_mounts);
+    let broken_mounts = volume_mounts(&dst, ANON_CONTAINER);
+    let no_images = [
+        "--no-settings",
+        "--no-images",
+        "--container",
+        ANON_CONTAINER,
+    ];
+    let plan = wisp.json(&[&["--dry-run"][..], &no_images].concat());
+    let container = plan["plan"]["containers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["container"]["name"] == ANON_CONTAINER)
+        .unwrap();
+    assert_eq!(
+        container["action"]["reason"]["kind"], "recreated_without_data",
+        "{container}",
+    );
+    eprintln!(
+        "GH-170 dry run against a copy made before the fix:\n{}",
+        wisp.text(&[&["--dry-run"][..], &no_images].concat()),
+    );
+    let mut overwrite = no_images.to_vec();
+    overwrite.push("--overwrite");
+    for volume in source_mounts.values() {
+        overwrite.extend(["--volume", volume.as_str()]);
+    }
+    let run = wisp.json(&[&["--yes"][..], &overwrite].concat());
+    assert_eq!(run["report"]["volumes"]["items"], 2, "{run:#}");
+    assert_eq!(volume_mounts(&dst, ANON_CONTAINER), source_mounts);
+    assert_markers(&dst, &source_mounts);
+    let left = dst.volume_names();
+    assert!(
+        broken_mounts.values().all(|v| left.contains(v)),
+        "the replaced copy's volumes stay: {left:?}",
+    );
+    eprintln!("GH-170: --overwrite replaced the copy made before the fix");
+
+    break_copy(&dst, &state_path, &source_id, &source_mounts);
+    dst.run(&["rm", ANON_CONTAINER]);
+    let run = wisp.json(&[&["--yes"][..], &no_images].concat());
+    assert_eq!(run["report"]["volumes"]["items"], 2, "{run:#}");
+    assert_eq!(volume_mounts(&dst, ANON_CONTAINER), source_mounts);
+    assert_markers(&dst, &source_mounts);
+    eprintln!("GH-170: removing the copy and running again recreated it with its data");
+
+    assert_eq!(
+        sorted_lines(&src.lists()),
+        before,
+        "the source is unchanged",
+    );
+    assert_eq!(src.helpers_left(), "");
+    assert_eq!(dst.helpers_left(), "");
+    src.run(&["rm", ANON_CONTAINER]);
+    pair.stop().await;
 }

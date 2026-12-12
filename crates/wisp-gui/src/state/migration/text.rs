@@ -87,6 +87,15 @@ pub fn volume_skip(reason: &VolumeSkip) -> String {
     }
 }
 
+/// An anonymous volume the review copies only for the containers that keep data in it.
+pub fn volume_used_by(containers: &[String]) -> String {
+    format!(
+        "Anonymous volume of container {}. It is copied with the container when you tick it; \
+         tick the volume to copy it alone.",
+        containers.join(", "),
+    )
+}
+
 pub fn volume_skip_tone(reason: &VolumeSkip) -> StatusTone {
     match reason {
         VolumeSkip::AlreadyMigrated => StatusTone::Success,
@@ -121,6 +130,31 @@ pub fn container_recreate(name: &str, target: &str, warnings: &[ContainerWarning
 pub fn container_skip(reason: &ContainerSkip) -> String {
     match reason {
         ContainerSkip::NotSelected => "Not selected.".to_owned(),
+        ContainerSkip::VolumeNotCopied {
+            volume,
+            reason: VolumeSkip::NotSelected,
+        } => format!("It keeps data in volume {volume}. Tick that volume as well."),
+        ContainerSkip::VolumeNotCopied {
+            volume,
+            reason: VolumeSkip::InUse { containers },
+        } => format!(
+            "It keeps data in volume {volume}, which running container {} uses. Tick the volume \
+             as well to copy it now (the copy may be inconsistent), or stop the container in \
+             Docker Desktop and check again.",
+            containers.join(", "),
+        ),
+        ContainerSkip::VolumeNotCopied { volume, reason } => format!(
+            "It keeps data in volume {volume}, which is not copied: {}",
+            volume_skip(reason),
+        ),
+        ContainerSkip::RecreatedWithoutData { name, volumes, .. } => format!(
+            "An earlier run created {name} on Wisp without its data in volume {}. Remove \
+             {name} on Wisp (its volumes stay) and check again.",
+            volumes.join(", "),
+        ),
+        ContainerSkip::VolumeNotReady { volume } => {
+            format!("Its volume {volume} did not reach Wisp. Start the migration again.")
+        }
         other => sentence(&other.to_string()),
     }
 }

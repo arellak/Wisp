@@ -6,7 +6,10 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::plan::{ContainerAction, Plan};
+use crate::{
+    containers::ContainerSkip,
+    plan::{ContainerAction, Plan, VolumeSkip},
+};
 
 /// The parts of the docker CLI's `config.json` the notes need. Secrets are never read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -95,7 +98,8 @@ pub enum Note {
     SwitchContext {
         current: String,
     },
-    /// Standalone containers that are not recreated.
+    /// Standalone containers that are not recreated, leaving out those that only wait for a
+    /// volume the plan explains how to copy.
     RecreateContainers {
         names: Vec<String>,
     },
@@ -226,10 +230,23 @@ pub fn notes(plan: &Plan, client: &ClientConfig) -> Vec<Note> {
         .containers
         .iter()
         .partition(|c| matches!(c.action, ContainerAction::Recreate { .. }));
-    if !kept.is_empty() {
-        notes.push(Note::RecreateContainers {
-            names: kept.iter().map(|c| c.container.name.clone()).collect(),
-        });
+    let by_hand: Vec<String> = kept
+        .iter()
+        .filter(|c| {
+            !matches!(
+                c.action,
+                ContainerAction::Skip {
+                    reason: ContainerSkip::VolumeNotCopied {
+                        reason: VolumeSkip::NotSelected | VolumeSkip::InUse { .. },
+                        ..
+                    },
+                },
+            )
+        })
+        .map(|c| c.container.name.clone())
+        .collect();
+    if !by_hand.is_empty() {
+        notes.push(Note::RecreateContainers { names: by_hand });
     }
     if !recreated.is_empty() {
         notes.push(Note::StartContainers {

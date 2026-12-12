@@ -187,7 +187,12 @@ fn volumes(out: &mut String, plan: &Plan, painter: Painter) {
             ),
             VolumeAction::Skip { reason } => (painter.paint(Tone::Dim, "skip"), reason.to_string()),
         };
-        let _ = writeln!(out, "  {verb}  {:width$}  {detail}", volume.name);
+        let used_by = if item.used_by.is_empty() {
+            String::new()
+        } else {
+            format!(", used by {}", item.used_by.join(", "))
+        };
+        let _ = writeln!(out, "  {verb}  {:width$}  {detail}{used_by}", volume.name);
     }
 }
 
@@ -215,10 +220,21 @@ fn containers(out: &mut String, plan: &Plan, painter: Painter) {
             "stopped"
         };
         let (verb, detail) = match &item.action {
-            ContainerAction::Recreate { name, warnings } => {
+            ContainerAction::Recreate {
+                name,
+                warnings,
+                replaces,
+            } => {
                 let mut detail = format!("{} ({state})", container.image);
                 if *name != container.name {
                     let _ = write!(detail, " as {name}");
+                }
+                if replaces.is_some() {
+                    let _ = write!(
+                        detail,
+                        "; replaces the copy an earlier run created without its data (that \
+                         copy's volumes stay on Wisp)",
+                    );
                 }
                 for warning in warnings {
                     let _ = write!(detail, "; {warning}");
@@ -411,6 +427,15 @@ pub fn report(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use wisp_migrate::{
+        MigrationState, Selection,
+        containers::Recreation,
+        inventory::{Container, EngineInfo, Image, Inventory, Volume},
+        plan::Scope,
+    };
+
     use super::*;
 
     #[test]
@@ -446,5 +471,79 @@ mod tests {
         assert_eq!(rate(1, Duration::ZERO), "-");
         assert_eq!(size(132_193_832_960), "123.1GiB");
         assert_eq!(size(25), "25B");
+    }
+
+    fn engine(id: &str) -> EngineInfo {
+        EngineInfo {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            operating_system: "Docker Desktop".to_owned(),
+            os_type: "linux".to_owned(),
+            server_version: "24.0.7".to_owned(),
+            api_version: "1.43".to_owned(),
+            arch: "amd64".to_owned(),
+            containerd_store: false,
+        }
+    }
+
+    #[test]
+    fn the_anonymous_volume_of_a_recreated_container_is_copied_and_says_by_whom() {
+        let data = "a".repeat(64);
+        let volume = Volume {
+            name: data.clone(),
+            driver: "local".to_owned(),
+            labels: BTreeMap::new(),
+            options: BTreeMap::new(),
+            size: Some(25),
+            created_at: None,
+        };
+        let source = Inventory {
+            info: engine("DD"),
+            images: vec![Image {
+                id: format!("sha256:{}", "1".repeat(64)),
+                repo_tags: vec!["postgres:18".to_owned()],
+                repo_digests: Vec::new(),
+                size: 8,
+                labels: BTreeMap::new(),
+            }],
+            volumes: vec![volume],
+            containers: vec![Container {
+                id: "pg-id".to_owned(),
+                name: "pg".to_owned(),
+                image: "postgres:18".to_owned(),
+                running: false,
+                volumes: vec![data.clone()],
+                labels: BTreeMap::new(),
+                recreation: Some(Recreation::Possible {
+                    warnings: Vec::new(),
+                }),
+            }],
+        };
+        let target = Inventory {
+            info: engine("WISP"),
+            images: Vec::new(),
+            volumes: Vec::new(),
+            containers: Vec::new(),
+        };
+        let selection = Selection {
+            images: Scope::Nothing,
+            containers: Scope::Only(BTreeSet::from(["pg".to_owned()])),
+            ..Selection::default()
+        };
+        let state = MigrationState::new("DD", "WISP");
+        let plan = Plan::compute(&source, &target, &state, &selection).unwrap();
+        let space = Space {
+            needed_bytes: 25,
+            free_bytes: None,
+        };
+        let text = super::plan(&plan, None, false, space, "npipe", Painter::plain());
+        assert!(
+            text.contains(&format!("  copy  {data}  25B, used by pg\n")),
+            "{text}",
+        );
+        assert!(
+            text.contains("  create  pg  postgres:18 (stopped)\n"),
+            "{text}",
+        );
     }
 }

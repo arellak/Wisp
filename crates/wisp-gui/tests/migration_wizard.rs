@@ -95,6 +95,9 @@ fn the_wizard_walks_from_detection_to_next_steps() {
     data.invoke_toggle_container(0, true);
     assert!(data.get_containers().row_data(0).unwrap().selected);
     assert_eq!(data.get_container_count(), "1 of 1 selected");
+    let cache = volumes.iter().position(|v| v.name == "cache").unwrap();
+    data.invoke_toggle_volume(i32::try_from(cache).unwrap(), true);
+    assert_eq!(data.get_volume_count(), "3 of 3 selected");
     data.invoke_toggle_credentials(false);
     assert!(!data.get_switch_credentials());
     data.invoke_toggle_credentials(true);
@@ -108,7 +111,7 @@ fn the_wizard_walks_from_detection_to_next_steps() {
     let updates = service.until(|u| matches!(u, MigrationUpdate::Running(_)));
     pump(&app, &wizard, updates);
     assert_eq!(data.get_step(), MigrationStep::Running);
-    assert_eq!(data.get_progress().row_count(), 4);
+    assert_eq!(data.get_progress().row_count(), 5);
     check(&render(&window), "migration-running", snapshots.as_deref());
 
     pump(&app, &wizard, service.until(finished));
@@ -124,7 +127,7 @@ fn the_wizard_walks_from_detection_to_next_steps() {
         .iter()
         .map(|r| r.state.to_string())
         .collect();
-    assert_eq!(states, ["Copied", "Copied", "Copied", "Created"]);
+    assert_eq!(states, ["Copied", "Copied", "Copied", "Copied", "Created"]);
     assert!(
         data.get_settings()
             .iter()
@@ -158,7 +161,10 @@ fn the_wizard_walks_from_detection_to_next_steps() {
     assert_eq!(machine.docker_config()["currentContext"], "wisp");
     let copied: Vec<String> = target.with(|s| s.volumes.iter().map(|v| v.name.clone()).collect());
     assert!(copied.contains(&"pgdata".to_owned()) && copied.contains(&ANONYMOUS.to_owned()));
-    assert!(!copied.contains(&"cache".to_owned()));
+    assert!(
+        copied.contains(&"cache".to_owned()),
+        "the in-use volume web keeps data in was ticked with it",
+    );
 
     pump(
         &app,

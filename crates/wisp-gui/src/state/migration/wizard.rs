@@ -97,6 +97,10 @@ pub fn volume_items(plan: &Plan) -> Vec<ReviewItem> {
                 selected: true,
             };
             match &item.action {
+                VolumeAction::Copy if volume.is_anonymous() && !item.used_by.is_empty() => {
+                    row.selected = false;
+                    row.reason = text::volume_used_by(&item.used_by);
+                }
                 VolumeAction::Copy => {}
                 VolumeAction::Replace { resume: true } => {
                     row.reason =
@@ -123,7 +127,8 @@ pub fn volume_items(plan: &Plan) -> Vec<ReviewItem> {
 }
 
 /// Never ticked up front: recreating containers is opt-in. The review plan asks for all of
-/// them, so a skip here is a real obstacle.
+/// them, so a skip here is a real obstacle, except a volume in use: the run copies the volumes
+/// the user ticks even then.
 pub fn container_items(plan: &Plan) -> Vec<ReviewItem> {
     plan.containers
         .iter()
@@ -145,14 +150,21 @@ pub fn container_items(plan: &Plan) -> Vec<ReviewItem> {
                 selected: false,
             };
             match &item.action {
-                ContainerAction::Recreate { name, warnings } => {
+                ContainerAction::Recreate { name, warnings, .. } => {
                     row.reason = text::container_recreate(&container.name, name, warnings);
                     if !warnings.is_empty() {
                         row.tone = StatusTone::Warning;
                     }
                 }
                 ContainerAction::Skip { reason } => {
-                    row.selectable = matches!(reason, ContainerSkip::NotSelected);
+                    row.selectable = matches!(
+                        reason,
+                        ContainerSkip::NotSelected
+                            | ContainerSkip::VolumeNotCopied {
+                                reason: VolumeSkip::InUse { .. },
+                                ..
+                            },
+                    );
                     row.reason = text::container_skip(reason);
                     row.tone = text::container_skip_tone(reason);
                 }

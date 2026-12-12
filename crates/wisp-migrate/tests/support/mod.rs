@@ -323,6 +323,16 @@ fn container_inspect(state: &EngineState, container: &FakeContainer) -> Value {
         "Config": config,
         "HostConfig": spec.get("HostConfig").cloned().unwrap_or_else(|| json!({})),
         "NetworkSettings": {"Networks": networks},
+        "Mounts": container.mounts.iter().map(|m| json!({
+            "Type": "volume",
+            "Name": m.volume,
+            "Source": format!("/var/lib/docker/volumes/{}/_data", m.volume),
+            "Destination": m.target,
+            "Driver": "local",
+            "Mode": "",
+            "RW": !m.read_only,
+            "Propagation": "",
+        })).collect::<Vec<_>>(),
     })
 }
 

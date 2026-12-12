@@ -48,9 +48,9 @@ All tagged images and all named volumes are selected by default.
 | `--no-volumes` | Leave all volumes out |
 | `--no-settings` | Leave the settings out |
 | `--include-dangling` | Also copy untagged images |
-| `--include-anonymous` | Also copy anonymous volumes |
+| `--include-anonymous` | Also copy anonymous volumes that no recreated container uses |
 | `--include-in-use` | Also copy volumes that running containers use |
-| `--overwrite` | Replace volumes that already exist on Wisp, and move tags that Wisp has on other images |
+| `--overwrite` | Replace volumes that already exist on Wisp, move tags that Wisp has on other images, and replace a container copy an earlier run created without its data (below) |
 | `--fresh` | Forget what earlier runs recorded and start over |
 
 Example: copy two images and one volume, nothing else.
@@ -67,7 +67,7 @@ wisp migrate --image postgres:17 --image node:22 --volume pgdata --no-settings
 | Untagged (dangling) images | Only with `--include-dangling` | |
 | Docker Desktop's own images | No | Images of Docker Desktop itself, such as its Kubernetes and extension images |
 | Named volumes | Yes | Name, labels and driver options, plus the data with owners and modes. Both sides are checksummed. |
-| Anonymous volumes | Only with `--include-anonymous` | |
+| Anonymous volumes | Only with `--include-anonymous`, or when a recreated container uses them | |
 | Volumes in use by running containers | Only with `--include-in-use` | See below |
 | Selected `daemon.json` settings | Yes | Into `[docker.daemon]` in Wisp's config |
 | Manual proxy settings | Yes | Into `[docker.daemon]` as `proxies` |
@@ -96,7 +96,7 @@ To read the settings from other files, pass `--desktop-settings <PATH>` (default
 
 **In use.** A volume that a running Docker Desktop container uses is skipped by default, because the copy may be inconsistent, especially for databases. Stop the container in Docker Desktop and run `wisp migrate` again. Or pass `--include-in-use` and accept the risk.
 
-**Anonymous.** Volumes that Docker created without a name (a 64-character hex ID) are usually left over from old containers. They are skipped unless you pass `--include-anonymous`. A real Docker Desktop install can have many of them.
+**Anonymous.** Volumes that Docker created without a name (a 64-character hex ID) are usually left over from old containers. They are skipped unless you pass `--include-anonymous`. A real Docker Desktop install can have many of them. An anonymous volume that a container you recreate keeps its data in is copied anyway; see [Standalone containers](#standalone-containers).
 
 **Other reasons**, each shown in the plan:
 
@@ -145,7 +145,38 @@ Images and volumes are migrated, so recreating containers is quick.
   ```
 
   Switch the docker context to Wisp first (below), so the command runs on Wisp.
-- **Standalone containers:** `wisp migrate --containers` recreates them on Wisp with the same configuration, stopped; `--container <name>` (repeatable) picks single ones. Start them with `docker start <name>`. Containers that cannot be reproduced exactly are skipped and listed, so you can recreate them with `docker run` (`docker inspect <name>` against Docker Desktop's context shows their options).
+- **Standalone containers:** `wisp migrate --containers` recreates them on Wisp with the same configuration, stopped; `--container <name>` (repeatable) picks single ones. Start them with `docker start <name>`. Containers that cannot be reproduced exactly are skipped and listed, so you can recreate them with `docker run` (`docker inspect <name>` against Docker Desktop's context shows their options). See [Standalone containers](#standalone-containers) for their data.
+
+### Standalone containers
+
+A recreated container gets the data of every volume it mounts. Files in its writable layer, outside volumes, are not copied.
+
+- **Anonymous volumes.** Many images declare a `VOLUME`, such as `postgres` for `/var/lib/postgresql`, so a container started without `-v` keeps its data in an anonymous volume. When you recreate such a container, its anonymous volumes are copied under the same name, also without `--include-anonymous`, and the plan shows them as `copy <id> <size>, used by <container>`. The copy on Wisp mounts them by name at the same path, so Wisp does not create a new, empty volume for it. Several containers that share one anonymous volume share the copy as well.
+- **A volume that is not copied** makes the container skipped, with the reason, instead of recreating it with empty data: the volume is left out (`--no-volumes`, or `--volume` without its name), a running container uses it (stop that container in Docker Desktop, or pass `--include-in-use`), or it cannot be copied at all (another driver, or a bind or network mount). A volume that already exists on Wisp is mounted as it is; `--overwrite` replaces it first.
+- **A volume whose copy fails** during the run also skips the container. Run `wisp migrate` again.
+
+#### Containers recreated without their data
+
+Wisp versions before the fix for [#170](https://github.com/arellak/Wisp/issues/170) recreated such containers with a new, empty anonymous volume, and the migration record marks them as done. The plan now lists them as `an earlier run recreated it as <name> without its data in volume <id>`. Two ways to repair one, here for a container named `pg`:
+
+Stop the copy on Wisp first (`docker --context wisp stop pg`), and stop the original in Docker Desktop, so its volume is not in use.
+
+1. Remove the copy on Wisp and recreate it. `docker rm` without `-v` keeps the copy's volumes:
+
+   ```powershell
+   docker --context wisp rm pg
+   wisp migrate --container pg --no-images --no-settings
+   ```
+
+   Wisp sees that its earlier copy is gone and creates it again, with its data. Volumes that are not on Wisp yet are copied too; add `--volume <id>` to copy only the container's volume.
+2. Let Wisp replace the copy: pass `--overwrite`. Wisp removes the copy only if it is stopped and is still the container the earlier run created, and keeps its volumes. `--overwrite` also replaces every other volume that exists on Wisp under a Docker Desktop volume's name, so limit the run to the container's volume (its ID is in the plan):
+
+   ```powershell
+   wisp migrate --container pg --dry-run
+   wisp migrate --container pg --volume <id> --no-images --no-settings --overwrite
+   ```
+
+Either way the volume the copy had before stays on Wisp. Once the container works, `docker volume ls --filter dangling=true` lists it and `docker volume rm <id>` removes it.
 
 ## Switch the docker context
 

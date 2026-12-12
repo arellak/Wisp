@@ -127,10 +127,14 @@ pub struct Volume {
     pub created_at: Option<String>,
 }
 
+/// The 64 hex digits moby names an anonymous volume with.
+pub fn is_anonymous_name(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Volume {
     pub fn is_anonymous(&self) -> bool {
-        self.labels.contains_key(ANONYMOUS_VOLUME)
-            || (self.name.len() == 64 && self.name.bytes().all(|b| b.is_ascii_hexdigit()))
+        self.labels.contains_key(ANONYMOUS_VOLUME) || is_anonymous_name(&self.name)
     }
 
     /// A `local` volume with mount options is a bind or network mount, not data in the engine.

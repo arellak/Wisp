@@ -176,6 +176,10 @@ pub struct VolumePlan {
     /// Running source containers that use the volume while it is copied.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub in_use_by: Vec<String>,
+    /// Containers this run recreates that mount the volume. Their anonymous volumes join
+    /// the plan without `--include-anonymous` (GH-170).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -249,6 +253,10 @@ pub enum ContainerAction {
     Recreate {
         name: String,
         warnings: Vec<ContainerWarning>,
+        /// `--overwrite`: the ID of a stopped copy an earlier run created without the
+        /// container's data, removed first. Its volumes stay on the target.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
     },
     Skip {
         reason: ContainerSkip,
@@ -315,25 +323,32 @@ impl Plan {
             })
             .collect();
         images.sort_by_key(|plan| plan.image.display_name());
-        let mut volumes: Vec<VolumePlan> = source
-            .volumes
-            .iter()
-            .map(|volume| {
-                let running = source.running_users(&volume.name);
-                let action = volume_action(volume, &running, source, target, state, selection);
-                let in_use_by = if matches!(action, VolumeAction::Skip { .. }) {
-                    Vec::new()
-                } else {
-                    running
-                };
-                VolumePlan {
-                    volume: volume.clone(),
-                    action,
-                    in_use_by,
-                }
+        let user_containers = source.containers.iter().filter(|c| !c.is_desktop_system());
+        let (composed, standalone): (Vec<&Container>, Vec<&Container>) =
+            user_containers.partition(|c| c.compose_project().is_some());
+        let mut containers: Vec<ContainerPlan> = standalone
+            .into_iter()
+            .map(|container| ContainerPlan {
+                action: container_action(container, target, state, selection),
+                container: container.clone(),
             })
             .collect();
-        volumes.sort_by(|a, b| a.volume.name.cmp(&b.volume.name));
+        let volumes = loop {
+            let volumes = volume_plans(source, target, state, selection, &containers);
+            let mut dropped = false;
+            for plan in &mut containers {
+                if !matches!(plan.action, ContainerAction::Recreate { .. }) {
+                    continue;
+                }
+                if let Some(reason) = volume_not_copied(&plan.container, &volumes, target) {
+                    plan.action = ContainerAction::Skip { reason };
+                    dropped = true;
+                }
+            }
+            if !dropped {
+                break volumes;
+            }
+        };
         warnings.extend(
             volumes
                 .iter()
@@ -343,21 +358,12 @@ impl Plan {
                     containers: plan.in_use_by.clone(),
                 }),
         );
-        let user_containers = source.containers.iter().filter(|c| !c.is_desktop_system());
-        let (composed, standalone): (Vec<&Container>, Vec<&Container>) =
-            user_containers.partition(|c| c.compose_project().is_some());
         Ok(Self {
             source: source.info.clone(),
             target: target.info.clone(),
             images,
             volumes,
-            containers: standalone
-                .into_iter()
-                .map(|container| ContainerPlan {
-                    action: container_action(container, target, state, selection),
-                    container: container.clone(),
-                })
-                .collect(),
+            containers,
             compose_projects: compose_projects(&composed),
             warnings,
             overwrite: selection.overwrite,
@@ -477,8 +483,73 @@ fn image_action(
     }
 }
 
+/// `containers` are the ones planned for recreation so far; their anonymous volumes count as
+/// named by `--volume`, unless `--no-volumes` leaves every volume out.
+fn volume_plans(
+    source: &Inventory,
+    target: &Inventory,
+    state: &MigrationState,
+    selection: &Selection,
+    containers: &[ContainerPlan],
+) -> Vec<VolumePlan> {
+    let recreated: Vec<&Container> = containers
+        .iter()
+        .filter(|plan| matches!(plan.action, ContainerAction::Recreate { .. }))
+        .map(|plan| &plan.container)
+        .collect();
+    let mut volumes: Vec<VolumePlan> = source
+        .volumes
+        .iter()
+        .map(|volume| {
+            let used_by: Vec<String> = recreated
+                .iter()
+                .filter(|c| c.volumes.contains(&volume.name))
+                .map(|c| c.name.clone())
+                .collect();
+            let needed = !used_by.is_empty() && volume.is_anonymous();
+            let running = source.running_users(&volume.name);
+            let action = volume_action(volume, needed, &running, source, target, state, selection);
+            let in_use_by = if matches!(action, VolumeAction::Skip { .. }) {
+                Vec::new()
+            } else {
+                running
+            };
+            VolumePlan {
+                volume: volume.clone(),
+                action,
+                in_use_by,
+                used_by,
+            }
+        })
+        .collect();
+    volumes.sort_by(|a, b| a.volume.name.cmp(&b.volume.name));
+    volumes
+}
+
+/// A volume the container mounts that will not be on the target after the run.
+fn volume_not_copied(
+    container: &Container,
+    volumes: &[VolumePlan],
+    target: &Inventory,
+) -> Option<ContainerSkip> {
+    container.volumes.iter().find_map(|name| {
+        let plan = volumes.iter().find(|plan| plan.volume.name == *name)?;
+        match &plan.action {
+            VolumeAction::Skip { reason } if target.volume(name).is_none() => {
+                Some(ContainerSkip::VolumeNotCopied {
+                    volume: name.clone(),
+                    reason: reason.clone(),
+                })
+            }
+            _ => None,
+        }
+    })
+}
+
+/// `needed`: an anonymous volume a container to recreate keeps its data in.
 fn volume_action(
     volume: &Volume,
+    needed: bool,
     running: &[String],
     source: &Inventory,
     target: &Inventory,
@@ -486,8 +557,10 @@ fn volume_action(
     selection: &Selection,
 ) -> VolumeAction {
     let skip = |reason| VolumeAction::Skip { reason };
-    let Some(explicit) = explicitly(&selection.volumes, |name| name == volume.name) else {
-        return skip(VolumeSkip::NotSelected);
+    let explicit = match explicitly(&selection.volumes, |name| name == volume.name) {
+        Some(explicit) => explicit || needed,
+        None if needed && matches!(selection.volumes, Scope::Only(_)) => true,
+        None => return skip(VolumeSkip::NotSelected),
     };
     if volume.driver != "local" {
         return skip(VolumeSkip::Driver {
@@ -541,15 +614,40 @@ fn container_action(
     if !selected {
         return skip(ContainerSkip::NotSelected);
     }
-    if let Some(record) = state
+    let earlier = state
         .containers
         .get(&container.id)
         .filter(|record| record.status == ItemStatus::Done)
-    {
-        return skip(ContainerSkip::Recreated {
-            name: record.name.clone(),
+        .and_then(|record| {
+            target
+                .containers
+                .iter()
+                .find(|c| Some(c.id.as_str()) == record.target_id.as_deref())
         });
-    }
+    let replaces = match earlier {
+        Some(copy) => {
+            let missing: Vec<String> = container
+                .volumes
+                .iter()
+                .filter(|volume| !copy.volumes.contains(volume))
+                .cloned()
+                .collect();
+            if missing.is_empty() {
+                return skip(ContainerSkip::Recreated {
+                    name: copy.name.clone(),
+                });
+            }
+            if !selection.overwrite || copy.running {
+                return skip(ContainerSkip::RecreatedWithoutData {
+                    name: copy.name.clone(),
+                    volumes: missing,
+                    running: copy.running,
+                });
+            }
+            Some(copy)
+        }
+        None => None,
+    };
     let warnings = match &container.recreation {
         Some(Recreation::Possible { warnings }) => warnings.clone(),
         Some(Recreation::Impossible { reason }) => return skip(reason.clone()),
@@ -559,6 +657,13 @@ fn container_action(
             });
         }
     };
+    if let Some(copy) = replaces {
+        return ContainerAction::Recreate {
+            name: copy.name.clone(),
+            warnings,
+            replaces: Some(copy.id.clone()),
+        };
+    }
     let taken = |name: &str| target.containers.iter().any(|c| c.name == name);
     let renamed = format!("{}-dd", container.name);
     let name = match (taken(&container.name), taken(&renamed)) {
@@ -570,7 +675,11 @@ fn container_action(
             });
         }
     };
-    ContainerAction::Recreate { name, warnings }
+    ContainerAction::Recreate {
+        name,
+        warnings,
+        replaces: None,
+    }
 }
 
 fn compose_projects(containers: &[&Container]) -> Vec<ComposeProject> {
@@ -958,10 +1067,13 @@ mod tests {
             bound,
         ];
         let mut target = inventory("WISP", Vec::new(), Vec::new());
+        let mut copy = container("old", false, &[], None);
+        copy.id = "new-id".to_owned();
         target.containers = vec![
             container("api", false, &[], None),
             container("cron", false, &[], None),
             container("cron-dd", false, &[], None),
+            copy,
         ];
         let mut state = MigrationState::new("DD", "WISP");
         state.containers.insert(
@@ -986,6 +1098,7 @@ mod tests {
         let recreate = |name: &str| ContainerAction::Recreate {
             name: name.to_owned(),
             warnings: Vec::new(),
+            replaces: None,
         };
         let skip = |reason| ContainerAction::Skip { reason };
         assert_eq!(
@@ -1016,6 +1129,279 @@ mod tests {
         };
         let plan = Plan::compute(&source, &target, &state, &only_web).unwrap();
         assert_eq!(plan.containers_to_recreate().count(), 1);
+
+        target.containers.retain(|c| c.id != "new-id");
+        let plan = Plan::compute(&source, &target, &state, &all).unwrap();
+        assert_eq!(
+            plan.containers[2].action,
+            recreate("old"),
+            "a copy removed from Wisp is created again",
+        );
+    }
+
+    fn by_name<'a>(plan: &'a Plan, name: &str) -> &'a VolumePlan {
+        plan.volumes.iter().find(|p| p.volume.name == name).unwrap()
+    }
+
+    fn container_action_of<'a>(plan: &'a Plan, name: &str) -> &'a ContainerAction {
+        &plan
+            .containers
+            .iter()
+            .find(|c| c.container.name == name)
+            .unwrap()
+            .action
+    }
+
+    #[test]
+    fn anonymous_volumes_follow_the_containers_that_keep_data_in_them() {
+        let (own, shared, leftover, busy) = (
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            "d".repeat(64),
+        );
+        let mut source = inventory(
+            "DD",
+            vec![image(&"1".repeat(64), &["postgres:18"], 8)],
+            vec![
+                volume(&own, 10),
+                volume(&shared, 20),
+                volume(&leftover, 30),
+                volume(&busy, 40),
+                volume("pgdata", 50),
+            ],
+        );
+        source.containers = vec![
+            container("db", false, &[&own, &shared], None),
+            container("worker", false, &[&shared], None),
+            container("live", true, &[&busy], None),
+            container("idle", false, &[&leftover], None),
+        ];
+        let target = inventory("WISP", Vec::new(), Vec::new());
+        let state = MigrationState::new("DD", "WISP");
+        let picked = |volumes: Scope| Selection {
+            volumes,
+            containers: Scope::Only(BTreeSet::from([
+                "db".to_owned(),
+                "worker".to_owned(),
+                "live".to_owned(),
+            ])),
+            ..Selection::default()
+        };
+        let recreate = |name: &str| ContainerAction::Recreate {
+            name: name.to_owned(),
+            warnings: Vec::new(),
+            replaces: None,
+        };
+
+        let plan = Plan::compute(&source, &target, &state, &picked(Scope::All)).unwrap();
+        assert_eq!(by_name(&plan, &own).action, VolumeAction::Copy);
+        assert_eq!(by_name(&plan, &own).used_by, ["db"]);
+        assert_eq!(by_name(&plan, &shared).action, VolumeAction::Copy);
+        assert_eq!(by_name(&plan, &shared).used_by, ["db", "worker"]);
+        assert_eq!(
+            by_name(&plan, &leftover).action,
+            skip_volume(VolumeSkip::Anonymous),
+        );
+        assert_eq!(by_name(&plan, "pgdata").action, VolumeAction::Copy);
+        assert!(by_name(&plan, "pgdata").used_by.is_empty());
+        assert_eq!(container_action_of(&plan, "db"), &recreate("db"));
+        assert_eq!(container_action_of(&plan, "worker"), &recreate("worker"));
+        let live = ContainerSkip::VolumeNotCopied {
+            volume: busy.clone(),
+            reason: VolumeSkip::InUse {
+                containers: vec!["live".to_owned()],
+            },
+        };
+        assert_eq!(
+            container_action_of(&plan, "live"),
+            &ContainerAction::Skip {
+                reason: live.clone(),
+            },
+        );
+        assert!(live.to_string().contains("--include-in-use"), "{live}");
+        assert_eq!(
+            by_name(&plan, &busy).action,
+            skip_volume(VolumeSkip::Anonymous),
+            "a skipped container pulls nothing in",
+        );
+
+        let in_use = Selection {
+            include_in_use: true,
+            ..picked(Scope::All)
+        };
+        let plan = Plan::compute(&source, &target, &state, &in_use).unwrap();
+        assert_eq!(container_action_of(&plan, "live"), &recreate("live"));
+        assert_eq!(by_name(&plan, &busy).in_use_by, ["live"]);
+
+        let only_pgdata = picked(Scope::Only(BTreeSet::from(["pgdata".to_owned()])));
+        let plan = Plan::compute(&source, &target, &state, &only_pgdata).unwrap();
+        assert_eq!(by_name(&plan, &own).action, VolumeAction::Copy);
+        assert_eq!(by_name(&plan, &shared).action, VolumeAction::Copy);
+        assert_eq!(
+            by_name(&plan, &leftover).action,
+            skip_volume(VolumeSkip::NotSelected),
+        );
+
+        let plan = Plan::compute(&source, &target, &state, &picked(Scope::Nothing)).unwrap();
+        assert!(plan.volumes_to_copy().next().is_none());
+        let left_out = ContainerSkip::VolumeNotCopied {
+            volume: own.clone(),
+            reason: VolumeSkip::NotSelected,
+        };
+        assert_eq!(
+            container_action_of(&plan, "db"),
+            &ContainerAction::Skip {
+                reason: left_out.clone(),
+            },
+        );
+        assert!(left_out.to_string().contains("--no-volumes"), "{left_out}");
+        assert!(matches!(
+            container_action_of(&plan, "worker"),
+            ContainerAction::Skip {
+                reason: ContainerSkip::VolumeNotCopied { .. },
+            },
+        ));
+
+        let mut on_wisp = inventory("WISP", Vec::new(), vec![volume(&own, 10)]);
+        on_wisp.info = target.info.clone();
+        let plan = Plan::compute(&source, &on_wisp, &state, &picked(Scope::All)).unwrap();
+        assert_eq!(
+            by_name(&plan, &own).action,
+            skip_volume(VolumeSkip::ExistsOnTarget),
+        );
+        assert_eq!(by_name(&plan, &own).used_by, ["db"]);
+        assert_eq!(
+            container_action_of(&plan, "db"),
+            &recreate("db"),
+            "a volume already on Wisp is mounted as it is",
+        );
+        let overwrite = Selection {
+            overwrite: true,
+            ..picked(Scope::All)
+        };
+        let plan = Plan::compute(&source, &on_wisp, &state, &overwrite).unwrap();
+        assert_eq!(
+            by_name(&plan, &own).action,
+            VolumeAction::Replace { resume: false },
+        );
+    }
+
+    #[test]
+    fn a_named_volume_left_out_skips_the_container() {
+        let mut source = inventory(
+            "DD",
+            vec![image(&"1".repeat(64), &["postgres:18"], 8)],
+            vec![volume("pgdata", 10), volume("other", 10)],
+        );
+        source.containers = vec![container("db", false, &["pgdata"], None)];
+        let selection = Selection {
+            volumes: Scope::Only(BTreeSet::from(["other".to_owned()])),
+            containers: Scope::All,
+            ..Selection::default()
+        };
+        let state = MigrationState::new("DD", "WISP");
+        let target = inventory("WISP", Vec::new(), Vec::new());
+        let plan = Plan::compute(&source, &target, &state, &selection).unwrap();
+        assert_eq!(
+            container_action_of(&plan, "db"),
+            &ContainerAction::Skip {
+                reason: ContainerSkip::VolumeNotCopied {
+                    volume: "pgdata".to_owned(),
+                    reason: VolumeSkip::NotSelected,
+                },
+            },
+        );
+        let target = inventory("WISP", Vec::new(), vec![volume("pgdata", 1)]);
+        let plan = Plan::compute(&source, &target, &state, &selection).unwrap();
+        assert!(matches!(
+            container_action_of(&plan, "db"),
+            ContainerAction::Recreate { .. },
+        ));
+    }
+
+    #[test]
+    fn a_copy_recreated_without_its_data_is_replaced_only_with_overwrite() {
+        let (data, empty) = ("a".repeat(64), "e".repeat(64));
+        let mut source = inventory(
+            "DD",
+            vec![image(&"1".repeat(64), &["postgres:18"], 8)],
+            vec![volume(&data, 10)],
+        );
+        source.containers = vec![container("pg", false, &[&data], None)];
+        let mut copy = container("pg", false, &[&empty], None);
+        copy.id = "copy-id".to_owned();
+        let mut target = inventory("WISP", Vec::new(), vec![volume(&empty, 1)]);
+        target.containers = vec![copy];
+        let mut state = MigrationState::new("DD", "WISP");
+        state.containers.insert(
+            "pg-id".to_owned(),
+            ContainerRecord {
+                status: ItemStatus::Done,
+                name: "pg".to_owned(),
+                target_id: Some("copy-id".to_owned()),
+                error: None,
+            },
+        );
+        let only_pg = Selection {
+            containers: Scope::Only(BTreeSet::from(["pg".to_owned()])),
+            ..Selection::default()
+        };
+        let without_data = |running| ContainerAction::Skip {
+            reason: ContainerSkip::RecreatedWithoutData {
+                name: "pg".to_owned(),
+                volumes: vec![data.clone()],
+                running,
+            },
+        };
+
+        let plan = Plan::compute(&source, &target, &state, &only_pg).unwrap();
+        assert_eq!(container_action_of(&plan, "pg"), &without_data(false));
+        assert_eq!(
+            by_name(&plan, &data).action,
+            skip_volume(VolumeSkip::Anonymous),
+        );
+        let ContainerAction::Skip { reason } = container_action_of(&plan, "pg") else {
+            unreachable!();
+        };
+        let guidance = reason.to_string();
+        assert!(
+            guidance.contains("--overwrite") && guidance.contains("docker rm pg"),
+            "{guidance}",
+        );
+
+        let overwrite = Selection {
+            overwrite: true,
+            ..only_pg.clone()
+        };
+        let plan = Plan::compute(&source, &target, &state, &overwrite).unwrap();
+        assert_eq!(
+            container_action_of(&plan, "pg"),
+            &ContainerAction::Recreate {
+                name: "pg".to_owned(),
+                warnings: Vec::new(),
+                replaces: Some("copy-id".to_owned()),
+            },
+        );
+        assert_eq!(by_name(&plan, &data).action, VolumeAction::Copy);
+        assert_eq!(by_name(&plan, &data).used_by, ["pg"]);
+
+        target.containers[0].running = true;
+        let plan = Plan::compute(&source, &target, &state, &overwrite).unwrap();
+        assert_eq!(container_action_of(&plan, "pg"), &without_data(true));
+
+        target.containers[0].running = false;
+        target.containers[0].volumes = vec![data.clone()];
+        let plan = Plan::compute(&source, &target, &state, &overwrite).unwrap();
+        assert_eq!(
+            container_action_of(&plan, "pg"),
+            &ContainerAction::Skip {
+                reason: ContainerSkip::Recreated {
+                    name: "pg".to_owned(),
+                },
+            },
+            "a copy with its data is left alone",
+        );
     }
 
     #[test]

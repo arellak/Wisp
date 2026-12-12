@@ -564,7 +564,7 @@ async fn selected_containers_are_recreated_stopped_and_the_rest_is_explained() {
         .map(|c| (c.container.name.as_str(), &c.action))
         .collect();
     assert!(
-        matches!(actions[0], ("web", ContainerAction::Recreate { name, warnings }) if name == "web" && warnings.len() == 1),
+        matches!(actions[0], ("web", ContainerAction::Recreate { name, warnings, .. }) if name == "web" && warnings.len() == 1),
     );
     assert_eq!(
         actions[1..],
@@ -588,6 +588,7 @@ async fn selected_containers_are_recreated_stopped_and_the_rest_is_explained() {
                 &ContainerAction::Recreate {
                     name: "shop-api".to_owned(),
                     warnings: Vec::new(),
+                    replaces: None,
                 },
             ),
         ],
@@ -648,4 +649,235 @@ async fn selected_containers_are_recreated_stopped_and_the_rest_is_explained() {
             .iter()
             .any(|c| c.name == "shop-api" && !c.running)
     }));
+}
+
+const PG_PATH: &str = "/var/lib/postgresql";
+
+fn postgres_image() -> FakeImage {
+    FakeImage::new('5', &["postgres:18"], 400).with_volumes(&[PG_PATH])
+}
+
+/// The anonymous volume moby made for the image's `VOLUME`, with a marker file in it.
+fn pg_anonymous(seed: char) -> FakeVolume {
+    let mut volume = FakeVolume::new(&seed.to_string().repeat(64), "2026-11-02T00:00:00Z")
+        .with_file("", FakeFile::dir(0o700, 999))
+        .with_file("PG_VERSION", FakeFile::file(0o600, 999, b"18\n"))
+        .with_file("marker", FakeFile::file(0o600, 999, b"gh-170\n"));
+    volume
+        .labels
+        .insert("com.docker.volume.anonymous".to_owned(), String::new());
+    volume
+}
+
+fn pg_container(volume: &str) -> FakeContainer {
+    FakeContainer {
+        id: "e".repeat(64),
+        name: "pg".to_owned(),
+        image: "postgres:18".to_owned(),
+        labels: Default::default(),
+        mounts: vec![support::FakeMount {
+            volume: volume.to_owned(),
+            target: PG_PATH.to_owned(),
+            read_only: false,
+            named: false,
+        }],
+        running: false,
+        spec: json!({
+            "Image": "postgres:18",
+            "Volumes": {PG_PATH: {}},
+            "HostConfig": {"NetworkMode": "bridge"},
+        }),
+    }
+}
+
+fn only_pg(overwrite: bool) -> Selection {
+    Selection {
+        images: Scope::Nothing,
+        containers: Scope::Only(BTreeSet::from(["pg".to_owned()])),
+        overwrite,
+        ..Selection::default()
+    }
+}
+
+fn assert_mounts_its_data(target: &FakeEngine, data: &FakeVolume) {
+    let copy = target.with(|s| s.containers.iter().find(|c| c.name == "pg").cloned());
+    let copy = copy.expect("pg was created on the target");
+    assert!(!copy.running);
+    assert_eq!(
+        copy.spec["HostConfig"]["Mounts"],
+        json!([{"Type": "volume", "Source": data.name, "Target": PG_PATH}]),
+    );
+    assert_eq!(copy.mounts.len(), 1, "{:?}", copy.mounts);
+    assert_eq!(copy.mounts[0].volume, data.name);
+    assert_eq!(copy.mounts[0].target, PG_PATH);
+    assert_eq!(
+        target.with(|s| s.volume(&data.name).unwrap().files.clone()),
+        data.files,
+        "the marker reached Wisp",
+    );
+}
+
+/// GH-170: a recreated container mounts a copy of its anonymous volume, not a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recreated_container_keeps_the_data_of_its_anonymous_volume() {
+    let data = pg_anonymous('a');
+    let leftover = pg_anonymous('b');
+    let mut source = source_state();
+    source.images = vec![postgres_image()];
+    source.volumes = vec![data.clone(), leftover.clone()];
+    source.containers = vec![pg_container(&data.name)];
+    let source = FakeEngine::start(source).await;
+    let mut target = target_state();
+    target.images = vec![postgres_image()];
+    let target = FakeEngine::start(target).await;
+    let source_before = source.with(|s| s.lists());
+    let run = Run::new();
+
+    let plan = run.plan(&source, &target, &only_pg(false)).await;
+    let pulled = plan
+        .volumes
+        .iter()
+        .find(|p| p.volume.name == data.name)
+        .unwrap();
+    assert_eq!(pulled.action, VolumeAction::Copy);
+    assert_eq!(pulled.used_by, ["pg"]);
+    let other = plan
+        .volumes
+        .iter()
+        .find(|p| p.volume.name == leftover.name)
+        .unwrap();
+    assert_eq!(
+        other.action,
+        VolumeAction::Skip {
+            reason: VolumeSkip::Anonymous,
+        },
+    );
+    assert!(matches!(
+        plan.containers[0].action,
+        ContainerAction::Recreate { .. },
+    ));
+
+    let report = run.execute(&source, &target, &plan).await;
+
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    assert_eq!(report.volumes.items, 1);
+    assert!(outcomes(&report).contains(&(
+        "pg".to_owned(),
+        Outcome::Created {
+            name: "pg".to_owned(),
+        },
+    )));
+    assert_mounts_its_data(&target, &data);
+    assert_eq!(
+        volume_names(&target),
+        BTreeSet::from([data.name.clone()]),
+        "no new anonymous volume on Wisp",
+    );
+    assert_eq!(source.with(|s| s.lists()), source_before, "source lists");
+    assert_only_helper_writes(&source);
+
+    let no_volumes = Selection {
+        volumes: Scope::Nothing,
+        ..only_pg(false)
+    };
+    let fresh = Run::new();
+    let plan = fresh
+        .plan(
+            &source,
+            &FakeEngine::start(target_state()).await,
+            &no_volumes,
+        )
+        .await;
+    assert_eq!(
+        plan.containers[0].action,
+        ContainerAction::Skip {
+            reason: ContainerSkip::VolumeNotCopied {
+                volume: data.name.clone(),
+                reason: VolumeSkip::NotSelected,
+            },
+        },
+    );
+}
+
+/// GH-170 repair: a copy an earlier run created with an empty anonymous volume is replaced
+/// with `--overwrite`; its own volume stays on Wisp.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_earlier_copy_without_its_data_is_replaced_with_overwrite() {
+    let data = pg_anonymous('a');
+    let mut source = source_state();
+    source.images = vec![postgres_image()];
+    source.volumes = vec![data.clone()];
+    source.containers = vec![pg_container(&data.name)];
+    let source = FakeEngine::start(source).await;
+    let empty = FakeVolume::new(&"9".repeat(64), "2026-12-12T00:00:00Z");
+    let mut broken = pg_container(&empty.name);
+    broken.id = "f".repeat(64);
+    let mut target = target_state();
+    target.images = vec![postgres_image()];
+    target.volumes = vec![empty.clone()];
+    target.containers = vec![broken.clone()];
+    let target = FakeEngine::start(target).await;
+    let run = Run::new();
+    let mut state = MigrationState::new("SOURCE", "WISP");
+    state.containers.insert(
+        "e".repeat(64),
+        wisp_migrate::state::ContainerRecord {
+            status: ItemStatus::Done,
+            name: "pg".to_owned(),
+            target_id: Some(broken.id.clone()),
+            error: None,
+        },
+    );
+    run.state_file.save(&state).unwrap();
+
+    let plan = run.plan(&source, &target, &only_pg(false)).await;
+    assert_eq!(
+        plan.containers[0].action,
+        ContainerAction::Skip {
+            reason: ContainerSkip::RecreatedWithoutData {
+                name: "pg".to_owned(),
+                volumes: vec![data.name.clone()],
+                running: false,
+            },
+        },
+    );
+    assert!(!plan.has_work());
+
+    let plan = run.plan(&source, &target, &only_pg(true)).await;
+    assert_eq!(
+        plan.containers[0].action,
+        ContainerAction::Recreate {
+            name: "pg".to_owned(),
+            warnings: Vec::new(),
+            replaces: Some(broken.id.clone()),
+        },
+    );
+    let report = run.execute(&source, &target, &plan).await;
+
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    assert!(target.with(|s| s.containers.iter().all(|c| c.id != broken.id)));
+    assert!(target.with(|s| s.requests.iter().any(|r| r
+        == &format!(
+            "DELETE /containers/{}?v=false&force=false&link=false",
+            broken.id,
+        ))));
+    assert_mounts_its_data(&target, &data);
+    assert_eq!(
+        volume_names(&target),
+        BTreeSet::from([data.name.clone(), empty.name.clone()]),
+        "the earlier copy's volume stays",
+    );
+    let recorded = run.state().containers["e".repeat(64).as_str()].clone();
+    assert_eq!(recorded.status, ItemStatus::Done);
+    assert_ne!(recorded.target_id, Some(broken.id.clone()));
+
+    let again = run.plan(&source, &target, &only_pg(true)).await;
+    assert_eq!(
+        again.containers[0].action,
+        ContainerAction::Skip {
+            reason: ContainerSkip::Recreated {
+                name: "pg".to_owned(),
+            },
+        },
+    );
 }

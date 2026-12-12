@@ -8,14 +8,14 @@ use std::{collections::HashMap, fmt};
 use bollard::{
     models::{
         ContainerConfig, ContainerCreateBody, ContainerInspectResponse, EndpointSettings,
-        HostConfig, HostConfigLogConfig, ImageConfig, MountType, NetworkingConfig,
+        HostConfig, HostConfigLogConfig, ImageConfig, Mount, MountType, NetworkingConfig,
         RestartPolicyNameEnum,
     },
-    query_parameters::CreateContainerOptions,
+    query_parameters::{CreateContainerOptions, RemoveContainerOptions},
 };
 use serde::Serialize;
 
-use crate::{engine::Engine, error::MigrateError};
+use crate::{engine::Engine, error::MigrateError, inventory::is_anonymous_name, plan::VolumeSkip};
 
 const DOCKER_SOCKETS: [&str; 2] = ["/var/run/docker.sock", "/run/docker.sock"];
 /// Where Docker Desktop mounts the Windows drives in its VM.
@@ -76,6 +76,22 @@ pub enum ContainerSkip {
     NetworkMissing {
         network: String,
     },
+    /// A volume the container keeps data in is neither copied by this run nor on Wisp, so
+    /// the copy would start with an empty one.
+    VolumeNotCopied {
+        volume: String,
+        reason: VolumeSkip,
+    },
+    /// The copy an earlier run created lacks these volumes of the original (GH-170).
+    RecreatedWithoutData {
+        name: String,
+        volumes: Vec<String>,
+        running: bool,
+    },
+    /// The volume's copy failed in this run, or it left Wisp after the plan.
+    VolumeNotReady {
+        volume: String,
+    },
 }
 
 impl fmt::Display for ContainerSkip {
@@ -116,6 +132,39 @@ impl fmt::Display for ContainerSkip {
                 f,
                 "its network {network} is not on Wisp; create it with `docker network create \
                  {network}` and retry",
+            ),
+            Self::VolumeNotCopied {
+                volume,
+                reason: VolumeSkip::NotSelected,
+            } => write!(
+                f,
+                "it keeps data in volume {volume}, which this run leaves out; drop \
+                 --no-volumes, or add --volume {volume}",
+            ),
+            Self::VolumeNotCopied { volume, reason } => write!(
+                f,
+                "it keeps data in volume {volume}, which is not copied: {reason}",
+            ),
+            Self::RecreatedWithoutData {
+                name,
+                volumes,
+                running: true,
+            } => write!(
+                f,
+                "an earlier run recreated it as {name} without its data in volume {}; stop \
+                 {name} on Wisp and run again with --overwrite to replace that copy",
+                volumes.join(", "),
+            ),
+            Self::RecreatedWithoutData { name, volumes, .. } => write!(
+                f,
+                "an earlier run recreated it as {name} without its data in volume {}; pass \
+                 --overwrite to replace that copy, or remove it on Wisp (`docker rm {name}` \
+                 keeps its volumes) and run again",
+                volumes.join(", "),
+            ),
+            Self::VolumeNotReady { volume } => write!(
+                f,
+                "its volume {volume} did not reach Wisp in this run; run `wisp migrate` again",
             ),
         }
     }
@@ -251,7 +300,9 @@ pub fn spec(
         .unwrap_or_default();
     let mut body = container_config(&config, image, inspect.id.as_deref());
     body.image = Some(image_ref.clone());
-    body.host_config = Some(host_config(host)?);
+    let mut host = host_config(host)?;
+    name_anonymous_volumes(inspect, &mut host, &mut body.volumes);
+    body.host_config = Some(host);
     body.networking_config = networking;
     Ok(Spec {
         body,
@@ -392,6 +443,59 @@ fn host_config(host: HostConfig) -> Result<HostConfig, ContainerSkip> {
     })
 }
 
+/// An anonymous volume comes from an image `VOLUME`, `-v /path` or `--mount` without a
+/// source, so the target would create a new, empty one. The copy mounts the migrated volume
+/// by name at the same path instead (GH-170).
+fn name_anonymous_volumes(
+    inspect: &ContainerInspectResponse,
+    host: &mut HostConfig,
+    volumes: &mut Option<Vec<String>>,
+) {
+    let anonymous = inspect.mounts.iter().flatten().filter_map(|point| {
+        let name = point.name.as_deref()?;
+        let destination = point.destination.as_deref()?;
+        (point.typ.as_deref() == Some("volume") && is_anonymous_name(name)).then_some((
+            name,
+            destination,
+            point.rw.unwrap_or(true),
+        ))
+    });
+    for (name, destination, rw) in anonymous {
+        let named_bind = host.binds.iter().flatten().any(|bind| {
+            bind.split_once(':')
+                .is_some_and(|(source, _)| source == name)
+        });
+        let mounts = host.mounts.get_or_insert_with(Vec::new);
+        if named_bind || mounts.iter().any(|m| m.source.as_deref() == Some(name)) {
+            continue;
+        }
+        let sourceless = mounts.iter_mut().find(|m| {
+            m.typ == Some(MountType::VOLUME)
+                && m.target.as_deref() == Some(destination)
+                && m.source.as_deref().is_none_or(str::is_empty)
+        });
+        match sourceless {
+            Some(mount) => mount.source = Some(name.to_owned()),
+            None => mounts.push(Mount {
+                typ: Some(MountType::VOLUME),
+                source: Some(name.to_owned()),
+                target: Some(destination.to_owned()),
+                read_only: (!rw).then_some(true),
+                ..Mount::default()
+            }),
+        }
+        if let Some(paths) = volumes.as_mut() {
+            paths.retain(|path| path != destination);
+        }
+    }
+    if host.mounts.as_ref().is_some_and(Vec::is_empty) {
+        host.mounts = None;
+    }
+    if volumes.as_ref().is_some_and(Vec::is_empty) {
+        *volumes = None;
+    }
+}
+
 fn is_default_log(log: &HostConfigLogConfig) -> bool {
     log.typ.as_deref().is_none_or(|typ| typ == "json-file")
         && log.config.as_ref().is_none_or(HashMap::is_empty)
@@ -516,14 +620,42 @@ pub struct ContainerJob<'a> {
 }
 
 impl ContainerJob<'_> {
+    /// Removes the copy an earlier run created, which must be stopped; its volumes stay.
+    pub async fn remove_copy(&self, id: &str) -> Result<(), MigrateError> {
+        let options = RemoveContainerOptions {
+            v: false,
+            force: false,
+            link: false,
+        };
+        match self.target.api.remove_container(id, Some(options)).await {
+            Ok(())
+            | Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(source) => Err(self
+                .target
+                .api_error(format!("remove the earlier copy {id}"))(
+                source
+            )),
+        }
+    }
+
     /// `image_id` maps a source image ID to the target's, for containers whose image is
-    /// known by ID only.
+    /// known by ID only. Every volume in `volumes` must be on the target already.
     pub async fn recreate(
         &self,
         id: &str,
         name: &str,
+        volumes: &[String],
         image_id: impl Fn(&str) -> Option<String>,
     ) -> Result<ContainerOutcome, MigrateError> {
+        for volume in volumes {
+            if self.target.inspect_volume(volume).await?.is_none() {
+                return Ok(ContainerOutcome::Skipped(ContainerSkip::VolumeNotReady {
+                    volume: volume.clone(),
+                }));
+            }
+        }
         let inspect = self.source.inspect_container(id).await?;
         let image = match inspect.image.as_deref() {
             Some(image) => self
@@ -574,7 +706,7 @@ impl ContainerJob<'_> {
 
 #[cfg(test)]
 mod tests {
-    use bollard::models::{DeviceMapping, Mount, NetworkSettings, RestartPolicy};
+    use bollard::models::{DeviceMapping, MountPoint, NetworkSettings, RestartPolicy};
 
     use super::*;
 
@@ -812,6 +944,102 @@ mod tests {
             Err(ContainerSkip::BindOutsideDrives {
                 source: r"\\wsl$\Ubuntu\home\me".to_owned(),
             }),
+        );
+    }
+
+    fn volume_point(name: &str, destination: &str, rw: bool) -> MountPoint {
+        MountPoint {
+            typ: Some("volume".to_owned()),
+            name: Some(name.to_owned()),
+            source: Some(format!("/var/lib/docker/volumes/{name}/_data")),
+            destination: Some(destination.to_owned()),
+            driver: Some("local".to_owned()),
+            rw: Some(rw),
+            ..MountPoint::default()
+        }
+    }
+
+    #[test]
+    fn anonymous_volumes_are_mounted_by_name_at_their_path() {
+        let (image_volume, cli_volume, mount_volume, named_hex) = (
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            "d".repeat(64),
+        );
+        let config = ContainerConfig {
+            image: Some("postgres:18".to_owned()),
+            volumes: strings(&["/var/lib/postgresql", "/cache"]),
+            ..ContainerConfig::default()
+        };
+        let host = HostConfig {
+            binds: strings(&["pgconf:/etc/postgresql", &format!("{named_hex}:/explicit")]),
+            mounts: Some(vec![
+                Mount {
+                    typ: Some(MountType::BIND),
+                    source: Some(r"C:\src".to_owned()),
+                    target: Some("/src".to_owned()),
+                    ..Mount::default()
+                },
+                Mount {
+                    typ: Some(MountType::VOLUME),
+                    target: Some("/scratch".to_owned()),
+                    read_only: Some(true),
+                    ..Mount::default()
+                },
+            ]),
+            ..HostConfig::default()
+        };
+        let mut inspect = inspect(config, host);
+        inspect.mounts = Some(vec![
+            volume_point(&image_volume, "/var/lib/postgresql", true),
+            volume_point(&cli_volume, "/cache", false),
+            volume_point(&mount_volume, "/scratch", false),
+            volume_point("pgconf", "/etc/postgresql", true),
+            volume_point(&named_hex, "/explicit", true),
+            MountPoint {
+                typ: Some("bind".to_owned()),
+                source: Some("/run/desktop/mnt/host/c/src".to_owned()),
+                destination: Some("/src".to_owned()),
+                ..MountPoint::default()
+            },
+        ]);
+        let image = ImageConfig {
+            volumes: strings(&["/var/lib/postgresql"]),
+            ..ImageConfig::default()
+        };
+
+        let spec = spec(&inspect, Some(&image)).unwrap();
+
+        assert_eq!(
+            spec.body.volumes, None,
+            "every VOLUME path has a named mount",
+        );
+        let host = spec.body.host_config.unwrap();
+        assert_eq!(
+            host.binds,
+            strings(&["pgconf:/etc/postgresql", &format!("{named_hex}:/explicit")]),
+        );
+        let volume = |name: &str, target: &str, read_only: Option<bool>| Mount {
+            typ: Some(MountType::VOLUME),
+            source: Some(name.to_owned()),
+            target: Some(target.to_owned()),
+            read_only,
+            ..Mount::default()
+        };
+        assert_eq!(
+            host.mounts.unwrap(),
+            [
+                Mount {
+                    typ: Some(MountType::BIND),
+                    source: Some(r"C:\src".to_owned()),
+                    target: Some("/src".to_owned()),
+                    ..Mount::default()
+                },
+                volume(&mount_volume, "/scratch", Some(true)),
+                volume(&image_volume, "/var/lib/postgresql", None),
+                volume(&cli_volume, "/cache", Some(true)),
+            ],
         );
     }
 

@@ -1,5 +1,7 @@
 //! Executes a [`Plan`]: images first, so the target has a base for its helper containers,
-//! then volumes, then the containers that use both. Every item's transition is saved to the state file before the next starts.
+//! then the earlier copies `--overwrite` replaces, so their volumes are free, then volumes,
+//! then the containers that use both. Every item's transition is saved to the state file
+//! before the next starts.
 //! The caller holds the [`crate::state::MigrationLock`] for the whole run.
 
 use std::{
@@ -183,19 +185,76 @@ impl Migration<'_> {
             ..Report::default()
         };
         self.images(plan, observer, &mut report).await?;
+        let removed = self.remove_copies(plan, observer, &mut report).await?;
         self.volumes(plan, observer, &mut report).await?;
-        self.containers(plan, observer, &mut report).await?;
+        self.containers(plan, &removed, observer, &mut report)
+            .await?;
         Ok(report)
+    }
+
+    /// Earlier copies that are replaced; a copy that cannot be removed fails its container.
+    /// Returns the source IDs of the containers that may be created again.
+    async fn remove_copies(
+        &mut self,
+        plan: &Plan,
+        observer: &(dyn Fn(Progress<'_>) + Sync),
+        report: &mut Report,
+    ) -> Result<Vec<String>, MigrateError> {
+        let job = ContainerJob {
+            source: self.source,
+            target: self.target,
+        };
+        let mut removed = Vec::new();
+        for item in plan.containers_to_recreate() {
+            let ContainerAction::Recreate {
+                replaces: Some(copy),
+                ..
+            } = &item.action
+            else {
+                continue;
+            };
+            let container = &item.container;
+            match job.remove_copy(copy).await {
+                Ok(()) => {
+                    self.state.containers.remove(&container.id);
+                    self.state_file.save(&self.state)?;
+                    removed.push(container.id.clone());
+                }
+                Err(error) => {
+                    let outcome = failed(&error);
+                    observer(Progress::Finished {
+                        kind: ItemKind::Container,
+                        name: &container.name,
+                        outcome: &outcome,
+                    });
+                    report.items.push(ItemReport {
+                        kind: ItemKind::Container,
+                        name: container.name.clone(),
+                        outcome,
+                    });
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// Stopped copies only: nothing is ever started.
     async fn containers(
         &mut self,
         plan: &Plan,
+        removed: &[String],
         observer: &(dyn Fn(Progress<'_>) + Sync),
         report: &mut Report,
     ) -> Result<(), MigrateError> {
-        let work: Vec<_> = plan.containers_to_recreate().collect();
+        let work: Vec<_> = plan
+            .containers_to_recreate()
+            .filter(|item| match &item.action {
+                ContainerAction::Recreate {
+                    replaces: Some(_), ..
+                } => removed.contains(&item.container.id),
+                _ => true,
+            })
+            .collect();
         let job = ContainerJob {
             source: self.source,
             target: self.target,
@@ -223,7 +282,23 @@ impl Migration<'_> {
                     .filter(|record| record.status == ItemStatus::Done)
                     .and_then(|record| record.target_id.clone())
             };
-            let result = job.recreate(&container.id, target_name, image_id).await;
+            let failed_volume = container.volumes.iter().find(|volume| {
+                plan.volumes_to_copy().any(|p| p.volume.name == **volume)
+                    && self
+                        .state
+                        .volumes
+                        .get(*volume)
+                        .is_none_or(|record| record.status != ItemStatus::Done)
+            });
+            let result = match failed_volume {
+                Some(volume) => Ok(ContainerOutcome::Skipped(ContainerSkip::VolumeNotReady {
+                    volume: volume.clone(),
+                })),
+                None => {
+                    job.recreate(&container.id, target_name, &container.volumes, image_id)
+                        .await
+                }
+            };
             let record = |status, target_id, error| ContainerRecord {
                 status,
                 name: target_name.clone(),

@@ -119,9 +119,12 @@ fn the_plan_offers_what_can_move_and_says_why_the_rest_stays() {
         .map(|c| (c.name.as_str(), c.selectable, c.selected))
         .collect();
     assert_eq!(containers, [("web", true, false)], "opt-in");
-    assert_eq!(
+    assert!(
+        wizard.containers[0]
+            .reason
+            .starts_with("It keeps data in volume cache, which running container web uses."),
+        "{}",
         wizard.containers[0].reason,
-        "Can be created on Wisp, stopped.",
     );
     assert!(wizard.credentials && wizard.switch_credentials);
     let found = text::found(&review.plan, review.installation.as_ref());
@@ -275,6 +278,7 @@ fn ticked_containers_are_created_stopped_and_logins_switch_to_wincred() {
     let mut wizard = Wizard::default();
     wizard.planned(&review(&service, false));
     wizard.toggle(ItemKind::Container, 0, true).unwrap();
+    wizard.toggle(ItemKind::Volume, 1, true).unwrap();
     service.send(MigrationCommand::Start(wizard.choices()));
     let MigrationUpdate::Finished(finish) = run(&service, &mut wizard) else {
         panic!("the run did not finish");
