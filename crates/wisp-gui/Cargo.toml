@@ -57,6 +57,8 @@ wisp-volume-helper.workspace = true
 slint-build = "~1.19"
 
 [dev-dependencies]
+flate2.workspace = true
+sha2.workspace = true
 bollard = { version = "=0.22.0", default-features = false, features = ["http", "pipe"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }

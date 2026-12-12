@@ -3,14 +3,31 @@
 use std::{fs::File, io::Write, path::Path};
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, Header};
+
+pub(super) fn rootfs() -> Option<Vec<u8>> {
+    let path = std::env::var_os("WISP_TEST_OFFLINE_ROOTFS")?;
+    let expected = std::env::var("WISP_TEST_OFFLINE_SHA256").unwrap();
+    let data = std::fs::read(path).unwrap();
+    let actual: String = Sha256::digest(&data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        actual,
+        expected.to_ascii_lowercase(),
+        "rootfs checksum mismatch",
+    );
+    Some(data)
+}
 
 const AGENT: &str = "usr/local/bin/wisp-agent";
 const REAL: &str = "usr/local/bin/wisp-agent.real";
 const LAUNCH: &[u8] =
     b"#!/bin/sh\nexec /usr/bin/unshare -n /usr/local/bin/wisp-agent.real \"$@\"\n";
 
-fn append(out: &mut Builder<impl Write>, path: &str, data: &[u8]) {
+pub(super) fn append(out: &mut Builder<impl Write>, path: &str, data: &[u8]) {
     let mut header = Header::new_gnu();
     header.set_mode(0o755);
     header.set_size(data.len() as u64);
@@ -39,12 +56,6 @@ pub(super) fn isolate(source: &Path, dest: &Path) {
     assert!(found, "missing bundled wisp-agent");
     append(&mut out, AGENT, LAUNCH);
     out.into_inner().unwrap().finish().unwrap();
-}
-
-pub(super) fn image() -> Vec<u8> {
-    let mut out = Builder::new(Vec::new());
-    append(&mut out, "marker", b"before reset");
-    out.into_inner().unwrap()
 }
 
 #[test]

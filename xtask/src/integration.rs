@@ -54,6 +54,7 @@ fn command(
     .env("TMP", temp)
     .env("TEMP", temp)
     .env("WISP_HOME", temp.join("home"))
+    .env_remove("WISP_TEST_OFFLINE_ROOTFS")
     .env_remove("WISP_TEST_LOGIN")
     .env_remove("WISP_TEST_RESET");
     cmd

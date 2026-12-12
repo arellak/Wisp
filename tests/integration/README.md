@@ -33,12 +33,35 @@ on failure or Ctrl+C. Cleanup errors report the exact name and path. Never unreg
 another run's distro. Record the integration step time separately from compilation and
 the local checks. Native interactive terminal verification is tracked in GH-89.
 
+## Offline bind, exec and terminal checks
+
+Use a trusted Linux root filesystem tar (optionally gzip compressed) for the
+engine architecture. Set `WISP_TEST_OFFLINE_ROOTFS` to its absolute path and
+`WISP_TEST_OFFLINE_SHA256` to its expected 64-digit SHA256. These fixtures
+check the bytes before launching a daemon and import them locally. Each wraps
+the agent in a private network namespace in a temporary copy of the distro.
+Only one scenario should run at a time. Leave the login, reset and port
+scenario variables unset.
+
+- For the relay, use the pinned Alpine minirootfs or an equivalent image with
+  BusyBox. Set `WISP_TEST_DISTRO_TARBALL` to the distro bundle and point
+  `WISP_TEST_DIST` at the matching CLI and plugin bundle. Run
+  `cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture`.
+  The offline case checks Windows bind paths, stdin, log cancellation, exec, TTY
+  output and a relative Compose mount. The full integration suite still requires
+  a networked test host and ignores the offline override.
+- For the GUI, include the terminal tools below in the root filesystem.
+  Leave `WISP_TEST_TTY_IMAGE` unset and run the same GUI command as below.
+
 ## Embedded GUI terminal
 
 On an isolated WSL test host, set `WISP_TEST_DISTRO_TARBALL` and `WISP_TEST_WISPD`
-to absolute paths to the distro bundle and daemon. Set `WISP_TEST_TTY_IMAGE` to a
+to absolute paths to the distro bundle and daemon. For a networked run set `WISP_TEST_TTY_IMAGE` to a
 trusted, publicly pullable `repository@sha256:<digest>` containing sh, sleep, stty,
 Vim, GNU less, htop, C.UTF-8 and xterm-256color terminfo, with no custom entrypoint.
 Run `cargo test -p wisp-gui full_screen_exec_and_resize -- --ignored --test-threads=1`.
 The test uses a disposable distro and the GUI callbacks to check the remote PTY size,
 UTF-8, full-screen programs and restoration of the shell screen after each exit.
+It resizes the software window and checks the new grid against `stty size`.
+Set `WISP_GUI_SNAPSHOT_DIR` to an empty test directory to save BMP frames of
+each program for visual review.
