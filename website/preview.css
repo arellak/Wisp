@@ -1,0 +1,154 @@
+/* The desktop preview follows the palette and icon sizes in ui/theme.slint. */
+#preview {
+  --panel: #1b1d22;
+  --surface: #23262d;
+  --rail: #16181c;
+  --border: #353a44;
+  --selected: #23395f;
+  --ink: #e6e7ea;
+  --hint: #acb3bf;
+  --gap: clamp(14px, 2vw, 24px);
+  border: 1px solid #48505f;
+  background: var(--panel);
+  border-radius: 14px;
+  color: var(--ink);
+  overflow: hidden;
+  text-align: left;
+  box-shadow: 0 0 0 6px #8aaff50d, 0 24px 70px -16px #020711aa;
+  width: min(94%, 1024px);
+  margin: auto;
+  font-size: 14px;
+  line-height: 1.4;
+  animation: enter .6s .1s both;
+}
+.light #preview {
+  --panel: #fff;
+  --surface: #f5f6f8;
+  --rail: #eef0f3;
+  --border: #d9dde3;
+  --selected: #dbe7ff;
+  --ink: #1b1d22;
+  --hint: #5b6270;
+  border-color: #bac6d9;
+  box-shadow: 0 0 0 6px #4570ab0d, 0 25px 65px -24px #2551a562;
+}
+.window-head, .window-body, #preview button, .app-heading, .engine-state, .status, .metric div, .objects-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.window-head {
+  padding: 0 18px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 550;
+  height: 40px;
+  position: relative;
+}
+.window-head span { color: var(--hint); font-size: 12px; font-weight: 400; position: absolute; left: 50%; transform: translateX(-50%) }
+.window-head svg { margin-left: auto; opacity: .8; pointer-events: none }
+.window-body { align-items: stretch; gap: 0; min-height: 492px }
+.window-body nav { padding: 16px 10px; background: var(--rail); border-right: 1px solid var(--border); width: 19%; flex: none }
+.window-body svg:not(.metric > svg) { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+#preview button { border-radius: 6px; min-height: 32px; justify-content: center; padding-inline: 8px }
+#preview button:hover { background: var(--border); color: var(--ink) }
+#preview nav button { width: 100%; justify-content: start; gap: 12px; height: 38px; margin-bottom: 4px; padding-left: 14px; position: relative }
+#preview nav button:nth-child(8) { margin-top: 21px }
+#preview nav button svg { color: var(--hint) }
+#preview nav button[aria-pressed=true] { background: var(--selected); font-weight: 600 }
+#preview nav button[aria-pressed=true]::before { content: ""; height: 18px; width: 3px; border-radius: 2px; position: absolute; left: 0; background: var(--accent) }
+#preview nav button[aria-pressed=true] svg { color: var(--accent) }
+
+.preview-content { padding: var(--gap); flex: 1; min-width: 0 }
+.app-heading { margin-bottom: var(--gap); gap: 18px }
+.app-heading h2 { font-size: 25px; letter-spacing: -.03em; margin-right: auto }
+.app-heading button { border: 1px solid var(--border); background: var(--surface); font-size: 13px }
+.engine-state { color: var(--hint); font-size: 13px }
+.status { color: var(--hint); font-size: 13px; gap: 6px }
+.status::before { content: ""; border-radius: 50%; width: 6px; height: 6px; background: currentColor }
+.status.up { color: var(--green) }
+.engine-state .status.up { background: #4ade8017; border-radius: 20px; padding: 4px 10px; font-weight: 550 }
+.engine-state .up::before { box-shadow: 0 0 0 3px #4ade8017 }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: calc(var(--gap) * .65); margin-bottom: var(--gap) }
+.metric, .objects, #preview dl { background: var(--surface); border-radius: 9px; border: 1px solid var(--border); overflow: hidden }
+.metric { --color: #619fff; font-variant-numeric: tabular-nums }
+.metric.memory { --color: #b295ff }
+.metric.disk { --color: #45d6bd }
+.light .metric { --color: #236beb }
+.light .metric.memory { --color: #8052d1 }
+.light .metric.disk { --color: #078975 }
+.metric div { margin: 15px 16px 4px; color: var(--hint); font-size: 13px; font-weight: 500 }
+.metric svg { color: var(--color) }
+.metric strong { margin-left: 16px; font-weight: 600; font-size: 25px; letter-spacing: -.04em }
+.metric small { color: var(--hint); font-size: 15px }
+.metric > svg { width: 100%; height: 50px; display: block }
+.objects, #preview dl { background: var(--panel) }
+.objects-head { padding: 13px 16px; font-size: 16px; font-weight: 600 }
+.objects-head span { font-size: 12px; font-weight: 400; color: var(--hint); margin-left: auto }
+.objects table { width: 100%; border-collapse: collapse; font-size: 13px }
+.objects th, .objects td { padding: 6px 12px; border-top: 1px solid var(--border); color: var(--hint) }
+.objects th { font-size: 12px; font-weight: 500; background: var(--surface) }
+.objects :is(th,td):first-child { padding-left: 16px }
+.objects td:first-child { font-weight: 500; color: var(--ink) }
+.objects td:first-child svg { color: var(--hint); margin-right: 9px; vertical-align: middle }
+.objects td:nth-child(4) { font-family: var(--mono); font-size: 12px }
+.objects button { margin-left: auto }
+.objects td:last-child { padding-block: 4px; width: 48px }
+#preview dl div { display: flex; padding: 14px; justify-content: space-between; gap: 8px }
+#preview dl div + div { border-top: 1px solid var(--border) }
+#preview dd { margin: 0; color: var(--hint) }
+.stopped { display: grid; place-items: center; min-height: 300px; color: var(--hint); text-align: center }
+
+@media (max-width: 900px) {
+  #preview nav { width: 58px; padding-inline: 8px }
+  #preview nav button { padding: 0; justify-content: center }
+  #preview nav span { display: none }
+  .objects th, .objects td { padding-inline: 7px }
+  .window-body { min-height: 460px }
+}
+@media (max-width: 700px) {
+  #preview { --gap: 12px; border-radius: 10px }
+  .window-body { display: block; min-height: 453px }
+  #preview nav {
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    width: 100%;
+    padding: 4px;
+    border-bottom: 1px solid var(--border);
+    border-right: 0;
+  }
+  #preview nav button, #preview nav button:nth-child(8) { margin: 0 }
+  #preview nav button[aria-pressed=true]::before { bottom: 0; left: auto; width: 16px; height: 2px }
+  .window-head { padding-inline: 10px; height: 35px }
+  .window-head svg { width: 60px }
+  .app-heading { gap: 10px }
+  .app-heading h2 { font-size: 20px }
+  .metric div { font-size: 12px; gap: 5px; margin: 10px 0 5px 10px }
+  .metric strong { margin-left: 10px; font-size: 21px }
+  .metric small { font-size: 12px }
+  .objects tr > :nth-child(4) { display: none }
+  .engine-state { font-size: 0; display: block }
+  .window-body svg:not(.metric > svg) { width: 16px; height: 16px }
+}
+@media (max-width: 500px) {
+  .objects tr > :nth-child(3), .metric div svg, .objects td:first-child svg { display: none }
+  .metric div { font-size: 11px; margin-left: 7px }
+  .metric strong { font-size: 18px; margin-left: 7px }
+  .metric > svg { height: 38px }
+  .metric small { font-size: 11px }
+  .window-head span { font-size: 11px }
+  .window-body { min-height: 429px }
+  .objects table, .objects .status { font-size: 12px }
+  .objects :is(th,td):first-child { padding-left: 11px }
+  .objects-head { font-size: 14px; padding: 10px }
+  .engine-state .status.up { font-size: 11px; padding: 3px 6px }
+}
+@media (max-width: 380px) {
+  .app-heading { gap: 6px }
+  .app-heading h2 { font-size: 17px }
+  .app-heading button { gap: 4px }
+  .engine-state .status { font-size: 11px }
+  #preview { --gap: 8px }
+  .metrics { gap: 5px }
+}
