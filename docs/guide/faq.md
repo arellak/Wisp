@@ -4,6 +4,7 @@
 - [Disk](#disk)
 - [Bind mounts: performance and file watching](#bind-mounts-performance-and-file-watching)
 - [Ports](#ports)
+- [Local image reports](#local-image-reports)
 - [host.docker.internal](#hostdockerinternal)
 - [Firewall backend](#firewall-backend)
 - [.wslconfig](#wslconfig)
@@ -218,6 +219,19 @@ In WSL's default NAT mode, some VPN clients break DNS or routing for the VM: pul
 - `dnsTunneling=true` in the `[wsl2]` section of `%USERPROFILE%\.wslconfig`. WSL then answers DNS through Windows, so the VPN's DNS servers and split DNS apply. `wisp config wsl` does not offer this key; edit the file yourself.
 
 Both take effect after the WSL VM restarts (`wsl --shutdown` stops every distro). `wisp doctor` shows the networking mode under *Shared WSL settings*.
+
+## Local image reports
+
+Open an image in **Images → Details → Local report**. Enter the full path
+to an existing Trivy JSON image report and choose **Read report**. Wisp reads
+up to 8 MiB and checks `Metadata.ImageID` against the full image ID shown in
+the dialog. A matching repository or tag alone is insufficient.
+
+The summary counts reported vulnerability entries by severity, including
+repeated findings in different packages. It also counts entries with a listed
+fixed version. Other sections, including secrets, are omitted. An empty result
+does not establish which checks ran. Confirm the source and age of the report.
+Wisp reads schema version 2 locally without starting a scan or uploading data.
 
 ## host.docker.internal
 

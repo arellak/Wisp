@@ -278,6 +278,7 @@ fn send_containers(requests: &Requests, op: ContainerOp, selected: &[Container])
 }
 
 pub fn bind_actions(app: &AppWindow, requests: &Requests) {
+    super::image_report::bind(app);
     let (weak, send) = (app.as_weak(), requests.clone());
     app.on_container_action(move |op| {
         send_containers(&send, container_op(op), &selected_containers(&weak));
@@ -351,6 +352,7 @@ pub fn bind_actions(app: &AppWindow, requests: &Requests) {
         .flatten() else {
             return;
         };
+        app.global::<ui::ImageReportState>().invoke_close();
         app.set_image_detail(ui::ImageDetail {
             reference: image.reference().into(),
             id: image.id.as_str().into(),
@@ -360,6 +362,6 @@ pub fn bind_actions(app: &AppWindow, requests: &Requests) {
             labels: ModelRc::default(),
             containers: ModelRc::from(Rc::new(VecModel::from(users))),
         });
-        send(Request::InspectImage(image.reference().to_owned()));
+        send(Request::InspectImage(image.id.to_string()));
     });
 }

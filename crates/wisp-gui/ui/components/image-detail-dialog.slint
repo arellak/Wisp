@@ -1,6 +1,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { ImageDetail, ImageLayerRow } from "../types.slint";
+import { ImageReportState } from "../globals/image-report.slint";
 import { Button } from "button.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
 import { EmptyState } from "empty-state.slint";
@@ -106,6 +107,11 @@ export component ImageDetailDialog inherits Dialog {
             clicked => {
                 root.closed();
             }
+        }
+        Button {
+            text: "Local report…";
+            enabled: !root.detail.loading && root.detail.error == "";
+            clicked => { ImageReportState.opened = true; }
         }
     }
 }
