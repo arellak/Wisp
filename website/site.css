@@ -1,0 +1,152 @@
+:root {
+  color-scheme: dark;
+  --bg: #0c0f15;
+  --fg: #f5f7fb;
+  --muted: #acb6c6;
+  --accent: #70a7ff;
+  --line: #292f3a;
+  --soft: #171d26;
+  --hover: #252d39;
+  --focus: #8bcaff;
+  --green: #4ade80;
+  --mono: "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  scroll-padding-top: 24px;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #f8faff;
+  --fg: #141d2e;
+  --muted: #4e5e75;
+  --accent: #175cd6;
+  --line: #d7dfe9;
+  --soft: #fff;
+  --hover: #eaf0fa;
+  --focus: #184dd4;
+  --green: #15803d;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, pre { margin: 0 }
+button, input { font: inherit; color: inherit }
+button { cursor: pointer; border: 0; padding: 0; background: none }
+button, a, summary { -webkit-tap-highlight-color: transparent; transition: background .18s, color .18s, border-color .18s, transform .18s }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px }
+a { color: var(--accent); text-decoration: none }
+a:hover { text-decoration: underline; text-underline-offset: .22em }
+svg { flex: none }
+code, pre { font-family: var(--mono) }
+.sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.skip:focus { position: fixed; z-index: 3; background: var(--soft); padding: 12px }
+.wrap { width: min(1120px, 90%); margin-inline: auto }
+.mast { border-bottom: 1px solid var(--line) }
+.mast nav, .brand, .github, .theme, .btn, .actions, footer .wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.mast nav { height: 74px; gap: clamp(18px, 3vw, 42px); font-size: 15px; font-weight: 500 }
+.mast a, .theme { color: var(--muted); text-decoration: none }
+.mast a:hover, .theme:hover { color: var(--fg) }
+.mast .brand { margin-right: auto; font-size: 24px; font-weight: 650; color: var(--fg); letter-spacing: -.05em; gap: 6px }
+.mast .github { color: var(--fg); border: 1px solid var(--line); background: var(--soft); padding: 6px 14px; border-radius: 8px; font-size: 14px }
+.mast .github:hover, .theme:hover { background: var(--hover) }
+.theme { margin-inline: -12px -18px; width: 38px; height: 38px; border-radius: 8px }
+.theme[hidden] { display: none }
+.theme svg, .btn svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+
+.hero { text-align: center; overflow: clip; isolation: isolate; padding: clamp(48px, 8vh, 88px) 0 74px }
+.intro { width: 95%; margin-inline: auto; animation: enter .55s both }
+.eyebrow, .kicker { font: 500 12px/1.4 var(--mono); color: var(--accent); letter-spacing: .095em; text-transform: uppercase }
+.eyebrow span { padding-inline: 5px }
+h1, h2, h3 { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-weight: 650; text-wrap: balance; line-height: 1.09; letter-spacing: -.045em }
+h1 { margin: 18px 0 22px; font-size: clamp(36px, 6.1vw, 82px); line-height: 1.035; letter-spacing: -.058em }
+h1 em { font-style: normal; color: var(--accent) }
+@supports (background-clip: text) {
+  h1 em { background: linear-gradient(110deg, #85cfff, #548fff 80%); background-clip: text; color: transparent }
+  .light h1 em { background-image: linear-gradient(110deg, #1879d2, #204cd6) }
+}
+.intro p { margin: auto; max-width: 665px; text-wrap: balance; font-size: clamp(17px, 1.5vw, 20px); line-height: 1.55; color: var(--muted) }
+.actions { margin: 30px 0 56px; gap: 14px }
+.btn { border: 1px solid var(--line); padding: 11px 22px; border-radius: 9px; font-weight: 600; background: var(--soft); color: var(--fg) }
+.btn:hover { background: var(--hover); text-decoration: none; transform: translateY(-2px) }
+.btn.primary { background: #2563eb; border-color: #427fff; color: white; box-shadow: 0 4px 24px #2563eb30, inset 0 1px #ffffff18 }
+.btn.primary:hover { background: #1d54cf }
+.stage { position: relative; width: 100% }
+.stage::before, .stage::after { content: ""; z-index: -2; position: absolute; left: 0; width: 100%; pointer-events: none }
+.stage::before { top: -355px; height: 800px; background: radial-gradient(ellipse at center, #2563eb40, transparent 70%) }
+.stage::after {
+  top: -480px;
+  height: 900px;
+  background: radial-gradient(#73a3f050 .9px, transparent 1px) center / 20px 20px;
+  mask-image: radial-gradient(ellipse 32% 50% at left, black, transparent), radial-gradient(ellipse 32% 50% at right, black, transparent);
+}
+.waves { position: absolute; inset: -365px 0 auto; width: 100%; height: 710px; z-index: -1; pointer-events: none }
+.waves g { transform-origin: center; animation: glide 10s ease-in-out infinite alternate }
+.waves g:last-child { animation-delay: -7s; animation-direction: alternate-reverse }
+@keyframes glide { to { transform: translateY(-12px) scaleY(1.09) } }
+@keyframes enter { from { opacity: 0; transform: translateY(14px) } }
+.caption, noscript p { color: var(--muted); position: relative; margin: 22px auto 0; font-size: 14px; width: 90% }
+.hero:has(#preview[hidden]) .caption { display: none }
+.block { padding-block: clamp(54px, 8vw, 104px); border-top: 1px solid var(--line) }
+.split { display: grid; grid-template-columns: 1fr 1.1fr; gap: 9%; align-items: center }
+.split > div { min-width: 0 }
+.block .kicker { margin-bottom: 18px }
+.block h2 { font-size: clamp(36px, 4vw, 55px); margin-bottom: 20px }
+.block p:not(.kicker) { color: var(--muted); font-size: 17px; margin-bottom: 20px }
+.block a { font-weight: 550 }
+.terminal { background: var(--soft); border-radius: 12px; border: 1px solid var(--line); overflow: hidden }
+.terminal div { display: flex; justify-content: space-between; padding: 14px 22px; border-bottom: 1px solid var(--line); font-size: 14px; font-weight: 600 }
+.terminal div span { color: var(--muted); font-weight: 400 }
+.terminal pre { padding: clamp(16px, 2vw, 26px); overflow: auto; font-size: clamp(12px, 1.25vw, 16px) }
+.terminal b { color: var(--accent) }
+.terminal code span { color: var(--green) }
+.terminal i { display: inline-block; height: 1em; width: .56em; background: var(--accent); vertical-align: middle; animation: blink 1.2s steps(2) 3 }
+@keyframes blink { 50% { opacity: 0 } }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5%; margin-top: 42px }
+.facts article { display: flex; flex-direction: column }
+.facts h3 { font-size: 36px; margin-bottom: 12px }
+.facts a { margin-top: auto }
+#faq { align-items: start }
+summary { display: flex; justify-content: space-between; gap: 15px; cursor: pointer; font-size: 18px; font-weight: 550; padding: 18px 0 }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; color: var(--muted) }
+details[open] summary::after { content: "−" }
+summary:hover { color: var(--accent) }
+details { border-bottom: 1px solid var(--line) }
+footer { border-top: 1px solid var(--line); font-size: 13px; color: var(--muted) }
+footer .wrap { gap: 12px 26px; padding-block: 34px; flex-wrap: wrap }
+footer span { margin-right: auto }
+footer a { color: inherit }
+@media (max-width: 800px) {
+  .split, .facts { grid-template-columns: 100%; gap: 34px }
+  .facts article { border-left: 2px solid var(--line); padding-left: 20px }
+  .facts article p:not(.kicker) { margin-bottom: 8px }
+  .mast nav { height: 64px }
+  .theme { margin-inline: 0 -7px }
+  .waves { inset-block-start: -250px; height: 500px }
+  footer .wrap { justify-content: start }
+}
+@media (max-width: 600px) {
+  .extra, .github span { display: none }
+  .mast .github { background: none; border: 0; padding: 0 5px }
+  .eyebrow { font-size: 10px; letter-spacing: .04em }
+  .eyebrow span { padding-inline: 2px }
+  .hero { padding-block: 42px }
+  .intro { width: 92% }
+  h1 { font-size: 7.65vw; margin-block: 20px }
+  .intro p { font-size: 16px }
+  .actions { margin: 26px auto 40px; gap: 9px }
+  .btn { padding: 10px 12px; font-size: 14px; gap: 6px }
+  .waves { inset-block-start: -140px; width: 130%; left: -15%; height: 300px }
+  .caption { font-size: 13px }
+  .terminal pre { font-size: min(3.2vw, 14px) }
+}
+@media (forced-colors: active) {
+  h1 em { color: CanvasText }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important }
+}

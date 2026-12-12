@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="wisp.svg">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="docs.css">
+  <script src="docs.js" defer></script>
+  <title>Wisp docs · Getting started and reference</title>
+  <meta name="description" content="Build Wisp, start your first container, manage Docker contexts, tune WSL resources and troubleshoot common problems on Windows.">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="index.html"><img src="wisp.svg" width="36" height="36" alt="">Wisp</a>
+      <a href="index.html#features" class="extra">Features</a>
+      <a href="docs.html" aria-current="page">Docs</a>
+      <a href="index.html#faq" class="extra">FAQ</a>
+      <button class="theme" type="button" aria-label="Switch to light mode" hidden></button>
+      <a class="github" href="https://github.com/arellak/Wisp" aria-label="Wisp on GitHub">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.1.82-.26.82-.58l-.02-2.24c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.1-.75.08-.74.08-.74 1.2.08 1.84 1.24 1.84 1.24 1.08 1.83 2.82 1.3 3.5.99.11-.78.42-1.31.76-1.61-2.66-.3-5.46-1.33-5.46-5.94 0-1.31.47-2.38 1.24-3.22-.12-.31-.53-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.87.12 3.18.77.84 1.23 1.91 1.23 3.22 0 4.62-2.8 5.63-5.47 5.93.43.37.81 1.1.81 2.22l-.02 3.3c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <nav class="contents" aria-label="Documentation">
+      <div class="tools">
+        <input hidden type="search" placeholder="Search docs" aria-label="Search documentation" aria-controls="topics">
+        <button type="button" aria-controls="topics" aria-expanded="true" hidden>Topics</button>
+      </div>
+      <div id="topics">
+        <div>
+          <strong>Introduction</strong>
+          <a href="#status">Overview</a>
+          <a href="#start">Getting started</a>
+          <a href="#first">First container</a>
+          <a href="#desktop">Desktop and tray</a>
+        </div>
+        <div>
+          <strong>User guide</strong>
+          <a href="#context">Docker contexts</a>
+          <a href="#compose">Compose and builds</a>
+          <a href="#migrate">Migration</a>
+          <a href="#config">Configuration</a>
+          <a href="#resources">Memory and CPU</a>
+          <a href="#disk">Storage and mounts</a>
+          <a href="#network">Networking</a>
+          <a href="#help">Troubleshooting</a>
+          <a href="#remove">Updates and removal</a>
+        </div>
+        <div>
+          <strong>Reference</strong>
+          <a href="#cli">CLI commands</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#performance">Benchmarks</a>
+          <a href="#develop">Development</a>
+        </div>
+        <span class="search-hint" role="status"></span>
+      </div>
+    </nav>
+
+    <article>
+      <section id="status">
+        <p class="kicker">Documentation / Windows x64</p>
+        <h1>Wisp user guide</h1>
+        <p class="lead">Run Linux containers from Windows. Wisp uses a dedicated WSL 2 distribution, the Moby engine, a native app and a small tray daemon.</p>
+        <aside><strong>Work in progress.</strong> There is no stable release yet. Development builds may change settings or lose data. Use Wisp at your own discretion and risk in a disposable environment. Keep backups and avoid production workloads.</aside>
+        <p>New to Wisp? <a href="#start">Build the app</a> and <a href="#first">run a test container</a>. Already using Docker Desktop? Check the <a href="#migrate">migration guide</a> before switching. For automation, see the <a href="#cli">CLI reference</a>.</p>
+      </section>
+
+      <section id="start">
+        <h2>Getting started</h2>
+        <p>These steps build an experimental version of Wisp. Use a disposable environment and review the <a href="#status">development warning</a> first.</p>
+        <h3>1. Check your Windows machine</h3>
+        <p>Use Windows 10 22H2 or Windows 11 on x64. Enable hardware virtualization in the firmware and check for WSL 2.0.0 or later in PowerShell.</p>
+        <pre><code>wsl --version</code></pre>
+        <p>If WSL is missing, run <code>wsl --install --no-distribution</code> as administrator and restart Windows. For an older WSL installation, run <code>wsl --update</code>. Wisp brings its own distribution. You can run it without Docker Desktop.</p>
+
+        <h3>2. Build the development installer</h3>
+        <p>Install Git, Rust via rustup with the MSVC C++ build tools and Windows SDK, Python with pip, and a .NET runtime 6 or later for WiX. Allow room for the Windows builds and distro image. Use a regular PowerShell terminal with internet access.</p>
+        <pre><code>git clone https://github.com/arellak/Wisp.git
+cd Wisp
+python -m pip install ziglang
+cargo install cargo-zigbuild
+cargo xtask build-distro
+cargo xtask package -j 2 --allow-placeholder-key</code></pre>
+        <p>The first task builds a Linux agent and assembles the WSL distribution. Packaging builds the Windows programs and bundles Docker CLI, Compose and Buildx. The placeholder update key is for local development. This MSI cannot update itself.</p>
+
+        <h3>3. Install for your account</h3>
+        <p>Open the <code>Wisp-&lt;version&gt;-x64.msi</code> you built under <code>dist\</code>. Development packages are unsigned. The installer writes to <code>%LOCALAPPDATA%\Wisp</code> and changes your user PATH. For a side-by-side trial, leave the option to make Docker use Wisp unchecked. Sign-in startup is optional.</p>
+        <p>Open a fresh terminal. If a command is missing, check <code>Get-Command wisp</code> and <code>Get-Command docker</code>. See the <a href="https://github.com/arellak/Wisp/blob/main/docs/install.md">installer notes on GitHub</a> for package validation details.</p>
+      </section>
+
+      <section id="first">
+        <h2>First container</h2>
+        <p>Start Wisp and check its health. The first run imports the bundled Linux distribution under the name <code>wisp</code>. Allow extra time for the import.</p>
+        <pre><code>wisp start
+wisp status
+wisp doctor</code></pre>
+        <p>When the engine reports <strong>Running</strong>, use its Docker context for a single command. This test pulls a small image, prints a greeting and removes the finished container.</p>
+        <pre><code>docker --context wisp run --rm hello-world</code></pre>
+        <p>If you see “Hello from Docker!”, the CLI reached Wisp’s engine. Run <code>wisp stop</code> to stop the engine, or let it stop automatically when idle. Use <code>wisp shutdown</code> to exit the tray daemon as well.</p>
+      </section>
+
+      <section id="desktop">
+        <h2>Desktop and tray</h2>
+        <p>Open Wisp from the Start menu or click its tray icon. Closing the window frees the app’s memory. Existing containers keep running.</p>
+        <dl>
+          <dt>Dashboard</dt>
+          <dd>Check engine state, disk and activity. Memory includes page cache. CPU at 100% means one full core. WSL VM memory includes other distributions. Open a count tile to see the objects behind it.</dd>
+          <dt>Containers and Compose</dt>
+          <dd>Inspect a container, read logs and control individual workloads. Use Compose to manage a project together. Check the project and any attached volumes before removing resources.</dd>
+          <dt>Images and Builds</dt>
+          <dd>Inspect local images and pull tags. Builds shows history for the default builder, build output and cache usage. Pruning cache can slow the next build.</dd>
+          <dt>Volumes and Networks</dt>
+          <dd>Inspect persistent storage and network membership. Deleting a volume destroys its data. Verify the name and backups first.</dd>
+          <dt>Settings and Troubleshoot</dt>
+          <dd>Review configuration, theme and version details. Troubleshoot runs health checks and exposes logs, diagnostics and repair tools. See <a href="#help">which actions delete data</a>.</dd>
+        </dl>
+        <h3>Control Wisp from the tray</h3>
+        <p>Green means running, gray means stopped or uninstalled, amber means a transition, and red means failure. Hover for the exact state. Right-click for start, stop, restart, pause idle shutdown for one hour, troubleshoot or quit. Quitting stops the engine too.</p>
+        <p>For a tray icon at sign-in, run <code>wisp autostart on</code>. Check <code>wisp autostart status</code> if Windows Startup apps has disabled it. Undo with <code>wisp autostart off</code>.</p>
+      </section>
+
+      <section id="context">
+        <h2>Docker contexts</h2>
+        <p>A context selects the engine a Docker command reaches. Wisp normally manages its own <code>wisp</code> context. Check where commands go before creating or removing anything.</p>
+        <pre><code>docker context ls
+wisp context show
+docker --context wisp ps</code></pre>
+        <p>Run <code>wisp context use</code> to select Wisp for future commands. Switch back with <code>docker context use &lt;previous-name&gt;</code>. Environment variables <code>DOCKER_HOST</code> and <code>DOCKER_CONTEXT</code> can override the saved selection.</p>
+        <p>For a client without context support, point it to <code>npipe:////./pipe/wisp_engine</code>. The optional <code>docker.serve_default_pipe</code> setting is off by default. It requires the standard Docker pipe to be free.</p>
+      </section>
+
+      <section id="compose">
+        <h2>Compose and builds</h2>
+        <p>In a directory with a trusted <code>compose.yaml</code>, check the resolved configuration locally before starting the project. Its output can contain secret values.</p>
+        <pre><code>docker --context wisp compose config
+docker --context wisp compose up -d
+docker --context wisp compose ps
+docker --context wisp compose logs --tail 50</code></pre>
+        <p>Run <code>docker --context wisp compose stop</code> to pause work. Use <code>docker --context wisp compose down</code> to remove project containers and networks. Save data kept in writable container layers first.</p>
+        <p>Build from a Dockerfile in the current folder using <code>docker --context wisp build -t myapp:dev .</code>. Check the Builds page for results. If a CLI plugin is missing, check <code>docker compose version</code> or <code>docker buildx version</code>. Run <code>wisp context plugins</code> to register the bundled plugins.</p>
+      </section>
+
+      <section id="migrate">
+        <h2>Migration from Docker Desktop</h2>
+        <aside><strong>Keep the original data.</strong> Make independent backups first. Test restores and compare application data before removing any source. Avoid upgrading Docker Desktop before the copy, as its storage backend may change.</aside>
+        <ol>
+          <li>Ensure Docker Desktop is running Linux containers. Leave its engine available, stop workloads writing to volumes and check free space. Both engines can compete for memory, networking and published ports.</li>
+          <li>Run <code>wisp migrate --dry-run</code>. Check the source, item list, space estimate, skipped volumes and reasons. Use <code>--json</code> to inspect the plan programmatically.</li>
+          <li>Run <code>wisp migrate</code> and review the plan before confirming. By default it selects tagged images, named volumes and compatible settings. Select specific items with <code>--image</code> or <code>--volume</code>. Add <code>--no-settings</code> to leave settings alone.</li>
+          <li>Check the summary and any failures. Review the risks below before retrying. Avoid <code>--overwrite</code> unless you intend to replace existing target data.</li>
+          <li>Recreate Compose projects from their files. Check port availability and volume names. Log in to registries again as needed. Review <code>wisp context show</code> before switching.</li>
+        </ol>
+        <aside><strong>Known migration risks.</strong> After a <a href="https://github.com/arellak/Wisp/issues/177">failed overwrite</a>, back up the target and review a fresh dry run before retrying. Compare image IDs when <a href="https://github.com/arellak/Wisp/issues/178">tags overlap</a>. Stop writers before using the <a href="https://github.com/arellak/Wisp/issues/186">volume migration wizard</a>. If you <a href="https://github.com/arellak/Wisp/issues/187">moved the engine disk</a>, check free space on its current drive.</aside>
+        <h3>What needs special attention?</h3>
+        <p><code>--container &lt;name&gt;</code> or <code>--containers</code> opts into recreating standalone containers in the stopped state. Verify their images and mounts. Copy files from writable layers separately. Networks, build cache and registry credentials need separate handling.</p>
+        <p>Volumes in active use are skipped by default to avoid inconsistent copies. Recreated containers can bring their anonymous volumes. Add <code>--include-anonymous</code> to include other anonymous volumes. Check every data directory before relying on a copy, especially with older builds.</p>
+        <pre><code>docker --context wisp images
+docker --context wisp volume ls
+docker --context wisp ps -a</code></pre>
+        <p>See <a href="https://github.com/arellak/Wisp/blob/main/docs/guide/switching-from-docker-desktop.md">detailed migration cases on GitHub</a> for credential helpers, skipped items and recovery of earlier copies.</p>
+      </section>
+
+      <section id="config">
+        <h2>Configuration</h2>
+        <p>Wisp reads <code>%APPDATA%\Wisp\config.toml</code>. A missing file uses defaults. Inspect the active configuration or edit a validated copy. Close your editor to commit the change.</p>
+        <pre><code>wisp config path
+wisp config get
+wisp config get engine.idle_timeout
+wisp config edit</code></pre>
+        <p>Change one value with <code>wisp config set engine.idle_timeout 15m</code>. Use <code>0</code> to disable idle shutdown. The daemon applies supported changes immediately. Others take effect at the next engine start. Direct file edits need a daemon restart.</p>
+        <h3>Common settings and defaults</h3>
+        <table>
+          <thead><tr><th>Key</th><th>Default and effect</th></tr></thead>
+          <tbody>
+            <tr><td>general.start_at_login</td><td>False. Use <code>wisp autostart on</code> for the tray at sign-in.</td></tr>
+            <tr><td>general.notifications</td><td>True. Desktop notifications for engine events.</td></tr>
+            <tr><td>engine.lazy_start</td><td>True. An ordinary Docker API request starts a stopped engine.</td></tr>
+            <tr><td>engine.start_at_login</td><td>False. Set true to start the engine with the daemon at login.</td></tr>
+            <tr><td>engine.idle_timeout</td><td>5m. Delay before stopping an idle engine.</td></tr>
+            <tr><td>engine.start_timeout</td><td>1m. Startup time limit, with extra time for first installation.</td></tr>
+            <tr><td>engine.keep_running_with_restart_policies</td><td>True. Remember workloads with restart policies across daemon starts.</td></tr>
+            <tr><td>engine.transport</td><td>auto. Pick the Docker API transport automatically.</td></tr>
+            <tr><td>docker.manage_context</td><td>True. Maintain the Wisp context on startup.</td></tr>
+            <tr><td>docker.inject_host_docker_internal</td><td>True. Add host and gateway names to new containers.</td></tr>
+            <tr><td>mounts.file_events</td><td>auto. Forward changes made by Windows editors.</td></tr>
+            <tr><td>ui.theme</td><td>system. Choose <code>light</code> or <code>dark</code> to override.</td></tr>
+            <tr><td>ui.tray</td><td>True. Show the tray icon at daemon startup.</td></tr>
+            <tr><td>ui.notify_idle_stop</td><td>False. Enable for a notification on idle shutdown.</td></tr>
+          </tbody>
+        </table>
+        <p>Use <code>[docker.daemon]</code> for supported daemon settings, such as registry mirrors. Check <a href="https://github.com/arellak/Wisp/blob/main/docs/config.md">the complete configuration reference on GitHub</a> for validation rules, domain aliases, transport selection and restart requirements.</p>
+      </section>
+
+      <section id="resources">
+        <h2>Memory and CPU</h2>
+        <p><code>wisp stats</code> shows live engine and container usage. <code>vmmemWSL</code> also includes other distributions. Limit Wisp through the <code>resources</code> section of its configuration. Shared <code>.wslconfig</code> settings affect every WSL 2 distribution.</p>
+        <pre><code>wisp config set resources.memory_max 4GiB
+wisp config set resources.cpus 2</code></pre>
+        <p>Choose limits that fit your machine. The memory cap normally starts at half the VM memory with a 2 GiB floor. It covers the engine and containers. Setting it too low can cause the kernel to kill workloads. CPU quota is in cores.</p>
+        <p><code>resources.swap_max</code> defaults to zero. A soft container limit via <code>resources.memory_high</code> requires swap. The <code>resources.reclaim</code> policy defaults to <code>gentle</code> for returning freed cache to Windows. Alternatives are <code>aggressive</code> and <code>off</code>.</p>
+        <h3>Why is the engine still running?</h3>
+        <p>Running, paused and restarting containers prevent idle shutdown. So do active builds, pulls, attached shells and log streams. An open event watcher or idle keep-alive connection alone can stay connected without keeping the engine up.</p>
+      </section>
+
+      <section id="disk">
+        <h2>Storage and mounts</h2>
+        <p>Images, containers and volumes normally live in <code>%LOCALAPPDATA%\Wisp\distro\ext4.vhdx</code>. Use <code>wisp disk usage</code> to compare Windows allocation with engine usage. Removing an image inside Linux may leave disk space allocated to the virtual disk.</p>
+        <dl>
+          <dt><code>wisp disk trim</code></dt>
+          <dd>Return unused space from a running engine to Windows.</dd>
+          <dt><code>wisp disk compact</code></dt>
+          <dd>Shrink the disk. Older disks may require stopping the engine. Save work and review the prompt first.</dd>
+          <dt><code>wisp disk move D:\Wisp</code></dt>
+          <dd>Move to a directory on a local drive. Back up your data, stop containers and run <code>wisp shutdown</code> first. Ensure the parent directory exists. Start again and verify the new path with <code>wisp disk usage</code>.</dd>
+        </dl>
+        <h3>Windows bind mounts</h3>
+        <p>Use a Windows path for source files edited on the host. This example mounts the current PowerShell directory read-only into a temporary Alpine container.</p>
+        <pre><code>docker --context wisp run --rm -v "$($PWD.Path):/src:ro" alpine ls /src</code></pre>
+        <p>Keep large dependency trees and database files on named Linux volumes for faster I/O. Wisp bridges Windows file changes by default. It skips <code>node_modules</code> and <code>.git</code>. For an editor or watcher that misses events, try the watcher’s polling mode.</p>
+      </section>
+
+      <section id="network">
+        <h2>Networking</h2>
+        <h3>Windows to a container</h3>
+        <p>Publish a port in the project configuration or use <code>-p</code>. For a local test, publish a temporary web server on loopback and open <code>http://localhost:8080</code>. Press Ctrl+C in the terminal when done.</p>
+        <pre><code>docker --context wisp run --rm -p 127.0.0.1:8080:80 nginx:alpine</code></pre>
+        <p>Check that the server listens inside the container, the host port is free and the correct engine owns it. <code>wisp doctor</code> probes published TCP ports over loopback. Test UDP with the application itself. VPNs and mirrored WSL networking can change the result.</p>
+        <h3>Container to Windows</h3>
+        <p>Use <code>host.docker.internal</code> for a host service. With WSL NAT, a Windows service listening only on <code>127.0.0.1</code> may be unreachable. Verify its network binding and firewall policy. Build steps need explicit host mappings, such as <code>--add-host host.docker.internal:host-gateway</code>.</p>
+      </section>
+
+      <section id="help">
+        <h2>Troubleshooting</h2>
+        <p>Open Troubleshoot from the tray, or start with these read-only checks in PowerShell.</p>
+        <pre><code>wisp version
+wisp doctor
+wisp status
+wisp logs --since 10m</code></pre>
+        <dl>
+          <dt>WSL or virtualization check fails</dt>
+          <dd>Check <code>wsl --version</code> and <code>wsl --list --verbose</code>. Verify Virtual Machine Platform and hardware virtualization. If the name <code>wisp</code> belongs to another distribution, preserve that distribution and resolve the name conflict before continuing.</dd>
+          <dt>Daemon unreachable or tray is red</dt>
+          <dd>Try <code>wisp start</code> and inspect <code>wisp logs --daemon</code>. Engine failures appear in <code>wisp logs --engine</code>. Check for incompatible program versions and invalid settings.</dd>
+          <dt>Docker cannot connect or shows different containers</dt>
+          <dd>Run <code>wisp context show</code>, <code>Get-Command docker</code> and <code>docker --context wisp ps</code>. Check environment overrides, PATH order and conflicts with a second engine. See <a href="#context">Docker contexts</a>.</dd>
+          <dt>Settings do not apply</dt>
+          <dd>Use <code>wisp config get</code> and check doctor output for unknown keys. Invalid changes can leave the last valid configuration in effect. Save through <code>wisp config edit</code>.</dd>
+          <dt>Container exits or a port fails</dt>
+          <dd>Check <code>docker --context wisp ps -a</code> and the container logs. Look for out-of-memory events, published port conflicts and VPN routing changes. See <a href="#resources">resource limits</a> and <a href="#network">networking</a>.</dd>
+        </dl>
+        <aside><strong>Repair actions can delete data.</strong> Restarting interrupts running containers. Reset settings replaces the configuration. Factory reset and purge can remove all Wisp images, containers and volumes. Verify backups before either action.</aside>
+        <h3>Reporting a problem</h3>
+        <p><code>wisp diag</code> saves a diagnostic ZIP under <code>%LOCALAPPDATA%\Wisp\diag</code>. Automated redaction can miss details. Keep the archive private. Share only short, reviewed excerpts without personal information or credentials.</p>
+        <p>For ordinary bugs, <a href="https://github.com/arellak/Wisp/issues">check existing issues</a>. Include the commit or version, Windows and WSL versions, steps, expected result and actual result. Report suspected security problems <a href="https://github.com/arellak/Wisp/security/advisories/new">privately on GitHub</a>.</p>
+      </section>
+
+      <section id="remove">
+        <h2>Updates and removal</h2>
+        <p>Development packages built with the placeholder key require manual updates. Back up data before installing a newer build. The <code>updates</code> settings cover signed release manifests. Their defaults are automatic checks on the stable channel once a day for eligible installations.</p>
+        <p>To remove the programs while keeping engine data, use Windows <strong>Settings → Apps → Installed apps</strong>. The MSI cleanup retains the engine disk. Verify your backup first.</p>
+        <p>For a full data removal, run <code>wisp uninstall</code> before removing the programs in Windows Settings. Read the removal plan before confirming. This can delete the entire engine distribution and its volumes. The <code>--keep-data</code> option retains engine data.</p>
+      </section>
+
+      <section id="cli">
+        <h2>CLI commands</h2>
+        <p>Use <code>wisp --help</code> or <code>wisp &lt;command&gt; --help</code> for the exact options in your build.</p>
+        <table>
+          <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td>wisp start</td><td>Start the daemon if needed, then the engine.</td></tr>
+            <tr><td>wisp stop</td><td>Stop the engine and leave the daemon available.</td></tr>
+            <tr><td>wisp restart</td><td>Restart the engine. Running containers stop.</td></tr>
+            <tr><td>wisp shutdown</td><td>Stop the engine and exit the daemon.</td></tr>
+            <tr><td>wisp status -w</td><td>Watch state and resource use. Use <code>--json</code> instead of <code>-w</code> for a snapshot.</td></tr>
+            <tr><td>wisp stats --no-stream</td><td>Take one resource sample. Omit the flag for live stats.</td></tr>
+            <tr><td>wisp logs -f</td><td>Follow logs. Filter by <code>--daemon</code>, <code>--engine</code> or <code>--since 10m</code>.</td></tr>
+            <tr><td>wisp doctor</td><td>Run health checks and show suggested fixes.</td></tr>
+            <tr><td>wisp diag</td><td>Create a local <a href="#help">diagnostic archive</a>.</td></tr>
+            <tr><td>wisp version</td><td>Show Wisp CLI and daemon versions.</td></tr>
+            <tr><td>wisp context</td><td><a href="#context">Show or switch contexts</a> and register plugins.</td></tr>
+            <tr><td>wisp config</td><td>Get, set or edit <a href="#config">configuration</a>, print the path or preview shared WSL settings.</td></tr>
+            <tr><td>wisp autostart</td><td>Use <code>on</code>, <code>off</code> or <code>status</code> to manage login startup.</td></tr>
+            <tr><td>wisp disk</td><td><a href="#disk">Inspect, trim, compact or move</a> the engine disk.</td></tr>
+            <tr><td>wisp migrate --dry-run</td><td>Preview a <a href="#migrate">migration</a> before copying.</td></tr>
+            <tr><td>wisp uninstall</td><td>Review <a href="#remove">data removal</a> and cleanup.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="architecture">
+        <h2>Architecture</h2>
+        <p>The Rust CLI and native Slint app talk to a per-user daemon, <code>wispd</code>, over a control pipe. The daemon owns the tray, engine lifecycle, idle timer and resource sampling. Closing the window exits the GUI process.</p>
+        <p>Docker clients connect to <code>\\.\pipe\wisp_engine</code>. The relay translates Windows bind paths and forwards Docker API requests to the distribution. Inside WSL 2, <code>wisp-agent</code> supervises containerd and dockerd. The engine disk stays separate from the host application files.</p>
+        <p>Developer references on GitHub include the <a href="https://github.com/arellak/Wisp/blob/main/docs/ARCHITECTURE.md">architecture overview</a>, <a href="https://github.com/arellak/Wisp/blob/main/docs/ipc.md">control IPC</a>, <a href="https://github.com/arellak/Wisp/blob/main/docs/agent-protocol.md">agent protocol</a> and <a href="https://github.com/arellak/Wisp/tree/main/docs/adr">decision records</a>.</p>
+      </section>
+
+      <section id="performance">
+        <h2>Benchmarks</h2>
+        <p>These are medians from three runs on one Windows PC recorded in the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md">repository benchmarks</a>. They describe that setup and build. Hardware, disk cache, WSL workloads and later builds can change the results.</p>
+        <table>
+          <thead><tr><th>Measurement</th><th>Observed</th></tr></thead>
+          <tbody>
+            <tr><td>Daemon, engine stopped</td><td>6.5 MiB private working set</td></tr>
+            <tr><td>App, open / closed</td><td>11.2 MiB / 0 MB</td></tr>
+            <tr><td>Warm start to docker ps</td><td>2.94 s with the VM running</td></tr>
+            <tr><td>Cold start to docker ps</td><td>5.55 s with the VM stopped</td></tr>
+          </tbody>
+        </table>
+        <p>Both startup measurements exceeded the original targets of 1.5 s warm and 4 s cold. Warm here means WSL is running while Wisp’s own distribution is stopped.</p>
+      </section>
+
+      <section id="develop">
+        <h2>Development</h2>
+        <p>Follow the <a href="#start">build prerequisites</a> and install cargo-deny for dependency checks. In the repository root, use the pinned toolchain and the project tasks.</p>
+        <pre><code>cargo install cargo-deny
+cargo build --workspace -j 2
+cargo xtask check --fast -j 2</code></pre>
+        <p>For the full local suite run <code>cargo xtask check -j 2</code>. Review resource requirements and WSL isolation before integration tests. See the <a href="https://github.com/arellak/Wisp/blob/main/CONTRIBUTING.md">contributing guide</a>, <a href="https://github.com/arellak/Wisp/issues/1">roadmap</a> and <a href="https://github.com/arellak/Wisp/blob/main/SECURITY.md">security policy</a>.</p>
+        <p>Wisp is an independent project. Its code is licensed under the GNU GPL version 3 or later with the attribution requirement in NOTICE. Bundled software retains its own licenses.</p>
+        <a href="#status">Back to overview ↑</a>
+      </section>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap">
+      <span>Based on Wisp by arellak (<a href="https://github.com/arellak/Wisp">https://github.com/arellak/Wisp</a>)</span>
+      <a href="https://github.com/arellak/Wisp/blob/main/LICENSE">GPL-3.0-or-later</a>
+      <a href="https://github.com/arellak/Wisp/blob/main/NOTICE">Attribution</a>
+      <a href="https://github.com/arellak/Wisp/security/advisories/new">Report a vulnerability</a>
+    </div>
+  </footer>
+</body>
+</html>
