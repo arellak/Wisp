@@ -169,7 +169,7 @@
 
       <section id="startup">
         <h2>How long does the first Docker command take?</h2>
-        <p>The benchmark timed <code>docker ps</code> against a stopped Wisp distribution. The warm median was <strong>2.80 s</strong> with the WSL VM running. The cold median was <strong>5.55 s</strong> with the VM stopped. Both exceeded the project’s targets of 1.5 s warm and 4 s cold.</p>
+        <p>The benchmark timed <code>docker ps</code> against a stopped Wisp distribution. The warm median was <strong>2.80 s</strong> with the WSL VM running. The cold median was <strong>5.55 s</strong> with the VM stopped, and 5.33 s in the later paired runs below. Both missed the original targets of 1.5 s warm and 4 s cold; the targets were then amended to 3 s warm and 6 s cold, the measured medians plus a small margin.</p>
         <p>The first installation also imports the distribution. Later work on prefetching and parallel startup used a separate <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md#warm-start-phases">isolated warm-start experiment</a>. Its timings describe a different setup.</p>
         <p>Idle shutdown trades startup latency for memory savings. Long-running containers and active clients can keep the engine up. Check <a href="docs.html#resources">what counts as activity</a> before adjusting the timer.</p>
       </section>

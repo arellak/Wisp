@@ -371,10 +371,10 @@ wisp logs --since 10m</code></pre>
             <tr><td>Daemon, engine stopped</td><td>6.5 MiB private working set</td></tr>
             <tr><td>App, open / closed</td><td>11.2 MiB / 0 MB</td></tr>
             <tr><td>Warm start to docker ps</td><td>2.80 s with the VM running</td></tr>
-            <tr><td>Cold start to docker ps</td><td>5.55 s with the VM stopped</td></tr>
+            <tr><td>Cold start to docker ps</td><td>5.33 s with the VM stopped</td></tr>
           </tbody>
         </table>
-        <p>Both startup measurements exceeded the original targets of 1.5 s warm and 4 s cold. Warm here means WSL is running while Wisp’s own distribution is stopped.</p>
+        <p>Both missed the original targets of 1.5 s warm and 4 s cold, and are within the amended targets of 3 s warm and 6 s cold. Warm here means WSL is running while Wisp’s own distribution is stopped.</p>
       </section>
 
       <section id="develop">

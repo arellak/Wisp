@@ -37,9 +37,9 @@ These are medians of three runs on one Windows 11 PC on 12 December 2026. Host m
 | wispd idle, engine stopped | ≤ 15 MB, ~0% CPU, 0 MB VM memory |
 | Engine running, 0 containers | ≤ 200 MB in the WSL VM |
 | GUI open / closed | ≤ 60 MB / 0 MB |
-| Warm / cold start to the first `docker ps` | ≤ 1.5 s / ≤ 4 s |
+| Warm / cold start to the first `docker ps` | ≤ 3 s / ≤ 6 s ([amended](docs/adr/009-resource-budget.md#amendment-2026-12-12-start-targets) from 1.5 s / 4 s) |
 
-On the [benchmark machine](docs/benchmarks.md), the idle daemon used 6.5 MiB with the engine stopped. Both startup times exceeded their targets. The median was [2.80 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.55 s for a cold start](https://github.com/arellak/Wisp/issues/168). Results depend on the machine and other WSL workloads.
+On the [benchmark machine](docs/benchmarks.md), the idle daemon used 6.5 MiB with the engine stopped. The median was [2.80 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.33 s for a cold start](https://github.com/arellak/Wisp/issues/168), within the amended targets; the original 1.5 s and 4 s were not reached. Results depend on the machine and other WSL workloads.
 
 ## Architecture
 
