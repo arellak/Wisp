@@ -303,6 +303,13 @@ impl VolumeJob<'_> {
                             seconds: watchdog.limit().as_secs(),
                         });
                     }
+                    if watchdog.unconfirmed() {
+                        return Err(MigrateError::Stalled {
+                            host: self.target.host().to_string(),
+                            action: format!("confirming the data of volume {}", volume.name),
+                            seconds: watchdog.limit().as_secs(),
+                        });
+                    }
                 }
             }
         };

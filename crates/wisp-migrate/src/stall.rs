@@ -1,6 +1,7 @@
 //! A source that stops sending, such as a Docker Desktop whose backend died mid-copy, keeps
 //! its stream open forever. The copy loops ask a [`Watchdog`] on every tick instead, and the
-//! read-back of a copy waits for each chunk with [`next_within`].
+//! read-back of a copy waits for each chunk with [`next_within`]. A target that took every
+//! byte but never confirms the upload fails the same way after the same limit.
 
 use std::{
     sync::{
@@ -21,6 +22,7 @@ pub(crate) struct Watchdog {
     bytes: u64,
     since: Instant,
     finished: Arc<AtomicBool>,
+    finished_at: Option<Instant>,
 }
 
 impl Watchdog {
@@ -30,6 +32,7 @@ impl Watchdog {
             bytes: 0,
             since: Instant::now(),
             finished: Arc::new(AtomicBool::new(false)),
+            finished_at: None,
         }
     }
 
@@ -59,6 +62,15 @@ impl Watchdog {
             return false;
         }
         !self.finished.load(Ordering::Relaxed) && self.since.elapsed() >= self.limit
+    }
+
+    /// Whether the source finished longer than the limit ago and the target still has not
+    /// confirmed what it received.
+    pub fn unconfirmed(&mut self) -> bool {
+        if !self.finished.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.finished_at.get_or_insert_with(Instant::now).elapsed() >= self.limit
     }
 
     pub fn limit(&self) -> Duration {
@@ -97,6 +109,19 @@ mod tests {
         assert_eq!(stream.collect::<Vec<_>>().await, [1, 2]);
         tokio::time::advance(Duration::from_secs(5)).await;
         assert!(!watchdog.stalled(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_finished_source_waits_only_the_limit_for_the_confirmation() {
+        let mut watchdog = Watchdog::new(Duration::from_secs(10));
+        assert!(!watchdog.unconfirmed());
+        let stream = watchdog.watch(futures_util::stream::iter([1]));
+        stream.collect::<Vec<_>>().await;
+        assert!(!watchdog.unconfirmed());
+        tokio::time::advance(Duration::from_secs(9)).await;
+        assert!(!watchdog.unconfirmed());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(watchdog.unconfirmed());
     }
 
     #[tokio::test(start_paused = true)]

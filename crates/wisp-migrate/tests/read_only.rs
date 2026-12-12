@@ -491,6 +491,60 @@ async fn a_source_that_stops_sending_fails_its_items_and_a_retry_resumes() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_never_confirms_an_upload_fails_the_volume_and_a_retry_resumes() {
+    let mut source = source_state();
+    source.images = vec![FakeImage::new('1', &["alpine:3.21"], 8)];
+    source.volumes = vec![pgdata()];
+    let source = FakeEngine::start(source).await;
+    let mut target = target_state();
+    target.stall_writes = vec!["/archive".to_owned()];
+    let target = FakeEngine::start(target).await;
+    let mut run = Run::new();
+    run.stall_timeout = Duration::from_millis(300);
+    let selection = volumes_only();
+
+    let plan = run.plan(&source, &target, &selection).await;
+    let started = Instant::now();
+    let report = run.execute(&source, &target, &plan).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the run did not hang",
+    );
+    let failed: Vec<(String, String)> = outcomes(&report)
+        .into_iter()
+        .filter_map(|(name, outcome)| match outcome {
+            Outcome::Failed { error } => Some((name, error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{report:#?}");
+    assert!(
+        failed[0].1.contains("confirming the data of volume pgdata"),
+        "{}",
+        failed[0].1,
+    );
+    assert_eq!(run.state().volumes["pgdata"].status, ItemStatus::Failed);
+    assert_only_helper_writes(&source);
+    assert!(
+        target.with(|s| s.containers.is_empty()),
+        "the target helper was removed",
+    );
+
+    target.with(|s| s.stall_writes.clear());
+    let retry = run.plan(&source, &target, &selection).await;
+    assert!(matches!(
+        retry.volumes[0].action,
+        VolumeAction::Replace { resume: true },
+    ));
+    let report = run.execute(&source, &target, &retry).await;
+    assert_eq!(report.failed(), 0, "{report:#?}");
+    assert_eq!(
+        target.with(|s| s.volume("pgdata").unwrap().files.clone()),
+        pgdata().files,
+    );
+}
+
 fn standalone(id: char, name: &str, spec: serde_json::Value) -> FakeContainer {
     FakeContainer {
         id: id.to_string().repeat(64),
