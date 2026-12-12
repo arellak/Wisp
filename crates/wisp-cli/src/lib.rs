@@ -8,6 +8,7 @@ pub mod doctor;
 mod edit;
 pub mod engine;
 pub mod logs;
+mod mcp;
 pub mod migrate;
 pub mod output;
 pub mod session;
@@ -26,6 +27,7 @@ use session::Session;
 pub async fn run(cli: Cli) -> anyhow::Result<u8> {
     let session = Session::from_cli(&cli)?;
     match cli.command {
+        Command::Mcp { id, image } => return mcp::run(&session, &id, &image),
         Command::Start => engine::run(&session, EngineAction::Start).await?,
         Command::Stop => engine::run(&session, EngineAction::Stop).await?,
         Command::Restart => engine::run(&session, EngineAction::Restart).await?,

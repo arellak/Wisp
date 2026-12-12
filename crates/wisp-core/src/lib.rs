@@ -10,6 +10,9 @@ pub mod secrets;
 pub mod size;
 pub mod state;
 
+/// Per-user desktop extensions and approved local MCP servers.
+pub mod catalog;
+
 pub use config::Config;
 pub use error::{ErrorCode, HasErrorCode};
 pub use paths::Paths;

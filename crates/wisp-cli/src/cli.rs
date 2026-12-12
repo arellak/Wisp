@@ -33,6 +33,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Connect a stdio client to an explicitly enabled, pinned MCP container
+    Mcp { id: String, image: String },
     /// Start the engine, and wispd first if it is not running
     Start,
     /// Stop the engine; wispd keeps running
