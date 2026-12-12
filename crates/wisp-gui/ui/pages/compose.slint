@@ -37,7 +37,12 @@ export component ComposePage inherits Rectangle {
 
     if !ComposeState.detail.open: ResourcePage {
         title: "Compose";
-        subtitle: root.rows.length + (root.rows.length == 1 ? " project" : " projects") + ", grouped by their com.docker.compose labels";
+        subtitle: root.rows.length + (root.rows.length == 1 ? " project" : " projects");
+        create-label: root.busy ? "" : "New project";
+        create => {
+            ComposeState.create-error = "";
+            ComposeState.creating = true;
+        }
         noun: "Compose projects";
         search: root.search;
         search-edited(text) => {

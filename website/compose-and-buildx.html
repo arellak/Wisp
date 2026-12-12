@@ -112,14 +112,15 @@ docker --context wisp buildx ls</code></pre>
 
       <section id="compose">
         <h2>Run a local web server</h2>
-        <p>Save this file as <code>compose.yaml</code>. Choose a free loopback port if another project uses 8080.</p>
+        <p>In Wisp, open <strong>Compose → New project</strong>. Enter <code>wisp-example</code>, choose an empty project folder and paste the YAML below. Review the image and port before starting. Use only trusted configurations. Choose a free loopback port if another project uses 8080.</p>
         <pre><code>name: wisp-example
 services:
   web:
     image: nginx:alpine
     ports:
       - "127.0.0.1:8080:80"</code></pre>
-        <p>From the same directory in PowerShell, check the configuration and start the project.</p>
+        <p>Select <strong>Start engine</strong> if prompted, then <strong>Save and start</strong>. Wisp checks the configuration and saves <code>compose.yaml</code> in the project folder before starting the services. It leaves existing files untouched. Relative paths use the project folder.</p>
+        <p>For the PowerShell workflow, save the same YAML as <code>compose.yaml</code> in your working directory and run the following commands.</p>
         <pre><code>docker --context wisp compose config --quiet
 docker --context wisp compose up -d
 docker --context wisp compose ps</code></pre>

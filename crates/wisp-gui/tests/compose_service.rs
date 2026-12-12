@@ -194,6 +194,115 @@ fn texts(update: &ComposeUpdate) -> Vec<String> {
     }
 }
 
+fn create(run: u64, directory: &std::path::Path) -> ComposeCommand {
+    ComposeCommand::Create {
+        run,
+        draft: wisp_gui::services::compose::Draft {
+            name: "shop".into(),
+            directory: directory.to_owned(),
+            yaml: "services:\n  web:\n    image: nginx\n    environment:\n      TOKEN: private-test-value\n".into(),
+        },
+    }
+}
+
+async fn wait_for(condition: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !condition() {
+            settle().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn create_checks_the_draft_then_runs_the_saved_file_in_its_project_directory() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("shop project");
+            let file = dir.join("compose.yaml");
+            let cmd = create(1, &dir);
+            assert!(!format!("{cmd:?}").contains("private-test-value"));
+            h.send(cmd).await;
+            wait_for(|| h.runner.count() == 1).await;
+            let args = h.runner.args(0);
+            assert!(args.ends_with(&["config".into(), "--quiet".into()]));
+            let tmp = PathBuf::from(&args[args.iter().position(|v| v == "--file").unwrap() + 1]);
+            assert_eq!(tmp.parent(), Some(dir.as_path()));
+            let original = std::fs::read_to_string(&tmp).unwrap();
+            assert!(original.contains("private-test-value"));
+            assert!(!file.exists());
+            h.runner.with(0, |p| p.exit(0));
+            wait_for(|| h.runner.count() == 2).await;
+            let args = h.runner.args(1);
+            assert!(args.ends_with(&["up".into(), "--detach".into()]));
+            assert!(
+                args.windows(2)
+                    .any(|p| p[0] == "--project-name" && p[1] == "shop")
+            );
+            assert!(
+                args.windows(2)
+                    .any(|p| p[0] == "--project-directory" && p[1] == dir.to_string_lossy())
+            );
+            assert!(
+                args.windows(2)
+                    .any(|p| p[0] == "--file" && p[1] == file.to_string_lossy())
+            );
+            assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+            assert!(!tmp.exists());
+            assert!(!format!("{:?}", h.recorder.compose()).contains("private-test-value"));
+            h.runner.with(1, |p| p.exit(0));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_cancelled_or_conflicting_draft_never_runs_up() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let home = tempfile::tempdir().unwrap();
+            let file = home.path().join("compose.yaml");
+            for run in 1..=4 {
+                h.send(create(run, home.path())).await;
+                if run <= 3 {
+                    wait_for(|| h.runner.count() == run as usize).await;
+                }
+                match run {
+                    1 => h.runner.with(0, |p| p.exit(1)),
+                    2 => {
+                        // Queue cancellation and validation success in the same scheduler turn.
+                        h.commands.send(ComposeCommand::Cancel(2)).unwrap();
+                        h.runner.with(1, |p| p.exit(0));
+                    }
+                    3 => {
+                        std::fs::write(&file, "existing").unwrap();
+                        h.runner.with(2, |p| p.exit(0));
+                    }
+                    _ => {}
+                }
+                wait_for(|| {
+                    h.recorder.compose().iter().any(
+                        |u| matches!(u, ComposeUpdate::RunEnded {run: n, result:Err(_)} if *n==run),
+                    )
+                })
+                .await;
+                if run < 3 {
+                    assert!(!file.exists());
+                } else {
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), "existing");
+                }
+            }
+            assert_eq!(h.runner.count(), 3);
+            assert_eq!(home.path().read_dir().unwrap().count(), 1);
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stopped_engine_starts_no_compose_and_logs_resume_when_it_runs() {
     let local = LocalSet::new();

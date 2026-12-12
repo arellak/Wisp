@@ -190,6 +190,10 @@ impl ComposeCli {
         }
     }
 
+    pub(super) fn check(&self, project: &ProjectRef) -> CommandLine {
+        self.command(project, true, "never", &["config", "--quiet"])
+    }
+
     pub fn action(&self, project: &ProjectRef, op: ComposeOp) -> CommandLine {
         let with_files = op.needs_files() || project.files_exist();
         self.command(project, with_files, "never", op.args())

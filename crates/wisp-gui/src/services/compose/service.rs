@@ -1,4 +1,4 @@
-use std::{future::pending, time::Duration};
+use std::{future::pending, pin::Pin, time::Duration};
 
 use futures_util::StreamExt;
 use tokio::{
@@ -9,6 +9,7 @@ use tracing::{info, warn};
 
 use super::{
     cli::{ComposeCli, ComposeOp, ProjectRef},
+    draft::{Checked, Draft},
     process::{ProcessEvent, ProcessRunner, ProcessStream},
 };
 use crate::{
@@ -21,6 +22,10 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposeCommand {
+    Create {
+        run: u64,
+        draft: Draft,
+    },
     /// Runs a project action; its output and result come back under `run`.
     Run {
         run: u64,
@@ -140,7 +145,13 @@ async fn flush_due(at: Option<Instant>) {
     }
 }
 
+type Checking<'a> = (
+    u64,
+    Pin<Box<dyn Future<Output = Result<Checked, String>> + 'a>>,
+);
+
 enum Wake {
+    Checked(Result<Checked, String>),
     Command(Option<ComposeCommand>),
     Running,
     EngineGone,
@@ -176,33 +187,77 @@ pub async fn run(
         sink,
     };
     let mut action: Option<Tracked> = None;
+    let mut checking: Option<Checking<'_>> = None;
     let mut logs: Option<Tracked> = None;
     let mut log_project: Option<(u64, ProjectRef)> = None;
     loop {
         let run_due = action.as_ref().and_then(|t| t.flush_at);
         let log_due = logs.as_ref().and_then(|t| t.flush_at);
         let wake = tokio::select! {
-            command = commands.recv() => Wake::Command(command),
+            // Handle a queued cancellation before committing a validated draft.
+            biased;
             changed = running.changed() => match changed {
                 Ok(()) => Wake::Running,
                 Err(_) => Wake::EngineGone,
             },
-            event = next(action.as_mut()) => Wake::Run(event),
-            event = next(logs.as_mut()) => Wake::Log(event),
-            () = flush_due(run_due) => Wake::FlushRun,
-            () = flush_due(log_due) => Wake::FlushLog,
+            command = commands.recv() => Wake::Command(command),
+            checked = async {
+                match checking.as_mut() {
+                    Some((_, check)) => check.await,
+                    None => pending().await,
+                }
+            } => Wake::Checked(checked),
+            output = async {
+                tokio::select! {
+                    event = next(action.as_mut()) => Wake::Run(event),
+                    event = next(logs.as_mut()) => Wake::Log(event),
+                    () = flush_due(run_due) => Wake::FlushRun,
+                    () = flush_due(log_due) => Wake::FlushLog,
+                }
+            } => output,
         };
         let engine_running = *running.borrow_and_update();
         match wake {
             Wake::Command(None) | Wake::EngineGone => return,
+            Wake::Checked(result) => {
+                if let Some((run, _)) = checking.take() {
+                    let result = if engine_running {
+                        result.and_then(Checked::save)
+                    } else {
+                        Err(ENGINE_STOPPED.to_owned())
+                    };
+                    match result {
+                        Ok(project) => {
+                            action = service.start_run(run, &project, ComposeOp::Up, true)
+                        }
+                        Err(error) => service.failed(run, error),
+                    }
+                }
+            }
             Wake::Command(Some(command)) => match command {
+                ComposeCommand::Create { run, draft } => {
+                    if !engine_running {
+                        service.failed(run, ENGINE_STOPPED.to_owned());
+                    } else if checking.is_some() || action.is_some() {
+                        service.failed(run, "Another Compose action is running.".to_owned());
+                    } else {
+                        checking =
+                            Some((run, Box::pin(draft.check(&service.cli, &service.runner))));
+                    }
+                }
                 ComposeCommand::Run { run, project, op } => {
+                    if let Some((id, _)) = checking.take() {
+                        service.failed(id, "Replaced by another action.".to_owned());
+                    }
                     if let Some(old) = action.take() {
                         service.end_run(old, Err("Replaced by another action.".to_owned()));
                     }
                     action = service.start_run(run, &project, op, engine_running);
                 }
                 ComposeCommand::Cancel(run) => {
+                    if checking.take_if(|(id, _)| *id == run).is_some() {
+                        service.failed(run, "Cancelled.".to_owned());
+                    }
                     if let Some(old) = action.take_if(|tracked| tracked.id == run) {
                         service.end_run(old, Err("Cancelled.".to_owned()));
                     }
@@ -220,6 +275,9 @@ pub async fn run(
                 }
             },
             Wake::Running => {
+                if !engine_running && let Some((id, _)) = checking.take() {
+                    service.failed(id, ENGINE_STOPPED.to_owned());
+                }
                 if engine_running {
                     if logs.is_none()
                         && let Some((session, project)) = &log_project
@@ -290,6 +348,13 @@ pub async fn run(
 }
 
 impl<R: ProcessRunner> Service<R> {
+    fn failed(&self, run: u64, message: String) {
+        self.send(ComposeUpdate::RunEnded {
+            run,
+            result: Err(message),
+        });
+    }
+
     fn send(&self, update: ComposeUpdate) {
         (self.sink)(Update::Compose(update));
     }

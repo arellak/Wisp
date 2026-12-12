@@ -149,6 +149,15 @@ Open the app from the tray icon. It has these pages:
 
 Closing the window ends the app. wispd and the engine keep running.
 
+### Paste a Compose configuration
+
+1. Select **Compose → New project**. Give the project a unique name such as `my-app`. This overrides any top-level `name` in the YAML.
+2. Choose a folder by entering its full path or leave the suggested folder under `Downloads\Wisp projects`. Relative paths, including build contexts and environment files, use that folder.
+3. Paste your YAML. Review images, commands, environment variables and mounts before running it. Only use configurations you trust. Wisp saves the original text, including any secrets you paste.
+4. If prompted, select **Start engine**, then **Save and start**. Wisp checks the configuration with `docker compose config --quiet`, saves `compose.yaml` without replacing an existing file and runs `up --detach`. A validation error keeps the editor open for corrections.
+
+The output dialog shows the command and its progress. If startup fails after validation, the saved file stays in the project folder. Use the Compose page to manage the containers after startup.
+
 ## Start at login
 
 Wisp does not start at login by default. Turn it on:

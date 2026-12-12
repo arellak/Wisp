@@ -122,6 +122,25 @@ fn compose_projects_actions_and_detail() {
     assert_eq!(shop.working_dir, workdir.as_str());
     let state = app.global::<ComposeState>();
     let list = shot("compose");
+    state.set_creating(true);
+    shot("compose-new");
+    store::apply(&app, &context, Update::Feed(FeedStatus::Loading));
+    state.invoke_create(
+        "new-stack".into(),
+        workdir.as_str().into(),
+        "services: {}".into(),
+    );
+    assert!(state.get_create_error().contains("refresh"));
+    assert!(recorded.take().is_empty());
+    store::apply(&app, &context, Update::Feed(FeedStatus::Live));
+    state.invoke_create(
+        "shop".into(),
+        workdir.as_str().into(),
+        "services: {}".into(),
+    );
+    assert!(state.get_create_error().contains("already exists"));
+    assert!(recorded.take().is_empty());
+    state.set_creating(false);
 
     app.invoke_resource_clicked(ResourceKind::Compose, 0, false, false);
     let gone = state.get_selection();
@@ -295,6 +314,41 @@ fn compose_projects_actions_and_detail() {
         "{sent:?}",
     );
     assert!(!state.get_detail().open);
+    app.set_page(Page::Compose);
+    recorded.take();
+    state.set_creating(true);
+    let dest = state.invoke_default_folder("new-stack".into());
+    let yaml = "services:\n  web:\n    image: nginx\n";
+    state.invoke_create("new-stack".into(), dest.clone(), yaml.into());
+    let run = u64::try_from(state.get_run().id).unwrap();
+    assert!(state.get_checking() && !state.get_run().visible);
+    let sent = recorded.take();
+    assert!(
+        matches!(sent.as_slice(), [Request::Compose(ComposeCommand::Create {draft, ..})]
+        if draft.name == "new-stack" && draft.yaml == yaml && draft.directory == std::path::Path::new(dest.as_str()))
+    );
+    store::apply(
+        &app,
+        &context,
+        Update::Compose(ComposeUpdate::RunEnded {
+            run,
+            result: Err("Invalid configuration".to_owned()),
+        }),
+    );
+    assert!(state.get_creating() && !state.get_checking());
+    assert_eq!(state.get_create_error(), "Invalid configuration");
+    state.invoke_create("new-stack".into(), dest, yaml.into());
+    let run = u64::try_from(state.get_run().id).unwrap();
+    store::apply(
+        &app,
+        &context,
+        Update::Compose(ComposeUpdate::RunStarted {
+            run,
+            command: "docker compose up --detach".to_owned(),
+        }),
+    );
+    assert!(!state.get_creating() && !state.get_checking());
+    assert!(state.get_run().visible);
     render(&window);
     app.hide().unwrap();
 }

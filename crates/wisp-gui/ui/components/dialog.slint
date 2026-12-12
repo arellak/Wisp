@@ -10,6 +10,7 @@ export component Dialog inherits Rectangle {
     in property <string> title;
     in property <string> description;
     in property <length> card-width: 420px;
+    in property <bool> dismiss-on-backdrop: true;
     callback cancelled();
 
     background: Theme.overlay;
@@ -31,7 +32,9 @@ export component Dialog inherits Rectangle {
 
         TouchArea {
             clicked => {
-                root.cancelled();
+                if root.dismiss-on-backdrop {
+                    root.cancelled();
+                }
             }
         }
 
