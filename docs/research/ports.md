@@ -29,7 +29,7 @@ Use a dedicated Windows host already configured for the desired mode. This run s
 
 With the matching `WISP_TEST_DISTRO_TARBALL` and the CLI bundle in `dist`, set `WISP_TEST_PORT_MATRIX` to `nat` or `mirrored` for the actual host mode. Leave the login, reset and host HTTP scenarios unset. Run `cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture`. Before publishing ports, the fixture runs [`wslinfo --networking-mode`](https://github.com/microsoft/WSL/blob/master/src/linux/init/wslinfo.cpp) inside the disposable distro. If the command is unavailable, the active mode is unsupported or the guest reports a different mode, the matrix stops without recording results. This catches fallback to NAT when mirrored mode was requested. The fixture never edits WSL settings.
 
-The test checks the service inside the container before attempting a Windows loopback exchange. Each service only echoes its own per-run marker. The test removes each container and collects failures across the eight cases before returning. It skips the large image transfer suite. Record the results above only after running the corresponding mode.
+The test checks the service inside the container before attempting a Windows loopback exchange. Each service only echoes its own per-run marker. The test removes each container and collects failures across the eight cases before returning. If `WISP_TEST_HOST_HTTP_PORT` is set too, the host HTTP test runs even if a port failed. Record each result under the active mode printed for that check. A matrix mode mismatch still prevents port publication. It skips the large image transfer suite. Record the results above only after running the corresponding mode.
 
 ### Integration procedure
 

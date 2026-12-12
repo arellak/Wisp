@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Docker, wait};
+use super::{Docker, wait_with_input};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpStream, UdpSocket},
@@ -93,8 +93,15 @@ fn target(mapping: &str, requested: IpAddr) -> Result<SocketAddr, String> {
 }
 
 fn command(docker: &Docker, args: &[&str]) -> Result<String, String> {
-    let output =
-        tokio::task::block_in_place(|| wait(docker.command(args), Duration::from_secs(60)));
+    let seconds = if args.first() == Some(&"pull") {
+        600
+    } else {
+        60
+    };
+    let output = tokio::task::block_in_place(|| {
+        wait_with_input(docker.command(args), None, Duration::from_secs(seconds))
+    })
+    .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
@@ -152,21 +159,20 @@ async fn cell(
     result
 }
 
-pub(super) async fn loopback(docker: &Docker) {
-    tokio::task::block_in_place(|| docker.run(&["pull", "python:3-alpine"]));
-    cell(docker, "127.0.0.1", "tcp", &docker.host)
-        .await
-        .unwrap();
+pub(super) async fn loopback(docker: &Docker) -> Result<(), String> {
+    command(docker, &["pull", "python:3-alpine"])?;
+    cell(docker, "127.0.0.1", "tcp", &docker.host).await?;
+    Ok(())
 }
 
-fn verified_mode<'a>(requested: &str, observed: &'a str) -> Result<&'a str, String> {
+fn verified_mode<'a>(requested: Option<&str>, observed: &'a str) -> Result<&'a str, String> {
     let actual = observed.trim();
     if !matches!(actual, "nat" | "mirrored") {
         return Err(format!(
-            "cannot record port results for WSL mode {actual:?}",
+            "cannot record network results for WSL mode {actual:?}",
         ));
     }
-    if requested != actual {
+    if let Some(requested) = requested.filter(|mode| *mode != actual) {
         return Err(format!(
             "WISP_TEST_PORT_MATRIX requested {requested:?} but WSL is running in {actual:?} mode",
         ));
@@ -174,18 +180,20 @@ fn verified_mode<'a>(requested: &str, observed: &'a str) -> Result<&'a str, Stri
     Ok(actual)
 }
 
-pub(super) async fn check(
-    docker: &Docker,
+pub(super) async fn active_mode(
     distro: &wisp_platform::wsl::DistroName,
-    requested: &str,
-) {
+    requested: Option<&str>,
+) -> Result<String, String> {
     // A mirrored-mode request in .wslconfig can fall back to NAT (GH-21).
     assert!(distro.is_test());
     let observed = wisp_platform::wsl::cli::exec(distro, "/bin/wslinfo", &["--networking-mode"])
         .await
-        .expect("the port matrix requires wslinfo in the disposable distro");
-    let mode = verified_mode(requested, &observed).unwrap_or_else(|error| panic!("{error}"));
-    tokio::task::block_in_place(|| docker.run(&["pull", "python:3-alpine"]));
+        .map_err(|error| format!("cannot read the disposable distro's WSL mode: {error}"))?;
+    verified_mode(requested, &observed).map(str::to_owned)
+}
+
+pub(super) async fn check(docker: &Docker, mode: &str) -> Result<(), String> {
+    command(docker, &["pull", "python:3-alpine"])?;
     let mut failures = Vec::new();
     for host in ["0.0.0.0", "127.0.0.1", "::", "::1"] {
         for protocol in ["tcp", "udp"] {
@@ -197,19 +205,25 @@ pub(super) async fn check(
             }
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    super::network_result(&failures)
 }
 
 #[test]
 fn port_results_require_a_matching_active_wsl_mode() {
-    assert_eq!(verified_mode("nat", "nat\r\n").unwrap(), "nat");
-    assert_eq!(verified_mode("mirrored", "mirrored\n").unwrap(), "mirrored");
-    let fallback = verified_mode("mirrored", "nat\n").unwrap_err();
+    assert_eq!(verified_mode(None, "nat\r\n").unwrap(), "nat");
+    assert_eq!(verified_mode(None, "mirrored\n").unwrap(), "mirrored");
+    assert_eq!(verified_mode(Some("nat"), "nat\r\n").unwrap(), "nat");
+    assert_eq!(
+        verified_mode(Some("mirrored"), "mirrored\n").unwrap(),
+        "mirrored",
+    );
+    let fallback = verified_mode(Some("mirrored"), "nat\n").unwrap_err();
     assert!(fallback.contains("mirrored") && fallback.contains("nat"));
-    assert!(verified_mode("nat", "mirrored").is_err());
+    assert!(verified_mode(Some("nat"), "mirrored").is_err());
     for unsupported in ["", "none", "virtioproxy", "bridged", "nat\nmirrored"] {
-        assert!(verified_mode(unsupported, unsupported).is_err());
-        assert!(verified_mode("nat", unsupported).is_err());
+        assert!(verified_mode(Some(unsupported), unsupported).is_err());
+        assert!(verified_mode(Some("nat"), unsupported).is_err());
+        assert!(verified_mode(None, unsupported).is_err());
     }
 }
 

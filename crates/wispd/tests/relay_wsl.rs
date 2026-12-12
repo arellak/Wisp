@@ -659,7 +659,54 @@ fn matrix_and_host_http_run_together_in_both_scenarios() {
     assert!(network_checks(false, None, None).is_empty());
 }
 
-async fn check_host_http(docker: &Docker, port: u16) {
+fn network_result(failures: &[String]) -> Result<(), String> {
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+async fn run_network_checks(
+    checks: &[NetworkCheck],
+    mut run: impl AsyncFnMut(&NetworkCheck) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for check in checks {
+        if let Err(error) = run(check).await {
+            eprintln!("{check:?} FAIL {error}");
+            failures.push(format!("{check:?}: {error}"));
+        }
+    }
+    network_result(&failures)
+}
+
+#[tokio::test]
+async fn failed_matrix_still_runs_host_http_and_preserves_each_failure() {
+    let checks = network_checks(false, Some("nat".into()), Some(8080));
+    for host_fails in [false, true] {
+        let mut attempted = false;
+        let error = run_network_checks(&checks, async |check| match check {
+            NetworkCheck::Matrix(_) => Err("nat ::1 udp timed out".into()),
+            NetworkCheck::HostHttp(8080) => {
+                attempted = true;
+                if host_fails {
+                    Err("host refused".into())
+                } else {
+                    Ok(())
+                }
+            }
+            _ => panic!("unexpected check"),
+        })
+        .await
+        .unwrap_err();
+        assert!(attempted);
+        assert!(error.contains("nat ::1 udp timed out"));
+        assert_eq!(error.contains("host refused"), host_fails);
+    }
+}
+
+async fn check_host_http(docker: &Docker, port: u16, mode: &str) -> Result<(), String> {
     let hosts =
         tokio::task::block_in_place(|| docker.run(&["run", "--rm", "alpine", "cat", "/etc/hosts"]));
     let address = mapped_host(&hosts, "host.docker.internal");
@@ -667,29 +714,37 @@ async fn check_host_http(docker: &Docker, port: u16) {
     assert!(!address.is_unspecified() && !address.is_loopback() && !address.is_multicast());
     let listener = tokio::net::TcpListener::bind((address, port))
         .await
-        .unwrap();
+        .map_err(|error| format!("{mode} cannot bind {address}:{port}: {error}"))?;
     let bound = listener.local_addr().unwrap();
-    eprintln!("checking the host gateway at {bound}");
+    eprintln!("checking the {mode} host gateway at {bound}");
+    let mut failures = Vec::new();
     let listener = std::sync::Arc::new(listener);
     for alias in ["host.docker.internal", "gateway.docker.internal"] {
         let server = tokio::spawn(serve_alias(listener.clone(), alias));
         let url = format!("http://{alias}:{}/wisp-check/{alias}", bound.port());
         let output = tokio::task::block_in_place(|| {
-            wait(
+            wait_with_input(
                 docker.command(&[
                     "run", "--rm", "alpine", "wget", "-Y", "off", "-T", "10", "-qO-", &url,
                 ]),
+                None,
                 Duration::from_secs(25),
             )
         });
-        let served = server.await.unwrap();
-        assert!(
-            served.is_ok() && output.status.success(),
-            "cannot fetch {url} through {bound}. Check the Windows inbound firewall rule and, for mirrored mode, hostAddressLoopback. {}",
-            String::from_utf8_lossy(&output.stderr),
-        );
-        assert_eq!(output.stdout, alias.as_bytes());
+        let served = server.await;
+        match output {
+            Ok(out) if matches!(served, Ok(Ok(()))) && out.status.success() && out.stdout == alias.as_bytes() => {
+                eprintln!("{mode} {alias} PASS via {bound}");
+            }
+            Ok(out) => failures.push(format!(
+                "{mode} cannot verify {url} through {bound}. Server {served:?}, wget {}. Check the Windows inbound firewall rule and, for mirrored mode, hostAddressLoopback. {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr),
+            )),
+            Err(error) => failures.push(format!("{mode} {alias} client failed: {error}")),
+        }
     }
+    network_result(&failures)
 }
 
 async fn serve_alias(
@@ -1000,13 +1055,19 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             .ok()
             .map(|port| port.parse().unwrap()),
     );
-    for check in &checks {
-        match check {
-            NetworkCheck::Loopback => ports::loopback(&docker).await,
-            NetworkCheck::Matrix(mode) => ports::check(&docker, &test_distro, mode).await,
-            NetworkCheck::HostHttp(port) => check_host_http(&docker, *port).await,
+    run_network_checks(&checks, async |check| match check {
+        NetworkCheck::Loopback => ports::loopback(&docker).await,
+        NetworkCheck::Matrix(requested) => {
+            let mode = ports::active_mode(&test_distro, Some(requested)).await?;
+            ports::check(&docker, &mode).await
         }
-    }
+        NetworkCheck::HostHttp(port) => {
+            let mode = ports::active_mode(&test_distro, None).await?;
+            check_host_http(&docker, *port, &mode).await
+        }
+    })
+    .await
+    .unwrap_or_else(|error| panic!("{error}"));
     if reset {
         check_reset(&client, &docker, &guard.distro).await;
     }
