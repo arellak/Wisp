@@ -399,7 +399,9 @@ The first build may download BuildKit. Use `docker buildx ls` to see builder nam
 Enter the same name to **Stop** it or **Remove** it. Finish any active builds first.
 Stopping allows the next build to restart the builder. Removal requires typing
 the name again and keeps the BuildKit state volume for reuse under the same name.
-Choose another builder in Buildx first if this one is selected or set as a default.
+If the builder is selected in Wisp, go to **Builds → Builder** and choose
+another before removing it. Also check the separate Buildx selection,
+per-context defaults and `BUILDX_BUILDER` environment variable.
 Wisp checks the local Buildx configuration before stopping or removing a builder.
 If the node, driver or endpoint differs, manage it directly with Buildx.
 
