@@ -51,6 +51,34 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(env["wsgi.errors"].getvalue(), "")
         return int(status[0].split()[0])
 
+    def test_preflight_validates_before_opening_storage(self):
+        with patch.dict(os.environ, WISP_TELEMETRY_RELEASES="invalid"):
+            with self.assertRaises(ValueError):
+                receiver.preflight()
+        self.assertFalse(self.db.exists())
+        with patch.dict(os.environ, WISP_TELEMETRY_DB=str(self.db / "missing.sqlite")):
+            with self.assertRaises(sqlite3.OperationalError):
+                receiver.preflight()
+        receiver.preflight()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM counts").fetchone()[0], 0)
+        self.assertEqual(self.send(), 204)
+        receiver.preflight()
+        with closing(sqlite3.connect(self.db)) as db:
+            starts = db.execute("SELECT n FROM counts WHERE dimension='ram' AND metric='start'")
+            self.assertEqual(starts.fetchall(), [(1,)])
+
+    def test_service_uses_private_storage_and_loopback(self):
+        units = Path(__file__).parent / "systemd"
+        web = (units / "wisp-telemetry.service").read_text(encoding="utf-8")
+        prune = (units / "wisp-telemetry-prune.service").read_text(encoding="utf-8")
+        for unit in (web, prune):
+            self.assertIn("StateDirectoryMode=0700", unit)
+            self.assertIn("EnvironmentFile=/etc/wisp-telemetry.conf", unit)
+        command = next(line for line in web.splitlines() if line.startswith("ExecStart=")).split()
+        self.assertEqual(int(command[command.index("--umask") + 1], 0), 0o077)
+        self.assertEqual(command[command.index("--bind") + 1], "127.0.0.1:8081")
+
     def test_contract(self):
         self.assertEqual(self.send(), 204)
         self.assertEqual(self.send(CONTENT_TYPE="application/json; charset=utf-8"), 204)

@@ -28,7 +28,11 @@ See the [example report](../telemetry/report.json) and [complete bucket boundari
 
 The installed daemon samples an ordinary engine start, waits 65 seconds after the outcome, then attempts a single HTTPS POST to `/v1/reports`. Wisp drops failures without retrying. It waits at least one hour before sampling another start in the same daemon session. A daemon restart resets that interval. Closing the daemon before delivery drops the sample. Reporting never starts a distro or keeps it running. Checking WSL's software version uses `wsl --version`.
 
-Release builders set `WISP_TELEMETRY_URL` **at compile time** to the full operator-controlled HTTPS URL. There is no built-in public hostname. Publish the exact hostname with the release before distributing an enabled build. Custom instances with a test home, endpoint, distro, bundle or Docker pipe and executables outside the installed bin directory skip reporting. Changing an environment variable after compilation cannot redirect reports.
+The planned Wisp reporting endpoint is `https://analytics.wisp-stack.org/v1/reports`.
+Release builders set `WISP_TELEMETRY_URL` **at compile time**. Builds without a URL
+send nothing. Custom instances with a test home, endpoint, distro, bundle or Docker
+pipe and executables outside the installed bin directory skip reporting. Changing
+an environment variable after compilation cannot redirect reports.
 
 ## Storage and privacy limits
 
@@ -38,10 +42,12 @@ Coarse data reduces identification risk, but rare combinations can still be dist
 
 ## Building and verification
 
-Follow the [receiver deployment and validation steps](../telemetry/README.md) first. Use a staging hostname you control during testing. The example below uses a reserved placeholder. Replace it with the address of the deployed receiver before building the MSI in a fresh PowerShell session.
+Follow the [receiver deployment and validation steps](../telemetry/README.md) first.
+Use a separate staging hostname and database during testing. After the operator
+confirms the production service is ready, use a fresh PowerShell session.
 
 ```powershell
-$env:WISP_TELEMETRY_URL = 'https://reports.example.org/v1/reports'
+$env:WISP_TELEMETRY_URL = 'https://analytics.wisp-stack.org/v1/reports'
 cargo xtask package -j 2
 ```
 
