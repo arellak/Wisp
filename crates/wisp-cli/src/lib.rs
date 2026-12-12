@@ -25,6 +25,7 @@ use session::Session;
 
 /// Runs one command and returns the process exit code.
 pub async fn run(cli: Cli) -> anyhow::Result<u8> {
+    wisp_platform::machine_policy::install()?;
     let session = Session::from_cli(&cli)?;
     match cli.command {
         Command::Start => engine::run(&session, EngineAction::Start).await?,
@@ -60,6 +61,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
             config::run_wsl(&session, &key, &value, apply)?;
         }
         Command::Config(ConfigCommand::Edit) => edit::run(&session).await?,
+        Command::Config(ConfigCommand::Policy) => print_json(&wisp_core::policy::current())?,
         Command::Config(ConfigCommand::Path) => config::run_path(&session),
         Command::Autostart(AutostartCommand::On(args)) => {
             autostart::on(&session, args.json).await?
