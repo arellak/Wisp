@@ -6,6 +6,8 @@
 
 #[path = "../../../tests/integration/run.rs"]
 mod integration_run;
+#[path = "relay_wsl/offline.rs"]
+mod offline;
 #[path = "relay_wsl/ports.rs"]
 mod ports;
 
@@ -527,6 +529,12 @@ async fn check_reset(client: &Client, docker: &Docker, distro: &str) {
     let run = |args: &[&str]| tokio::task::block_in_place(|| docker.run(args));
     let volume = "wisp-test-before-reset";
     let container = "wisp-test-reset-container";
+    tokio::task::block_in_place(|| {
+        docker.run_with_input(
+            &["import", "-", "wisp-test-reset:local"],
+            Some(&offline::image()),
+        );
+    });
     run(&["volume", "create", volume]);
     run(&[
         "create",
@@ -534,7 +542,7 @@ async fn check_reset(client: &Client, docker: &Docker, distro: &str) {
         container,
         "-v",
         &format!("{volume}:/data"),
-        "alpine",
+        "wisp-test-reset:local",
         "true",
     ]);
 
@@ -599,7 +607,18 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let run_id = integration_run::suffix();
     let integration = run_id.is_some();
     let login = !integration && std::env::var("WISP_TEST_LOGIN").as_deref() == Ok("1");
+    let reset = !integration && std::env::var("WISP_TEST_RESET").as_deref() == Ok("1");
     let home = tempfile::tempdir().unwrap();
+    let tarball = if login || reset {
+        assert!(!(login && reset), "select one lifecycle test at a time");
+        assert!(std::env::var_os("WISP_TEST_PORT_MATRIX").is_none());
+        assert!(std::env::var_os("WISP_TEST_HOST_HTTP_PORT").is_none());
+        let copy = home.path().join("isolated.tar.gz");
+        offline::isolate(Path::new(&tarball), &copy);
+        copy
+    } else {
+        PathBuf::from(tarball)
+    };
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(
         home.path().join("config/config.toml"),
@@ -629,6 +648,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let child = Command::new(env!("CARGO_BIN_EXE_wispd"))
         .args(login.then_some("--background"))
         .args(["--endpoint", &name])
+        .env_remove("WISP_AUTOSTART_NAME")
         .env("WISP_HOME", home.path())
         .env("WISP_DISTRO", &distro)
         .env("WISP_DISTRO_BUNDLE", &tarball)
@@ -728,7 +748,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             client.shutdown().await.unwrap();
             return;
         }
-        if std::env::var("WISP_TEST_RESET").as_deref() == Ok("1") {
+        if reset {
             check_reset(&client, &docker, &guard.distro).await;
             client.shutdown().await.unwrap();
             return;
