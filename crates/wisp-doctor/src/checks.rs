@@ -202,12 +202,12 @@ fn disk(facts: &Facts) -> Check {
     };
     let allocation = report.vhdx.as_ref().map_or_else(
         || "engine disk not installed".to_owned(),
-        |vhdx| format!("{} allocated", ByteSize(vhdx.allocated_bytes)),
+        |vhdx| format!("{} allocated", ByteSize(vhdx.allocated_bytes).approx()),
     );
     let summary = format!(
         "{allocation}, {} free of {} on the host drive",
-        ByteSize(host.free_bytes),
-        ByteSize(host.total_bytes),
+        ByteSize(host.free_bytes).approx(),
+        ByteSize(host.total_bytes).approx(),
     );
     if host.is_low() {
         return Check::warn(id, summary).hint(
@@ -633,7 +633,7 @@ fn docker_cli(cli: &DockerCliFacts) -> Check {
             CheckId::DockerCli,
             format!("Docker Desktop's {} comes first on PATH", first.display()),
         )
-        .hint("It works with the wisp context, but its version and plugins can differ from Wisp's. Put Wisp's CLI directory before Docker Desktop's in PATH.");
+        .hint("It works with the wisp context, but its version and plugins can differ from Wisp's. Docker Desktop's folder is in the system PATH, which Windows searches before your user PATH; uninstalling Docker Desktop, or removing its folder from the system PATH as an administrator, puts Wisp's CLI first.");
     }
     Check::ok(CheckId::DockerCli, first.display().to_string())
 }

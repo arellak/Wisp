@@ -162,7 +162,7 @@ Starting Docker Desktop resets the current context in `config.json`. Run `wisp c
 **Fix:**
 
 - No docker CLI on `PATH`: install Wisp with its CLI bundle, or put a docker CLI on `PATH`.
-- Docker Desktop's CLI comes first: it works with the `wisp` context, but its version and plugins can differ from Wisp's. Put Wisp's CLI directory before Docker Desktop's in your user `PATH`.
+- Docker Desktop's CLI comes first: it works with the `wisp` context, but its version and plugins can differ from Wisp's. Docker Desktop's folder is in the system `PATH`, which Windows searches before your user `PATH`, so this only changes when you uninstall Docker Desktop or remove its folder from the system `PATH` as an administrator.
 
 ## Credential store
 

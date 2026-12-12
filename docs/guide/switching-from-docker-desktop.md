@@ -73,7 +73,8 @@ wisp migrate --image postgres:17 --image node:22 --volume pgdata --no-settings
 | Manual proxy settings | Yes | Into `[docker.daemon]` as `proxies` |
 | Memory, swap, CPUs | Suggested only | Applied only when Docker Desktop used the Hyper-V backend; it ignored them on WSL 2 |
 | "Start when you sign in" | Suggested only | Set it with `wisp autostart on` |
-| Containers | No | Listed with hints; recreate them (below) |
+| Standalone containers | Only with `--containers` or `--container <name>` | Recreated on Wisp, stopped (below) |
+| Compose projects | No | Listed with the command to run (below) |
 | Networks, build cache | No | |
 | Registry logins | No | See [Credentials](#credentials) |
 | Docker context | No | Run `wisp context use` |
@@ -134,7 +135,7 @@ Registry logins are not copied, and Wisp never reads their secrets. What you nee
 
 ## Containers and Compose projects
 
-Containers are not migrated. Their images and volumes are, so recreating them is quick.
+Images and volumes are migrated, so recreating containers is quick.
 
 - **Compose projects:** the next steps list each project with the command to run and its working directory, for example:
 
@@ -144,7 +145,7 @@ Containers are not migrated. Their images and volumes are, so recreating them is
   ```
 
   Switch the docker context to Wisp first (below), so the command runs on Wisp.
-- **Standalone containers:** recreate them with `docker run`. Run `docker inspect <name>` against Docker Desktop's context to see their options.
+- **Standalone containers:** `wisp migrate --containers` recreates them on Wisp with the same configuration, stopped; `--container <name>` (repeatable) picks single ones. Start them with `docker start <name>`. Containers that cannot be reproduced exactly are skipped and listed, so you can recreate them with `docker run` (`docker inspect <name>` against Docker Desktop's context shows their options).
 
 ## Switch the docker context
 
