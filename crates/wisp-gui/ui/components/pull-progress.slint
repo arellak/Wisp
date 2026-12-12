@@ -1,0 +1,77 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, StatusTone } from "../theme.slint";
+import { PullPhase, PullState } from "../types.slint";
+import { ProgressBar } from "progress-bar.slint";
+import { PullLineRow } from "pull-line-row.slint";
+import { Spinner } from "spinner.slint";
+import { StatusBadge } from "status-badge.slint";
+
+export component PullProgress inherits VerticalLayout {
+    in property <PullState> pull;
+
+    spacing: Theme.space-m;
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        Text {
+            horizontal-stretch: 1;
+            text: root.pull.reference;
+            color: Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        StatusBadge {
+            text: root.pull.phase == PullPhase.starting ? "Starting engine"
+                : root.pull.phase == PullPhase.running ? "Pulling"
+                : root.pull.phase == PullPhase.done ? "Done"
+                : root.pull.phase == PullPhase.cancelled ? "Cancelled"
+                : "Failed";
+            tone: root.pull.phase == PullPhase.starting || root.pull.phase == PullPhase.running ? StatusTone.info
+                : root.pull.phase == PullPhase.done ? StatusTone.success
+                : root.pull.phase == PullPhase.cancelled ? StatusTone.neutral
+                : StatusTone.danger;
+        }
+    }
+    if root.pull.phase == PullPhase.starting: Spinner {
+        label: "Starting the engine. The pull begins as soon as it runs.";
+    }
+    if root.pull.has-overall: VerticalLayout {
+        spacing: Theme.space-xs;
+        accessible-role: AccessibleRole.progress-indicator;
+        accessible-label: "Overall progress";
+        accessible-value: root.pull.summary;
+
+        ProgressBar {
+            fraction: root.pull.overall;
+            tone: root.pull.phase == PullPhase.failed ? StatusTone.danger : root.pull.phase == PullPhase.done ? StatusTone.success : StatusTone.info;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: root.pull.summary;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    if root.pull.lines.length > 0: Rectangle {
+        height: 200px;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg;
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Layers";
+
+        ListView {
+            for line in root.pull.lines: HorizontalLayout {
+                padding-left: Theme.space-s;
+                padding-right: Theme.space-s;
+                PullLineRow {
+                    line: line;
+                }
+            }
+        }
+    }
+}

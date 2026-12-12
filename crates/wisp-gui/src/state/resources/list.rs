@@ -282,6 +282,31 @@ impl<T: Resource> ResourceList<T> {
         }
     }
 
+    /// Selects only the item with this key and puts the cursor on it; returns its row.
+    pub fn select_key(&self, key: &str) -> Option<usize> {
+        let row = self
+            .shown
+            .borrow()
+            .iter()
+            .position(|entry| entry.item().is_some_and(|item| item.key() == key))?;
+        self.select_to(row, false, false);
+        Some(row)
+    }
+
+    /// The item shown at `row`, or `None` for a group header.
+    pub fn item_at(&self, row: usize) -> Option<T> {
+        self.shown.borrow().get(row).and_then(Shown::item).cloned()
+    }
+
+    /// The group whose header is shown at `row`.
+    pub fn group_at(&self, row: usize) -> Option<String> {
+        self.shown
+            .borrow()
+            .get(row)
+            .and_then(Shown::group_name)
+            .map(ToOwned::to_owned)
+    }
+
     pub fn select_all(&self) {
         let all = self
             .shown

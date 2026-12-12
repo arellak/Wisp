@@ -13,8 +13,7 @@ use crate::{
         dashboard, detail,
         details::{self, Diagnostics},
         logs::{self, LogModel},
-        navigation, networks,
-        pull::{PullPhase, PullView},
+        navigation, networks, pull,
         resources::{Change, FeedStatus, Resources, format},
         settings::{self, startup::StartupProbe},
         troubleshoot, update, volumes,
@@ -81,6 +80,7 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     bind_resources(app, &Resources::default());
     bindings::bind_lists(app);
     bindings::bind_actions(app, requests);
+    pull::flow::bind(app, requests);
     volumes::bind(app, requests, context.downloads_dir.clone());
     networks::bind(app, requests);
     compose::bind(app, requests, context.downloads_dir.clone());
@@ -137,31 +137,6 @@ fn toast(tone: StatusTone, title: &str, message: &str, action: ToastAction) -> T
         title: title.into(),
         message: message.into(),
         action,
-    }
-}
-
-pub fn pull_state(view: &PullView) -> ui::PullState {
-    let lines: Vec<ui::PullLine> = view
-        .lines
-        .iter()
-        .map(|line| ui::PullLine {
-            id: line.id.as_deref().unwrap_or_default().into(),
-            status: line.status.as_str().into(),
-            progress: line.progress.as_str().into(),
-            fraction: line.fraction.unwrap_or_default(),
-            has_fraction: line.fraction.is_some(),
-        })
-        .collect();
-    ui::PullState {
-        phase: match view.phase {
-            PullPhase::Running => ui::PullPhase::Running,
-            PullPhase::Done => ui::PullPhase::Done,
-            PullPhase::Failed => ui::PullPhase::Failed,
-            PullPhase::Cancelled => ui::PullPhase::Cancelled,
-        },
-        reference: view.reference.as_str().into(),
-        message: view.message.as_str().into(),
-        lines: model(lines),
     }
 }
 
@@ -233,7 +208,7 @@ fn apply_action(app: &AppWindow, update: ActionUpdate) {
             &message,
             ToastAction::None,
         )),
-        ActionUpdate::Pull(view) => app.set_pull(pull_state(&view)),
+        ActionUpdate::Pull(view) => pull::flow::apply(app, &view),
         ActionUpdate::ImageDetail(reference, detail) => {
             apply_image_detail(app, &reference, detail);
         }
@@ -308,6 +283,7 @@ fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
     let before = app.get_engine();
     let after = engine_status(connection);
     dashboard::note_engine(app, &before, &after);
+    pull::flow::engine_changed(app, &before, &after);
     app.set_engine(after);
     about::apply_connection(app, connection);
     settings::engine_active(

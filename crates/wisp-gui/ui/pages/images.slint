@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { ButtonKind, ColumnDef, EngineStatus, ImageDetail, ImageRow, ImageSelection, ListFilter, ListKey, ListStats, PruneEstimate, PruneScope, PullPhase, PullState, ResourceFeed, RunForm, RunPreview, SortState } from "../types.slint";
+import { ButtonKind, ColumnDef, EngineStatus, ImageDetail, ImageRow, ImageSelection, ListFilter, ListKey, ListStats, PruneEstimate, PruneScope, ResourceFeed, RunForm, RunPreview, SortState } from "../types.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
@@ -7,15 +7,15 @@ import { ImageCells } from "../components/image-cells.slint";
 import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
 import { ImageToolbar } from "../components/image-toolbar.slint";
 import { PruneDialog } from "../components/prune-dialog.slint";
-import { PullDialog } from "../components/pull-dialog.slint";
 import { RegistryDialog } from "../components/registry-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { RunDialog } from "../components/run-dialog.slint";
 import { TableKeys } from "../components/table-keys.slint";
 import { TagDialog } from "../components/tag-dialog.slint";
+import { PullFlow } from "../globals/pull-flow.slint";
 
-export enum ImageDialog { none, pull, run, tag, prune, remove, details, registries }
+export enum ImageDialog { none, run, tag, prune, remove, details, registries }
 
 export component ImagesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -26,18 +26,14 @@ export component ImagesPage inherits Rectangle {
     in property <SortState> sort;
     in property <ListFilter> filter;
     in property <PruneEstimate> prune-estimate;
-    in property <PullState> pull;
     in property <ImageDetail> detail;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
     callback key-pressed(key: ListKey, shift: bool) -> int;
     callback filter-changed(filter: ListFilter);
     callback sort-requested(column: int);
     callback start-engine();
-    pure callback check-reference(reference: string) -> string;
     pure callback check-tag(target: string) -> string;
     pure callback preview-run(form: RunForm) -> RunPreview;
-    callback pull-image(reference: string);
-    callback cancel-pull();
     callback remove(force: bool);
     callback tag(target: string);
     callback prune(scope: PruneScope);
@@ -55,12 +51,6 @@ export component ImagesPage inherits Rectangle {
     property <int> cursor: -1;
     property <bool> force;
     property <ImageDialog> dialog;
-
-    init => {
-        if root.pull.phase == PullPhase.running {
-            root.dialog = ImageDialog.pull;
-        }
-    }
 
     function details() {
         root.inspect();
@@ -82,7 +72,7 @@ export component ImagesPage inherits Rectangle {
             engine: root.engine;
             registries => { root.dialog = ImageDialog.registries; }
             pull => {
-                root.dialog = ImageDialog.pull;
+                PullFlow.begin("");
             }
             run => {
                 root.dialog = ImageDialog.run;
@@ -125,7 +115,24 @@ export component ImagesPage inherits Rectangle {
             }
 
             if root.rows.length > 0: keys := TableKeys {
+                property <int> reveal: PullFlow.reveal;
+
                 vertical-stretch: 1;
+                init => {
+                    if self.reveal >= 0 {
+                        root.cursor = self.reveal;
+                        PullFlow.reveal = -1;
+                        self.focus();
+                    }
+                }
+                changed reveal => {
+                    if self.reveal >= 0 {
+                        root.cursor = self.reveal;
+                        list.ensure-row-visible(self.reveal, ScrollBehavior.instant);
+                        PullFlow.reveal = -1;
+                        self.focus();
+                    }
+                }
                 key(key, shift) => {
                     if key == ListKey.delete {
                         if root.selection.count > 0 {
@@ -144,6 +151,11 @@ export component ImagesPage inherits Rectangle {
                 }
 
                 list := ListView {
+                    init => {
+                        if root.cursor >= 0 {
+                            self.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                        }
+                    }
                     for row[i] in root.rows: DataTableRow {
                         index: i;
                         selected: row.selected;
@@ -168,23 +180,6 @@ export component ImagesPage inherits Rectangle {
         width: parent.width;
         height: parent.height;
         closed => { root.dialog = ImageDialog.none; }
-    }
-    if root.dialog == ImageDialog.pull: PullDialog {
-        width: parent.width;
-        height: parent.height;
-        pull: root.pull;
-        check(reference) => {
-            return root.check-reference(reference);
-        }
-        start(reference) => {
-            root.pull-image(reference);
-        }
-        cancel-pull => {
-            root.cancel-pull();
-        }
-        closed => {
-            root.dialog = ImageDialog.none;
-        }
     }
     if root.dialog == ImageDialog.run: RunDialog {
         width: parent.width;

@@ -21,6 +21,17 @@ use crate::{
     },
 };
 
+/// The tabs of `ComposeDetailView`, in order.
+pub const SERVICES_TAB: i32 = 0;
+pub const LOGS_TAB: i32 = 1;
+
+pub fn tab(tab: ui::DetailTab) -> i32 {
+    match tab {
+        ui::DetailTab::Logs => LOGS_TAB,
+        ui::DetailTab::First | ui::DetailTab::Details => SERVICES_TAB,
+    }
+}
+
 /// Lines of compose output kept for the run dialog.
 pub const RUN_CAPACITY: usize = 5_000;
 const LOG_STOPPED: &str =
@@ -149,7 +160,7 @@ fn session(detail: &ComposeDetail) -> u64 {
     u64::try_from(detail.session).unwrap_or_default()
 }
 
-pub fn open(app: &AppWindow, requests: &Requests, project: &ComposeProject) {
+pub fn open(app: &AppWindow, requests: &Requests, project: &ComposeProject, tab: i32) {
     let state = app.global::<ComposeState>();
     let previous = state.get_detail();
     let mut detail = ComposeDetail {
@@ -164,7 +175,7 @@ pub fn open(app: &AppWindow, requests: &Requests, project: &ComposeProject) {
     header(&mut detail, Some(project));
     let number = session(&detail);
     state.set_detail(detail);
-    state.set_detail_tab(0);
+    state.set_detail_tab(tab);
     state.set_log_follow(true);
     with_model(&state.get_log_lines(), LogModel::clear);
     state.set_log_search(ui::LogSearch::default());
@@ -345,7 +356,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
     state.set_log_lines(LogModel::shared(CONTAINER_CAPACITY));
 
     let (weak, send) = (app.as_weak(), requests.clone());
-    state.on_open_project(move || {
+    state.on_open_project(move |kind| {
         let Some(app) = weak.upgrade() else {
             return;
         };
@@ -356,7 +367,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         })
         .flatten();
         if let Some(project) = project {
-            open(&app, &send, &project);
+            open(&app, &send, &project, tab(kind));
         }
     });
     let (weak, send) = (app.as_weak(), requests.clone());
@@ -430,7 +441,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         };
         close(&app, &send);
         app.set_page(Page::Containers);
-        detail::open(&app, &send, &container);
+        detail::open(&app, &send, &container, detail::LOGS_TAB);
     });
     let weak = app.as_weak();
     state.on_open_link(move |url| {

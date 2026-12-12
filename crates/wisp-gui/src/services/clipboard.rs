@@ -7,3 +7,7 @@ pub fn copy(text: String) -> Result<(), ClipboardError> {
     arboard::Clipboard::new()?.set_text(text)?;
     Ok(())
 }
+
+pub fn paste() -> Result<String, ClipboardError> {
+    Ok(arboard::Clipboard::new()?.get_text()?)
+}

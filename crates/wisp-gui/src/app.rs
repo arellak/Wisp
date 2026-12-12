@@ -335,6 +335,7 @@ fn spawn_services(
     let registry = crate::services::registry::Client::new(&target.paths, docker_pipe);
     let buildx = crate::services::builds::Buildx::new(&target.paths, docker_pipe, TokioRunner);
     let prune = trim.clone();
+    let engine = trim.clone();
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
@@ -345,6 +346,9 @@ fn spawn_services(
                     }),
                     open_terminal: Box::new(move |target| {
                         terminal.launch(target).map_err(|error| error.to_string())
+                    }),
+                    start_engine: Box::new(move || {
+                        let _ = engine.send(Command::Engine(EngineAction::Start));
                     }),
                 };
                 let actions = actions(api.clone(), requests, running.clone(), sink.clone(), hooks);

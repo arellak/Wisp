@@ -14,6 +14,7 @@ pub mod migration;
 pub mod navigation;
 pub mod networks;
 pub mod object_detail;
+pub mod paste;
 pub mod pull;
 pub mod reference;
 pub(crate) mod registry;

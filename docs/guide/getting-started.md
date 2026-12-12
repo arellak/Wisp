@@ -134,8 +134,10 @@ Wisp notifies you when the engine fails, when a start took 20 s or longer, when 
 
 Open the app from the tray icon. It has these pages:
 
-- **Dashboard:** engine state, memory and CPU, disk use, container counts and the running containers. *Reclaim* gives free disk space back to Windows.
-- **Containers**, **Compose**, **Images**, **Volumes**, **Networks:** list, inspect and manage Docker objects. Compose projects can be brought up, down, restarted, stopped and pulled.
+- **Dashboard:** engine state, memory and CPU, disk use, container counts and the running containers. *Reclaim disk space* gives free disk space back to Windows.
+- **Containers**, **Compose**, **Images**, **Volumes**, **Networks:** list, inspect and manage Docker objects. Compose projects can be brought up, down, restarted, stopped and pulled. *Logs* on the Containers and Compose toolbars, the log button on each row, and the row's right-click menu open the logs directly.
+
+*Pull image* in the top bar, or Ctrl+P on any page, pulls an image. It accepts a name such as `nginx:1.27`, a `docker pull` or `docker run` command, or a Docker Hub link, and shows the full reference before it pulls. Ctrl+V on the Images page opens it with the image on the clipboard. When the engine is stopped, pulling starts it.
 - **Settings:** shows the current configuration and the About details. Change settings with `wisp config` (below).
 - **Troubleshoot:** the `wisp doctor` checks, the daemon and engine log, a diagnostics bundle, and repair actions: restart the engine or wispd, reset settings, factory reset or purge the engine.
 

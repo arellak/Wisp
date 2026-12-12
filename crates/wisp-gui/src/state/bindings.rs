@@ -208,10 +208,6 @@ pub fn bind_lists(app: &AppWindow) {
             warn!(error = %error, "cannot open a port link");
         }
     });
-    app.on_check_reference(|text| match reference::parse(&text) {
-        Ok(_) => "".into(),
-        Err(error) => error.to_string().into(),
-    });
     app.on_check_tag(|text| match reference::parse_tag_target(&text) {
         Ok(_) => "".into(),
         Err(error) => error.to_string().into(),
@@ -324,14 +320,6 @@ pub fn bind_actions(app: &AppWindow, requests: &Requests) {
             ui::PruneScope::Unused => PruneScope::Unused,
         }));
     });
-    let send = requests.clone();
-    app.on_pull_image(move |text| {
-        if let Ok(reference) = reference::parse(&text) {
-            send(Request::Pull(reference.pull_name()));
-        }
-    });
-    let send = requests.clone();
-    app.on_cancel_pull(move || send(Request::CancelPull));
     let send = requests.clone();
     app.on_run_image(move |form| {
         if let Ok(spec) = run_form::parse(&run_form(&form)) {

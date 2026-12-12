@@ -84,7 +84,17 @@ The three tiles on the dashboard show the last five minutes, one sample every 2 
 
 The engine tiles show `--` while the engine is stopped. That is the normal idle state: only wispd keeps running.
 
-The count tiles (containers, Compose projects, images, volumes) open their pages. *Reclaim disk space* on the disk card runs the same trim or compaction as `wisp disk compact`.
+The count tiles (containers, Compose projects, images, volumes) open their pages.
+
+The disk card shows three numbers:
+
+| Line | What it measures |
+|---|---|
+| Used inside the engine disk | what images, containers, volumes and the build cache take in the engine's Linux (ext4) disk, out of the most that disk can grow to |
+| Disk file on Windows | the space `%LOCALAPPDATA%\Wisp\distro\ext4.vhdx` takes on the drive |
+| Free on drive C: | the free space of the drive that holds the disk file |
+
+The disk file grows as the engine writes, and it does not shrink by itself when you delete something inside the engine. That is why it can be larger than the used space. *Trim* hands space freed inside back to Windows while the engine runs, as `wisp disk trim` does; the engine also trims when it stops idle. *Reclaim disk space* trims and then compacts the file, as `wisp disk compact` does. A disk that is not sparse yet (from an older Wisp install) needs a short engine stop for that. *What do these numbers mean?* on the card shows the same explanation.
 
 ## Disk
 
@@ -107,7 +117,7 @@ First delete what you do not need inside the engine, for example with `docker im
 | `wisp disk trim` | Hands space freed inside the running engine back to Windows. The idle stop does this too. |
 | `wisp disk compact` | Shrinks the disk. A disk that is not sparse yet (from an older Wisp install) needs one engine stop for this; the command lists the running containers and asks first. `--yes` skips the question. |
 
-The app's Dashboard has the same action as *Reclaim*.
+The app's Dashboard has the same action as *Reclaim disk space*.
 
 `wisp doctor` warns when the drive has less than 10 GiB free (or less than a tenth of a smaller drive).
 

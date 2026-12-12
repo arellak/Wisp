@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { StatusTone } from "../theme.slint";
-import { ColumnDef, ComposeOp, ComposeRow, EngineStatus, ListFilter, ListKey, ProcessPhase, ResourceFeed } from "../types.slint";
+import { ColumnDef, ComposeOp, ComposeRow, DetailTab, EngineStatus, ListFilter, ListKey, ProcessPhase, ResourceFeed } from "../types.slint";
 import { ComposeCells } from "../components/compose-cells.slint";
 import { ComposeDownDialog } from "../components/compose-down-dialog.slint";
 import { ComposeRunDialog } from "../components/compose-run-dialog.slint";
@@ -49,8 +49,8 @@ export component ComposePage inherits Rectangle {
             selection: ComposeState.selection;
             engine: root.engine;
             busy: root.busy;
-            open => {
-                ComposeState.open-project();
+            open(tab) => {
+                ComposeState.open-project(tab);
             }
             action(op) => {
                 ComposeState.action(op, false);
@@ -88,7 +88,7 @@ export component ComposePage inherits Rectangle {
                     if root.cursor >= 0 {
                         list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
                         if key == ListKey.activate {
-                            ComposeState.open-project();
+                            ComposeState.open-project(DetailTab.first);
                         }
                     }
                 }
@@ -105,7 +105,7 @@ export component ComposePage inherits Rectangle {
                             root.row-clicked(index, ctrl, shift);
                         }
                         double-clicked => {
-                            ComposeState.open-project();
+                            ComposeState.open-project(DetailTab.first);
                         }
                         ComposeCells {
                             item: row;

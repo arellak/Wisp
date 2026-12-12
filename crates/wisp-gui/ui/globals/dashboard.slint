@@ -4,8 +4,10 @@ import { Page, PortLink, StatTile } from "../types.slint";
 export struct DiskSummary {
     known: bool,
     value: string,
-    detail: string,
     fraction: float,
+    file: string,
+    free-label: string,
+    free: string,
     warning: string,
     busy: bool,
 }

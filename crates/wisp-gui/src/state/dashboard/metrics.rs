@@ -206,6 +206,18 @@ fn warning_text(warning: &DiskWarning) -> String {
     }
 }
 
+/// `C:` for a drive root such as `C:\`, so the free space names its drive.
+fn drive_letter(path: &std::path::Path) -> Option<String> {
+    let text = path.to_str()?;
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
+            Some(format!("{}:", letter.to_ascii_uppercase()))
+        }
+        _ => None,
+    }
+}
+
 pub fn disk_summary(report: Option<&DiskReport>, busy: bool) -> DiskSummary {
     let Some(report) = report else {
         return DiskSummary {
@@ -219,21 +231,34 @@ pub fn disk_summary(report: Option<&DiskReport>, busy: bool) -> DiskSummary {
             format!("{} of {}", size(fs.used_bytes), size(fs.total_bytes)),
             fs.used_bytes as f32 / fs.total_bytes.max(1) as f32,
         ),
-        (None, Some(vhdx)) => (format!("{} on Windows", size(vhdx.allocated_bytes)), 0.0),
+        (None, Some(_)) => ("known while the engine runs".to_owned(), 0.0),
         (None, None) => ("not installed".to_owned(), 0.0),
     };
-    let mut parts = Vec::new();
-    if let Some(vhdx) = &report.vhdx {
-        parts.push(format!("{} on Windows", size(vhdx.allocated_bytes)));
-    }
-    if let Some(host) = &report.host {
-        parts.push(format!("{} free on the drive", size(host.free_bytes)));
-    }
+    let free_label = match report
+        .host
+        .as_ref()
+        .and_then(|host| drive_letter(&host.path))
+    {
+        Some(drive) => format!("Free on drive {drive}"),
+        None => "Free on the drive".to_owned(),
+    };
     DiskSummary {
         known: true,
         value: value.into(),
-        detail: parts.join(", ").into(),
         fraction,
+        file: report
+            .vhdx
+            .as_ref()
+            .map(|vhdx| size(vhdx.allocated_bytes))
+            .unwrap_or_default()
+            .into(),
+        free_label: free_label.into(),
+        free: report
+            .host
+            .as_ref()
+            .map(|host| size(host.free_bytes))
+            .unwrap_or_default()
+            .into(),
         warning: report
             .warnings
             .first()
@@ -420,12 +445,38 @@ mod tests {
         let disk = history.disk(true);
         assert!(disk.known && disk.busy);
         assert_eq!(disk.value, "3GiB of 1TiB");
-        assert_eq!(disk.detail, "6GiB on Windows, 50GiB free on the drive");
+        assert_eq!(disk.file, "6GiB");
+        assert_eq!(disk.free_label, "Free on drive C:");
+        assert_eq!(disk.free, "50GiB");
         assert!(
             disk.warning.starts_with("The engine disk is not sparse"),
             "{}",
             disk.warning,
         );
         assert!((disk.fraction - 3.0 / 1024.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_free_space_names_its_drive() {
+        assert_eq!(drive_letter(&PathBuf::from("d:\\")).as_deref(), Some("D:"));
+        assert_eq!(drive_letter(&PathBuf::from("\\\\server\\share")), None);
+        let stopped = DiskReport {
+            vhdx: Some(VhdxUsage {
+                path: PathBuf::from("ext4.vhdx"),
+                logical_bytes: 20 << 30,
+                allocated_bytes: 6 << 30,
+                sparse: true,
+            }),
+            host: Some(HostDrive {
+                path: PathBuf::from("\\\\server\\share"),
+                free_bytes: 1 << 30,
+                total_bytes: 2 << 30,
+            }),
+            ..DiskReport::default()
+        };
+        let disk = disk_summary(Some(&stopped), false);
+        assert_eq!(disk.value, "known while the engine runs");
+        assert_eq!(disk.file, "6GiB");
+        assert_eq!(disk.free_label, "Free on the drive");
     }
 }

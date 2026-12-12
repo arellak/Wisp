@@ -1,0 +1,48 @@
+import { Theme } from "../theme.slint";
+import { PullPhase, PullState } from "../types.slint";
+import { Icon, Icons } from "icon.slint";
+
+export component PullOutcome inherits VerticalLayout {
+    in property <PullState> pull;
+
+    property <bool> failed: root.pull.phase == PullPhase.failed;
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.failed ? root.pull.title + ". " + root.pull.message + " " + root.pull.hint : root.pull.message;
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                data: root.failed ? Icons.alert : root.pull.phase == PullPhase.done ? Icons.check : Icons.info;
+                color: root.failed ? Theme.danger : root.pull.phase == PullPhase.done ? Theme.success : Theme.fg-muted;
+                size: 16px;
+            }
+        }
+        Text {
+            text: root.failed ? root.pull.title : root.pull.phase == PullPhase.done ? "Pulled " + root.pull.reference : root.pull.message;
+            color: root.failed ? Theme.danger : Theme.fg;
+            font-weight: Theme.weight-semibold;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    if root.failed && root.pull.message != "": Text {
+        text: root.pull.message;
+        color: Theme.fg-muted;
+        font-family: Theme.mono-family;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+    if root.failed && root.pull.hint != "": Text {
+        text: root.pull.hint;
+        color: Theme.fg;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+}

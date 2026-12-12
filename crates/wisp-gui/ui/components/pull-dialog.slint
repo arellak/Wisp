@@ -1,134 +1,114 @@
-import { ListView } from "std-widgets.slint";
-import { Theme, StatusTone } from "../theme.slint";
-import { ButtonKind, PullPhase, PullState } from "../types.slint";
+import { ButtonKind, PullPhase } from "../types.slint";
+import { PullFlow, PullStage } from "../globals/pull-flow.slint";
 import { Button } from "button.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
-import { PullLineRow } from "pull-line-row.slint";
-import { StatusBadge } from "status-badge.slint";
-import { TextField } from "text-field.slint";
+import { Icons } from "icon.slint";
+import { PullInput } from "pull-input.slint";
+import { PullOutcome } from "pull-outcome.slint";
+import { PullProgress } from "pull-progress.slint";
 
 export component PullDialog inherits Dialog {
-    in property <PullState> pull;
-    pure callback check(reference: string) -> string;
-    callback start(reference: string);
-    callback cancel-pull();
-    callback closed();
+    in property <bool> engine-running;
 
-    property <string> reference;
-    property <string> error;
-    property <bool> started: root.pull.phase == PullPhase.running;
-    property <bool> busy: root.pull.phase == PullPhase.running;
+    property <PullPhase> phase: PullFlow.state.phase;
+    property <bool> editing: root.phase == PullPhase.idle;
+    property <bool> busy: root.phase == PullPhase.starting || root.phase == PullPhase.running;
+    property <bool> valid: root.editing && PullFlow.preview(PullFlow.draft).valid;
 
     function submit() {
-        root.error = root.check(root.reference);
-        if root.error == "" {
-            root.started = true;
-            root.start(root.reference);
+        if root.valid {
+            PullFlow.start(PullFlow.draft);
         }
     }
 
     title: "Pull an image";
-    description: root.started ? "" : "Download an image from its registry, as docker pull does.";
+    description: root.editing ? "Download an image from its registry, as docker pull does." : "";
     card-width: 640px;
     cancelled => {
         if root.busy {
-            root.cancel-pull();
+            PullFlow.cancel();
         } else {
-            root.closed();
+            PullFlow.open = false;
         }
     }
 
-    if !root.started: TextField {
-        label: "Image";
-        placeholder: "nginx:latest";
-        mono: true;
-        error: root.error;
-        hint: "Without a tag, latest is pulled.";
-        init => {
-            self.focus();
-        }
-        edited(text) => {
-            root.reference = text;
-            root.error = "";
-        }
-        accepted => {
+    if root.editing: PullInput {
+        engine-running: root.engine-running;
+        submit => {
             root.submit();
         }
     }
-    if root.started: HorizontalLayout {
-        spacing: Theme.space-s;
-        Text {
-            horizontal-stretch: 1;
-            text: root.pull.reference;
-            color: Theme.fg;
-            font-family: Theme.mono-family;
-            font-size: Theme.mono-size;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        StatusBadge {
-            text: root.pull.phase == PullPhase.running ? "Pulling"
-                : root.pull.phase == PullPhase.done ? "Done"
-                : root.pull.phase == PullPhase.cancelled ? "Cancelled"
-                : "Failed";
-            tone: root.pull.phase == PullPhase.running ? StatusTone.info
-                : root.pull.phase == PullPhase.done ? StatusTone.success
-                : root.pull.phase == PullPhase.cancelled ? StatusTone.neutral
-                : StatusTone.danger;
-        }
+    if !root.editing: PullProgress {
+        pull: PullFlow.state;
     }
-    if root.started: Rectangle {
-        height: 240px;
-        border-radius: Theme.radius-m;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.bg;
-        accessible-role: AccessibleRole.list;
-        accessible-label: "Pull progress";
-
-        ListView {
-            for line in root.pull.lines: HorizontalLayout {
-                padding-left: Theme.space-s;
-                padding-right: Theme.space-s;
-                PullLineRow {
-                    line: line;
-                }
-            }
-        }
-    }
-    if root.started && root.pull.message != "" && root.pull.phase != PullPhase.running: Text {
-        text: root.pull.phase == PullPhase.done ? "Pulled " + root.pull.message : root.pull.message;
-        color: root.pull.phase == PullPhase.failed ? Theme.danger : Theme.fg-muted;
-        font-size: Theme.font-size-s;
-        wrap: word-wrap;
-        accessible-role: AccessibleRole.text;
+    if !root.editing && !root.busy: PullOutcome {
+        pull: PullFlow.state;
     }
     DialogButtons {
         if root.busy: Button {
             text: "Cancel pull";
             clicked => {
-                root.cancel-pull();
+                PullFlow.cancel();
             }
         }
         if !root.busy: Button {
             text: "Close";
+            kind: ButtonKind.ghost;
             clicked => {
-                root.closed();
+                PullFlow.open = false;
             }
         }
-        if root.started && !root.busy: Button {
-            text: "Pull another";
-            clicked => {
-                root.started = false;
-                root.reference = "";
-            }
-        }
-        if !root.started: Button {
+        if root.editing: Button {
             text: "Pull";
+            icon: Icons.download;
             kind: ButtonKind.primary;
-            enabled: root.reference != "";
+            enabled: root.valid;
             clicked => {
                 root.submit();
+            }
+        }
+        if root.phase == PullPhase.done || root.phase == PullPhase.cancelled: Button {
+            text: "Pull another";
+            kind: ButtonKind.ghost;
+            clicked => {
+                PullFlow.begin("");
+            }
+        }
+        if root.phase == PullPhase.failed: Button {
+            text: "Edit";
+            kind: ButtonKind.ghost;
+            clicked => {
+                PullFlow.begin(PullFlow.draft);
+            }
+        }
+        if root.phase == PullPhase.failed && PullFlow.state.can-login: Button {
+            text: "Log in to " + PullFlow.state.registry + "…";
+            icon: Icons.lock;
+            clicked => {
+                PullFlow.stage = PullStage.login;
+            }
+        }
+        if root.phase == PullPhase.failed: Button {
+            text: "Try again";
+            icon: Icons.refresh;
+            kind: ButtonKind.primary;
+            clicked => {
+                PullFlow.start(PullFlow.draft);
+            }
+        }
+        if root.phase == PullPhase.done: Button {
+            text: "Show in Images";
+            icon: Icons.images;
+            clicked => {
+                PullFlow.show(PullFlow.state.pull-name);
+            }
+        }
+        if root.phase == PullPhase.done: Button {
+            text: "Run…";
+            icon: Icons.play;
+            kind: ButtonKind.primary;
+            clicked => {
+                PullFlow.stage = PullStage.run;
             }
         }
     }

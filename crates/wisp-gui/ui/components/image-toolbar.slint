@@ -33,8 +33,7 @@ export component ImageToolbar inherits Toolbar {
     Button {
         text: "Pull";
         icon: Icons.download;
-        kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
-        enabled: root.running;
+        kind: ButtonKind.primary;
         clicked => {
             root.pull();
         }

@@ -367,8 +367,9 @@ fn containers_and_images_pages_with_data() {
     assert!(table_luminance(&details) < table_luminance(&images));
     press(&app, Key::Escape);
 
-    assert!(!app.invoke_check_reference("Nginx".into()).is_empty());
-    assert!(app.invoke_check_reference("nginx".into()).is_empty());
+    let flow = app.global::<ui::PullFlow>();
+    assert!(!flow.invoke_preview("Nginx".into()).error.is_empty());
+    assert!(flow.invoke_preview("nginx".into()).valid);
     assert!(app.invoke_check_tag("me/app:1".into()).is_empty());
     let preview = app.invoke_preview_run(RunForm {
         image: "nginx:1.27".into(),
@@ -382,7 +383,7 @@ fn containers_and_images_pages_with_data() {
         preview.command,
         "docker run -d --name web -p 8080:80 --restart unless-stopped nginx:1.27",
     );
-    app.invoke_pull_image("alpine".into());
+    app.global::<ui::PullFlow>().invoke_start("alpine".into());
     app.invoke_prune_images(ui::PruneScope::Unused);
     app.invoke_tag_image("me/app:1".into());
     let sent = recorded.take();
@@ -400,6 +401,8 @@ fn containers_and_images_pages_with_data() {
             reference: "alpine:latest".to_owned(),
             phase: PullPhase::Running,
             message: String::new(),
+            failure: None,
+            overall: None,
             lines: vec![
                 PullLine {
                     id: Some("latest".to_owned()),
@@ -422,7 +425,7 @@ fn containers_and_images_pages_with_data() {
     render(&window);
     let pulling = shot("images-pull-running");
     assert!(
-        table_luminance(&pulling) < table_luminance(&images),
+        pulling.mean_luminance(260, 600, 600, 80) < images.mean_luminance(260, 600, 600, 80),
         "a running pull reopens its dialog",
     );
     press(&app, Key::Escape);

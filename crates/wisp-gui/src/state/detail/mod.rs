@@ -22,19 +22,28 @@ use crate::{
     },
     state::{
         actions::op_applies,
-        bindings::{Requests, view},
+        bindings::{self, Requests, view},
+        compose,
         logs::{CONTAINER_CAPACITY, LogModel},
-        resources::{Container, ResourceView, rows::state_badge},
+        resources::{ComposeProject, Container, ResourceView, rows::state_badge},
     },
     ui::{
-        self, AppWindow, ContainerDetail, DetailStatus, EnginePhase, StatusTone, ToastAction,
+        self, AppWindow, ContainerDetail, DetailStatus, EnginePhase, Page, StatusTone, ToastAction,
         ToastData,
     },
 };
 
 /// The tabs of `ContainerDetailPage`, in order.
 pub const LOGS_TAB: i32 = 0;
+pub const INSPECT_TAB: i32 = 1;
 pub const STATS_TAB: i32 = 4;
+
+pub fn tab(tab: ui::DetailTab) -> i32 {
+    match tab {
+        ui::DetailTab::First | ui::DetailTab::Logs => LOGS_TAB,
+        ui::DetailTab::Details => INSPECT_TAB,
+    }
+}
 
 /// The "since" choices of the log toolbar, in the order `LogToolbar` lists them.
 pub const SINCE: [LogSince; 5] = [
@@ -153,7 +162,7 @@ fn clear_models(app: &AppWindow) {
     app.set_container_log_search(ui::LogSearch::default());
 }
 
-pub fn open(app: &AppWindow, requests: &Requests, container: &Container) {
+pub fn open(app: &AppWindow, requests: &Requests, container: &Container, tab: i32) {
     let previous = app.get_container_detail();
     let number = previous.session.saturating_add(1);
     clear_models(app);
@@ -166,7 +175,7 @@ pub fn open(app: &AppWindow, requests: &Requests, container: &Container) {
     };
     header(&mut detail, Some(container));
     app.set_container_detail(detail);
-    app.set_container_tab(LOGS_TAB);
+    app.set_container_tab(tab);
     let mut options = app.get_container_log_options();
     options.follow = true;
     app.set_container_log_options(options.clone());
@@ -174,7 +183,7 @@ pub fn open(app: &AppWindow, requests: &Requests, container: &Container) {
         session: u64::try_from(number).unwrap_or_default(),
         id: container.id.clone(),
         since: since(options.since),
-        stats: false,
+        stats: tab == STATS_TAB,
     }));
 }
 
@@ -192,7 +201,7 @@ pub fn close(app: &AppWindow, requests: &Requests) {
     requests(Request::Detail(DetailCommand::Close));
 }
 
-fn open_cursor(app: &AppWindow, requests: &Requests) {
+fn open_cursor(app: &AppWindow, requests: &Requests, tab: i32) {
     let container = view(app, |view| {
         view.containers
             .cursor_item()
@@ -200,7 +209,35 @@ fn open_cursor(app: &AppWindow, requests: &Requests) {
     })
     .flatten();
     if let Some(container) = container {
-        open(app, requests, &container);
+        open(app, requests, &container, tab);
+    }
+}
+
+enum Row {
+    Container(Container),
+    Project(ComposeProject),
+}
+
+/// Opens what a row of the containers list shows: a container's detail page, or the Compose
+/// page of a project's group header.
+pub fn open_row(app: &AppWindow, requests: &Requests, row: usize, kind: ui::DetailTab) {
+    let target = view(app, |view| {
+        if let Some(container) = view.containers.item_at(row) {
+            view.containers.click(row, false, false);
+            bindings::sync(app, &view);
+            return Some(Row::Container(container));
+        }
+        let name = view.containers.group_at(row)?;
+        view.projects.get(&name).map(Row::Project)
+    })
+    .flatten();
+    match target {
+        Some(Row::Container(container)) => open(app, requests, &container, tab(kind)),
+        Some(Row::Project(project)) => {
+            compose::open(app, requests, &project, compose::tab(kind));
+            app.set_page(Page::Compose);
+        }
+        None => {}
     }
 }
 
@@ -247,9 +284,15 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
     app.set_container_usage(ModelRc::from(Rc::new(UsageModel::default())));
 
     let (weak, send) = (app.as_weak(), requests.clone());
-    app.on_open_container(move || {
+    app.on_open_container(move |kind| {
         if let Some(app) = weak.upgrade() {
-            open_cursor(&app, &send);
+            open_cursor(&app, &send, tab(kind));
+        }
+    });
+    let (weak, send) = (app.as_weak(), requests.clone());
+    app.on_open_container_row(move |row, kind| {
+        if let (Some(app), Ok(row)) = (weak.upgrade(), usize::try_from(row)) {
+            open_row(&app, &send, row, kind);
         }
     });
     let (weak, send) = (app.as_weak(), requests.clone());

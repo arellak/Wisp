@@ -142,7 +142,7 @@ fn container_detail_view() {
     app.set_page(Page::Containers);
     render(&window);
     app.invoke_resource_clicked(ui::ResourceKind::Containers, 0, false, false);
-    app.invoke_open_container();
+    app.invoke_open_container(ui::DetailTab::First);
     assert_eq!(
         recorded.take(),
         [Request::Detail(DetailCommand::Open {
