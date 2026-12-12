@@ -31,7 +31,7 @@ The [release security review](https://github.com/arellak/Wisp/issues/77) is stil
 | GUI open / closed | ≤ 60 MB / 0 MB |
 | Warm / cold start to the first `docker ps` | ≤ 1.5 s / ≤ 4 s |
 
-On the [benchmark machine](docs/benchmarks.md), the idle daemon used 6.5 MiB with the engine stopped. Both startup times exceeded their targets. The median was [2.94 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.55 s for a cold start](https://github.com/arellak/Wisp/issues/168). Results depend on the machine and other WSL workloads.
+On the [benchmark machine](docs/benchmarks.md), the idle daemon used 6.5 MiB with the engine stopped. Both startup times exceeded their targets. The median was [2.80 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.55 s for a cold start](https://github.com/arellak/Wisp/issues/168). Results depend on the machine and other WSL workloads.
 
 ## Architecture
 
