@@ -982,7 +982,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     for check in &checks {
         match check {
             NetworkCheck::Loopback => ports::loopback(&docker).await,
-            NetworkCheck::Matrix(mode) => ports::check(&docker, mode).await,
+            NetworkCheck::Matrix(mode) => ports::check(&docker, &test_distro, mode).await,
             NetworkCheck::HostHttp(port) => check_host_http(&docker, *port).await,
         }
     }
