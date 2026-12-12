@@ -4,6 +4,9 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../../tests/integration/run.rs"]
+mod integration_run;
+
 use std::{
     path::PathBuf,
     process::{Command, Stdio},
@@ -115,6 +118,9 @@ async fn ping_p50<H: EngineHost>(engine: &H, count: usize) -> Duration {
 }
 
 fn unique_distro() -> DistroName {
+    if let Some(suffix) = integration_run::suffix() {
+        return DistroName::new(&format!("wisp-test-accept-{suffix}")).unwrap();
+    }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -134,6 +140,7 @@ async fn install_start_docker_stop_upgrade_start() {
         return;
     };
     let distro = unique_distro();
+    assert!(!cli::is_registered(&distro).await.unwrap());
     let _cleanup = Cleanup(distro.clone());
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::under(home.path().to_path_buf(), home.path().join("resources"));
@@ -224,4 +231,5 @@ async fn install_start_docker_stop_upgrade_start() {
 
     engine.stop().await.unwrap();
     assert_eq!(engine.state(), EngineState::Stopped);
+    integration_run::complete();
 }

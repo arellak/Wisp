@@ -156,6 +156,13 @@ async fn cell(
     result
 }
 
+pub(super) async fn loopback(docker: &Docker) {
+    tokio::task::block_in_place(|| docker.run(&["pull", "python:3-alpine"]));
+    cell(docker, "127.0.0.1", "tcp", &docker.host)
+        .await
+        .unwrap();
+}
+
 pub(super) async fn check(docker: &Docker, mode: &str) {
     assert!(
         matches!(mode, "nat" | "mirrored"),
