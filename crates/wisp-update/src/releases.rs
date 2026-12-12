@@ -94,7 +94,7 @@ impl Releases for GithubReleases {
         dir: &Path,
     ) -> Result<VerifiedInstaller, UpdateError> {
         fs::create_dir_all(dir).map_err(|e| UpdateError::io(dir, e))?;
-        let path = dir.join(installer.file_name());
+        let path = dir.join(installer.cache_name());
         if verify_file(&path, installer).is_ok() {
             info!(path = %path.display(), "the installer is already downloaded");
             return Ok(VerifiedInstaller {
@@ -102,7 +102,7 @@ impl Releases for GithubReleases {
                 installer: installer.clone(),
             });
         }
-        let partial = dir.join(format!("{}.part", installer.file_name()));
+        let partial = dir.join(format!("{}.part", installer.cache_name()));
         let result = self.fetch_into(installer, &partial);
         if let Err(e) = result {
             let _ = fs::remove_file(&partial);
@@ -272,9 +272,14 @@ mod tests {
             .download(&manifest.installers[0], dir.path())
             .unwrap();
         assert_eq!(fs::read(&verified.path).unwrap(), MSI);
-        assert_eq!(verified.path, dir.path().join("Wisp-0.2.0-x64.msi"));
+        let name = format!("Wisp-0.2.0-x64-{}.msi", &sha256(MSI)[..16]);
+        assert_eq!(verified.path, dir.path().join(&name));
         verified.recheck().unwrap();
-        assert!(!dir.path().join("Wisp-0.2.0-x64.msi.part").exists());
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no .part file is left",
+        );
 
         let requests = release.server.requests().len();
         releases
@@ -404,6 +409,36 @@ mod tests {
             .download(&release.manifest.installers[0], dir.path())
             .unwrap();
         replaced.recheck().unwrap();
+    }
+
+    /// GH-197: `Wisp-0.2.0-x64.msi` of 0.2.0-beta.1 and of 0.2.0.
+    #[test]
+    fn packages_that_share_a_file_name_are_kept_apart() {
+        let release = Release::publish("0.2.0");
+        let stable = release.manifest.installers[0].clone();
+        let beta_bytes = b"the 0.2.0-beta.1 package".to_vec();
+        let beta = Installer {
+            url: release
+                .server
+                .source()
+                .asset_url("v0.2.0-beta.1", "Wisp-0.2.0-x64.msi"),
+            sha256: sha256(&beta_bytes),
+            size: beta_bytes.len() as u64,
+            ..stable.clone()
+        };
+        assert_eq!(beta.file_name(), stable.file_name());
+        release
+            .server
+            .route(&beta.url, Reply::Body(beta_bytes.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let releases = release.client();
+        let newer = releases.download(&stable, dir.path()).unwrap();
+        let older = releases.download(&beta, dir.path()).unwrap();
+        assert_ne!(newer.path, older.path);
+        newer.recheck().unwrap();
+        older.recheck().unwrap();
+        assert_eq!(fs::read(&newer.path).unwrap(), MSI);
+        assert_eq!(fs::read(&older.path).unwrap(), beta_bytes);
     }
 
     #[test]

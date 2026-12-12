@@ -73,6 +73,17 @@ pub fn update_notice(
     }
 }
 
+/// msiexec installed `version`, but Windows replaces some files only when it restarts.
+pub fn reboot_notice(version: &str, settings: NoticeSettings) -> Option<Notice> {
+    settings.enabled.then(|| Notice {
+        level: NoticeLevel::Warning,
+        title: "Restart Windows to finish the update".to_owned(),
+        body: format!(
+            "Wisp {version} is installed. Some files were in use and are replaced when Windows restarts.",
+        ),
+    })
+}
+
 /// A start that takes at least this long gets a notification when it completes.
 pub const SLOW_START: Duration = Duration::from_secs(20);
 

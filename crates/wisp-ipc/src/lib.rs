@@ -20,8 +20,8 @@ pub use launcher::{
 pub use protocol::{
     COMPACT_PARAMS_VERSION, ClientMessage, EngineVersions, ErrorPayload, Event, GuiPage, Hello,
     HelloAck, LAZY_START_VERSION, LogLevel, LogLine, Method, Outcome, PROTOCOL_VERSION, PeerInfo,
-    ProtocolVersion, Reply, RequestId, Response, ServerMessage, ShowGui, Topic, UPDATE_VERSION,
-    UnknownPage, VersionInfo,
+    ProtocolVersion, REBOOT_NOTICE_VERSION, Reply, RequestId, Response, ServerMessage, ShowGui,
+    Topic, UPDATE_VERSION, UnknownPage, VersionInfo,
 };
 pub use server::{EventBus, Handler, Instance, Server, ServerError, acquire};
 pub use transport::Listener;

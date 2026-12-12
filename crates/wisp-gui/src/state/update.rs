@@ -171,6 +171,7 @@ mod tests {
             current: "0.1.0".to_owned(),
             checked_at: Some(1_000),
             phase,
+            reboot_required: None,
         }
     }
 

@@ -33,7 +33,7 @@ use crate::{gui::OpenGui, idle::IdlePause, resources::EngineMemory};
 
 use crate::containers::RunningContainer;
 pub use containers::ContainerCli;
-pub use notices::{NoticeSettings, Notifier, SLOW_START, update_notice};
+pub use notices::{NoticeSettings, Notifier, SLOW_START, reboot_notice, update_notice};
 pub use view::{Action, IconKind};
 
 const QUIT_TITLE: &str = "Quit Wisp";
@@ -106,6 +106,7 @@ pub struct TrayController<H, S> {
     memory: Option<EngineMemory>,
     started_by: Option<ApiClient>,
     update: UpdatePhase,
+    reboot_required: Option<String>,
 }
 
 impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
@@ -134,6 +135,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             memory: None,
             started_by: None,
             update: UpdatePhase::Idle,
+            reboot_required: None,
         }
     }
 
@@ -192,6 +194,16 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         }
         self.redraw();
         if let Some(notice) = update_notice(&previous, &self.update, self.settings()) {
+            self.shell.notify(notice);
+        }
+    }
+
+    pub fn on_reboot_required(&mut self, version: Option<&str>) {
+        if self.reboot_required.as_deref() == version {
+            return;
+        }
+        self.reboot_required = version.map(str::to_owned);
+        if let Some(notice) = version.and_then(|version| reboot_notice(version, self.settings())) {
             self.shell.notify(notice);
         }
     }
@@ -311,9 +323,11 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             .borrow_and_update()
             .as_ref()
             .map(|start| start.client.clone());
-        self.update = sources.update.borrow_and_update().phase.clone();
+        let update = sources.update.borrow_and_update().clone();
+        self.update = update.phase;
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
+        self.on_reboot_required(update.reboot_required.as_deref());
         let mut desktop = notices::DesktopWarning::default();
         let mut context_warning = notices::ContextWarning::default();
         let mut context_checks = tokio::task::JoinSet::new();
@@ -369,8 +383,9 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                 }
                 Ok(()) = sources.idle_stops.changed() => self.on_idle_stop(),
                 Ok(()) = sources.update.changed() => {
-                    let phase = sources.update.borrow_and_update().phase.clone();
-                    self.on_update(phase);
+                    let state = sources.update.borrow_and_update().clone();
+                    self.on_reboot_required(state.reboot_required.as_deref());
+                    self.on_update(state.phase);
                 }
                 Ok(()) = sources.memory.changed() => {
                     let memory = *sources.memory.borrow_and_update();
@@ -724,6 +739,24 @@ mod tests {
         }));
     }
 
+    /// GH-190.
+    #[tokio::test]
+    async fn an_install_that_needs_a_restart_is_announced_once() {
+        let mut h = harness(EngineState::Stopped, yes);
+        h.controller.on_reboot_required(None);
+        h.controller.on_reboot_required(Some("0.2.0"));
+        h.controller.on_reboot_required(Some("0.2.0"));
+        let notices = h.shell.notices.lock().unwrap().clone();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].level, NoticeLevel::Warning);
+        assert_eq!(notices[0].title, "Restart Windows to finish the update");
+        assert!(
+            notices[0].body.contains("Wisp 0.2.0"),
+            "{}",
+            notices[0].body,
+        );
+    }
+
     fn tooltips(shell: &FakeShell) -> Vec<String> {
         shell
             .models
@@ -757,6 +790,7 @@ mod tests {
             update: watch::channel(UpdateState {
                 current: "0.1.0".to_owned(),
                 checked_at: None,
+                reboot_required: None,
                 phase: UpdatePhase::Idle,
             })
             .1,
