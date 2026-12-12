@@ -287,6 +287,60 @@ async fn the_binary_prints_status_json_and_exits_cleanly() {
     daemon.stop().await;
 }
 
+/// GH-195: without wispd, on an empty WISP_HOME.
+#[test]
+fn the_binary_reads_sets_and_clears_an_optional_cpu_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let name = unique_name();
+    let wisp = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_wisp"))
+            .args([
+                "--endpoint",
+                &name,
+                "--docker-pipe",
+                &format!("{name}-docker"),
+            ])
+            .args(args)
+            .env("WISP_HOME", home.path())
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap()
+    };
+    let stdout =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    let config_file = home.path().join("config").join("config.toml");
+
+    let unset = wisp(&["config", "get", "resources.cpus"]);
+    assert!(unset.status.success(), "{unset:?}");
+    assert_eq!(stdout(&unset), "null\n");
+
+    let limited = wisp(&["config", "set", "resources.cpus", "2"]);
+    assert!(limited.status.success(), "{limited:?}");
+    assert_eq!(stdout(&limited), "resources.cpus = 2.0\n");
+    assert!(fs_text(&config_file).contains("cpus = 2"));
+
+    let cleared = wisp(&["config", "set", "resources.cpus", "null"]);
+    assert!(cleared.status.success(), "{cleared:?}");
+    assert_eq!(stdout(&cleared), "resources.cpus = null\n");
+    assert!(!fs_text(&config_file).contains("cpus"));
+    let unset = wisp(&["config", "get", "resources.cpus"]);
+    assert!(unset.status.success(), "{unset:?}");
+    assert_eq!(stdout(&unset), "null\n");
+
+    let before = fs_text(&config_file);
+    let unknown = wisp(&["config", "set", "resources.cpu", "2"]);
+    assert!(!unknown.status.success(), "{unknown:?}");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown setting `resources.cpu`"),
+        "{unknown:?}",
+    );
+    assert_eq!(fs_text(&config_file), before, "nothing is written");
+}
+
+fn fs_text(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
 #[test]
 fn the_binary_reports_a_missing_daemon_on_stop() {
     let home = tempfile::tempdir().unwrap();

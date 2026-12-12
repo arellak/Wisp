@@ -32,20 +32,34 @@ fn segments(key: &str) -> Result<Vec<&str>, ConfigKeyError> {
     Ok(parts)
 }
 
+/// An optional setting that is not set reads as `null`.
 pub fn get(config: &Config, key: Option<&str>) -> Result<Value, ConfigKeyError> {
-    let mut value = serde_json::to_value(config)?;
+    let tree = serde_json::to_value(config)?;
     let Some(key) = key else {
-        return Ok(value);
+        return Ok(tree);
     };
-    for part in segments(key)? {
+    let parts = segments(key)?;
+    let mut value = &tree;
+    for part in &parts {
         value = match value {
-            Value::Object(mut map) => map
-                .remove(part)
-                .ok_or_else(|| ConfigKeyError::Unknown(key.to_owned()))?,
+            Value::Object(map) => match map.get(*part) {
+                Some(value) => value,
+                None if is_unset_option(&tree, &parts) => return Ok(Value::Null),
+                None => return Err(ConfigKeyError::Unknown(key.to_owned())),
+            },
             _ => return Err(ConfigKeyError::Unknown(key.to_owned())),
         };
     }
-    Ok(value)
+    Ok(value.clone())
+}
+
+/// A key the settings leave out when it is unset: it reads `null` without complaint.
+fn is_unset_option(tree: &Value, parts: &[&str]) -> bool {
+    let mut probe = tree.clone();
+    insert(&mut probe, parts, Value::Null);
+    let mut unknown = false;
+    let decoded: Result<Config, _> = serde_ignored::deserialize(&probe, |_| unknown = true);
+    decoded.is_ok() && !unknown
 }
 
 /// `raw` is read as JSON when it parses (`true`, `2`, `["a"]`), else as a string, so
@@ -271,5 +285,30 @@ mod tests {
         ));
         let err = set(&config, "resources.memory_max", "16MiB").unwrap_err();
         assert!(err.to_string().contains("at least 512MiB"), "{err}");
+    }
+
+    /// GH-195.
+    #[test]
+    fn an_unset_optional_setting_reads_null_and_can_be_cleared() {
+        let config = Config::default();
+        assert_eq!(get(&config, Some("resources.cpus")).unwrap(), Value::Null);
+        assert_eq!(render(&Value::Null), "null\n");
+        let limited = set(&config, "resources.cpus", "2").unwrap();
+        assert_eq!(get(&limited, Some("resources.cpus")).unwrap(), 2.0);
+        let cleared = set(&limited, "resources.cpus", "null").unwrap();
+        assert_eq!(cleared.resources.cpus, None);
+        assert_eq!(get(&cleared, Some("resources.cpus")).unwrap(), Value::Null);
+        for unknown in ["resources.cpu", "resources.cpus.x", "nope.cpus"] {
+            assert!(
+                matches!(get(&config, Some(unknown)), Err(ConfigKeyError::Unknown(_))),
+                "{unknown}",
+            );
+        }
+        for unknown in ["resources.cpu", "nope.cpus"] {
+            assert!(
+                matches!(set(&config, unknown, "2"), Err(ConfigKeyError::Unknown(_))),
+                "{unknown}",
+            );
+        }
     }
 }

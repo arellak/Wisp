@@ -60,7 +60,7 @@ wisp config set resources.memory_max 4GiB
 wisp config set resources.cpus 2
 ```
 
-Limits apply at once to a running engine. They only affect Wisp's engine, not your other WSL distros. `resources.swap_max` (default `0`) and `resources.memory_high` are described in [config.md](../config.md#memory-and-cpu-limits).
+Limits apply at once to a running engine. They only affect Wisp's engine, not your other WSL distros. `wisp config set resources.cpus null` removes a limit again; `wisp config get` prints `null` for a limit that is not set. `resources.swap_max` (default `0`) and `resources.memory_high` are described in [config.md](../config.md#memory-and-cpu-limits).
 
 ### Why does `vmmemWSL` stay large after a build or pull?
 
