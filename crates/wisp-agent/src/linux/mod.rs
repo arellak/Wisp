@@ -1,3 +1,4 @@
+pub mod bridge;
 mod disk;
 mod docker;
 mod env;

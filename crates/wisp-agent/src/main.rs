@@ -18,6 +18,16 @@ struct Cli {
 enum Command {
     /// Speak the control protocol, start containerd and dockerd and supervise them
     Serve(ServeArgs),
+    /// Connect Linux Docker clients in this WSL distro to Wisp's Windows pipe
+    #[cfg(target_os = "linux")]
+    WslBridge {
+        /// Absolute Linux path to Wisp's Windows docker.exe on a mounted drive
+        #[arg(long)]
+        docker_exe: PathBuf,
+        /// New Unix socket inside a private directory owned by this user
+        #[arg(long)]
+        socket: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -36,6 +46,16 @@ struct ServeArgs {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Serve(args) => serve(args),
+        #[cfg(target_os = "linux")]
+        Command::WslBridge { docker_exe, socket } => {
+            match wisp_agent::linux::bridge::run(&docker_exe, &socket) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("wisp-agent: cannot run the WSL bridge: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
 }
 
