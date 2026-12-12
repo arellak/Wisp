@@ -145,6 +145,10 @@ wispd shows an icon in the notification area while it runs (`ui.tray`, read when
 
 A click on the icon opens the Wisp app, or brings it to the front when it is open. The context menu has *Open Wisp*, *Start engine*, *Stop engine*, *Restart engine* (enabled when the state allows it), *Troubleshoot* (opens the app on its Troubleshoot page) and *Quit Wisp*. Quitting stops the engine, like `wisp shutdown`; while the engine runs or starts, wispd asks first.
 
+Each time the menu opens it follows the Windows app color setting. High contrast keeps the native menu. When the engine is running, *Pause idle shutdown for 1 h* temporarily suspends the idle timer. *Resume idle shutdown* ends the pause early. Neither changes the configured timeout.
+
+With the bundled CLI and Docker pipe available, *Containers* lists running containers from the last idle check. Choose *Open logs* to follow the latest 200 lines in a console, *Restart* to restart a container or *Stop* to stop it. For more than 50 containers, open Wisp from the end of the list.
+
 Notifications are shown through the tray icon, so they need `ui.tray = true`. With `general.notifications = true` wispd notifies when the engine fails, when a start took 20 s or longer, and when the kernel kills processes in the engine for going over `resources.memory_max` (the IPC `oom` event). `ui.notify_idle_stop = true` also announces each idle shutdown; it is off by default because the next Docker command starts the engine again anyway. Windows shows them as toasts and holds them back during Focus / Do not disturb. Both notification settings apply at once when saved through wispd.
 
 ### `host.docker.internal`

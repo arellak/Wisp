@@ -33,8 +33,8 @@ use windows::{
                 MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
                 SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
                 TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
-                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WNDCLASSW,
-                WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDBLCLK, WM_MEASUREITEM,
+                WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
     },
@@ -434,8 +434,9 @@ fn show_menu(window: HWND, x: i32, y: i32) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        let theme = super::dark::Scope::begin();
         for entry in &entries {
-            if let Err(e) = append(menu, entry, &mut actions) {
+            if let Err(e) = append(menu, entry, &mut actions, theme.as_ref()) {
                 debug!(error = %e, "cannot add a tray menu entry");
             }
         }
@@ -462,6 +463,7 @@ unsafe fn append(
     menu: HMENU,
     entry: &MenuEntry,
     actions: &mut Vec<TrayEvent>,
+    theme: Option<&super::dark::Scope>,
 ) -> windows::core::Result<()> {
     unsafe {
         match entry {
@@ -476,7 +478,7 @@ unsafe fn append(
                 let child = CreatePopupMenu()?;
                 let attached = entries
                     .iter()
-                    .try_for_each(|entry| append(child, entry, actions))
+                    .try_for_each(|entry| append(child, entry, actions, theme))
                     .and_then(|()| {
                         AppendMenuW(
                             menu,
@@ -512,7 +514,11 @@ unsafe fn append(
                 }
                 Ok(())
             }
+        }?;
+        if let Some(theme) = theme {
+            theme.style(menu, entry);
         }
+        Ok(())
     }
 }
 
@@ -523,6 +529,10 @@ extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        // SAFETY: Windows supplies a live DRAWITEMSTRUCT or MEASUREITEMSTRUCT for this call.
+        WM_DRAWITEM | WM_MEASUREITEM if unsafe { super::dark::handle(message, lparam) } => {
+            return LRESULT(1);
+        }
         WM_WAKE => drain(window),
         WM_TRAY => on_tray(window, wparam, lparam),
         WM_DESTROY => {

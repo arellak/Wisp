@@ -3,6 +3,8 @@
 //! plain data; this module only draws it.
 
 #[cfg(windows)]
+mod dark;
+#[cfg(windows)]
 mod win32;
 
 use std::io;
