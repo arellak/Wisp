@@ -81,14 +81,15 @@ fn logs(session: &Session, args: &LogsArgs) -> anyhow::Result<()> {
     if files.is_empty() {
         output::eprint(&format!("No wispd logs in {} yet.\n", dir.display()));
     }
+    let tail = logs::tail_lines(&files, &mut filter, args.tail, args.follow)?;
     let mut text = String::new();
-    for line in logs::tail_lines(&files, &mut filter, args.tail)? {
+    for line in tail.lines {
         text.push_str(&line);
         text.push('\n');
     }
     print(&text);
     if args.follow {
-        logs::follow(&dir, filter, |line| print(&format!("{line}\n")))?;
+        logs::follow(&dir, tail.end, filter, |line| print(&format!("{line}\n")))?;
     }
     Ok(())
 }

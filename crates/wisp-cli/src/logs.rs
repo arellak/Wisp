@@ -27,12 +27,15 @@ pub struct Since(pub u64);
 
 impl Since {
     pub fn parse(text: &str) -> Result<Self, String> {
-        if let Some(at) = parse_timestamp(text) {
-            return Ok(Self(at));
+        let invalid = || {
+            format!(
+                "invalid time {text:?}: use a duration such as 10m or 2h, or a UTC time such as 2026-12-11T10:00:00Z",
+            )
+        };
+        if text.as_bytes().get(4) == Some(&b'-') {
+            return parse_time_argument(text).map(Self).ok_or_else(invalid);
         }
-        let ago = wisp_core::duration::parse(text).map_err(|_| {
-            format!("invalid time {text:?}: use a duration such as 10m or 2h, or a UTC time such as 2026-12-11T10:00:00Z")
-        })?;
+        let ago = wisp_core::duration::parse(text).map_err(|_| invalid())?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -40,9 +43,26 @@ impl Since {
     }
 }
 
+/// A whole `--since` time: a date, or a date and time with optional fractional seconds and `Z`.
+fn parse_time_argument(text: &str) -> Option<u64> {
+    let (at, rest) = parse_civil(text)?;
+    let rest = rest.strip_suffix('Z').unwrap_or(rest);
+    let fraction = match rest.strip_prefix('.') {
+        Some(digits) => digits,
+        None if rest.is_empty() => "0",
+        None => return None,
+    };
+    (!fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit())).then_some(at)
+}
+
 /// Parses the start of a tracing timestamp (`2026-12-11T10:00:00.123456Z`) or a plain date,
 /// as UTC.
 pub fn parse_timestamp(text: &str) -> Option<u64> {
+    parse_civil(text).map(|(at, _)| at)
+}
+
+/// A date from 1970 on, optionally with `Thh:mm:ss`, and the text after it.
+fn parse_civil(text: &str) -> Option<(u64, &str)> {
     let bytes = text.as_bytes();
     let number = |range: std::ops::Range<usize>| -> Option<u64> {
         let part = text.get(range)?;
@@ -55,24 +75,37 @@ pub fn parse_timestamp(text: &str) -> Option<u64> {
         return None;
     }
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day)
+    {
         return None;
     }
-    let seconds = match bytes.get(10) {
-        None => 0,
+    let (seconds, rest) = match bytes.get(10) {
+        None => (0, ""),
         Some(b'T') if bytes.get(13) == Some(&b':') && bytes.get(16) == Some(&b':') => {
             let (h, m, s) = (number(11..13)?, number(14..16)?, number(17..19)?);
             if h > 23 || m > 59 || s > 60 {
                 return None;
             }
-            h * 3600 + m * 60 + s
+            (h * 3600 + m * 60 + s, text.get(19..)?)
         }
         Some(_) => return None,
     };
-    Some(days_from_civil(year, month, day) * 86_400 + seconds)
+    Some((days_from_civil(year, month, day) * 86_400 + seconds, rest))
 }
 
-/// Days since 1970-01-01 in the proleptic Gregorian calendar (Howard Hinnant's algorithm).
+fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 in the proleptic Gregorian calendar (Howard Hinnant's algorithm),
+/// for a date from 1970 on.
 fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year / 400;
@@ -137,16 +170,48 @@ pub fn log_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The last `tail` kept lines of all files (all of them when `tail` is 0).
+/// What the initial tail printed, and where following goes on from.
+#[derive(Debug)]
+pub struct Tail {
+    pub lines: Vec<String>,
+    pub end: Position,
+}
+
+/// How far the newest log file was read; its unfinished last line waits for the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Position {
+    file: Option<(PathBuf, u64)>,
+    partial: Vec<u8>,
+}
+
+/// The last `tail` kept lines of all files (all of them when `tail` is 0). With `follow`, an
+/// unfinished last line is left to the [`Follower`] instead of being printed.
 pub fn tail_lines(
     files: &[PathBuf],
     filter: &mut LineFilter,
     tail: usize,
-) -> io::Result<Vec<String>> {
+    follow: bool,
+) -> io::Result<Tail> {
     let mut kept = VecDeque::new();
-    for file in files {
-        let text = String::from_utf8_lossy(&fs::read(file)?).into_owned();
-        for line in text.lines() {
+    let mut end = Position::default();
+    for (index, file) in files.iter().enumerate() {
+        let mut bytes = fs::read(file)?;
+        if index + 1 == files.len() {
+            let complete = bytes
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |at| at + 1);
+            let partial = if follow {
+                bytes.split_off(complete)
+            } else {
+                Vec::new()
+            };
+            end = Position {
+                file: Some((file.clone(), (bytes.len() + partial.len()) as u64)),
+                partial,
+            };
+        }
+        for line in String::from_utf8_lossy(&bytes).lines() {
             if filter.keep(line) {
                 if tail > 0 && kept.len() == tail {
                     kept.pop_front();
@@ -155,55 +220,49 @@ pub fn tail_lines(
             }
         }
     }
-    Ok(kept.into())
+    Ok(Tail {
+        lines: kept.into(),
+        end,
+    })
 }
 
-/// Follows the newest log file from its current end, switching to a newer file when the
-/// appender rotates at midnight.
+/// Follows the newest log file from a position, switching to a newer file when the appender
+/// rotates at midnight and starting over when the file shrinks.
 #[derive(Debug)]
 pub struct Follower {
     dir: PathBuf,
-    current: Option<(PathBuf, u64)>,
-    partial: Vec<u8>,
+    position: Position,
 }
 
 impl Follower {
-    pub fn at_end(dir: &Path) -> io::Result<Self> {
-        let current = match log_files(dir)?.pop() {
-            Some(path) => {
-                let len = fs::metadata(&path)?.len();
-                Some((path, len))
-            }
-            None => None,
-        };
-        Ok(Self {
+    pub fn from(dir: &Path, position: Position) -> Self {
+        Self {
             dir: dir.to_path_buf(),
-            current,
-            partial: Vec::new(),
-        })
+            position,
+        }
     }
 
     /// The complete lines written since the last call.
     pub fn poll(&mut self) -> io::Result<Vec<String>> {
-        let mut bytes = Vec::new();
         let newest = log_files(&self.dir)?.pop();
-        if let Some((path, offset)) = &mut self.current {
-            *offset += read_from(path, *offset, &mut bytes)?;
+        let Position { file, partial } = &mut self.position;
+        if let Some((path, offset)) = file {
+            match read_from(path, *offset, partial)? {
+                Tailed::Appended(read) => *offset += read,
+                Tailed::Restarted(read) => *offset = read,
+            }
         }
         if let Some(newest) = newest
-            && self
-                .current
-                .as_ref()
-                .is_none_or(|(path, _)| *path != newest)
+            && file.as_ref().is_none_or(|(path, _)| *path != newest)
         {
-            let read = read_from(&newest, 0, &mut bytes)?;
-            self.current = Some((newest, read));
+            let (Tailed::Appended(read) | Tailed::Restarted(read)) =
+                read_from(&newest, 0, partial)?;
+            *file = Some((newest, read));
         }
-        self.partial.extend_from_slice(&bytes);
-        let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else {
+        let Some(end) = partial.iter().rposition(|&b| b == b'\n') else {
             return Ok(Vec::new());
         };
-        let complete: Vec<u8> = self.partial.drain(..=end).collect();
+        let complete: Vec<u8> = partial.drain(..=end).collect();
         Ok(String::from_utf8_lossy(&complete)
             .lines()
             .map(str::to_owned)
@@ -211,22 +270,35 @@ impl Follower {
     }
 }
 
-fn read_from(path: &Path, offset: u64, into: &mut Vec<u8>) -> io::Result<u64> {
+enum Tailed {
+    Appended(u64),
+    /// The file is shorter than the offset: it was truncated, and was read from its start.
+    Restarted(u64),
+}
+
+/// Appends what follows `offset` to `partial`; a truncated file drops `partial`, the unfinished
+/// line of its old content.
+fn read_from(path: &Path, offset: u64, partial: &mut Vec<u8>) -> io::Result<Tailed> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Tailed::Appended(0)),
         Err(e) => return Err(e),
     };
     if file.metadata()?.len() < offset {
-        return Ok(0);
+        partial.clear();
+        return Ok(Tailed::Restarted(file.read_to_end(partial)? as u64));
     }
     file.seek(SeekFrom::Start(offset))?;
-    let read = file.read_to_end(into)?;
-    Ok(read as u64)
+    Ok(Tailed::Appended(file.read_to_end(partial)? as u64))
 }
 
-pub fn follow(dir: &Path, mut filter: LineFilter, mut emit: impl FnMut(&str)) -> io::Result<()> {
-    let mut follower = Follower::at_end(dir)?;
+pub fn follow(
+    dir: &Path,
+    from: Position,
+    mut filter: LineFilter,
+    mut emit: impl FnMut(&str),
+) -> io::Result<()> {
+    let mut follower = Follower::from(dir, from);
     loop {
         std::thread::sleep(FOLLOW_POLL);
         for line in follower.poll()? {
@@ -255,7 +327,18 @@ mod tests {
             parse_timestamp("2026-12-11T10:00:00.123456Z"),
             Some(1_796_983_200),
         );
-        for bad in ["", "today", "2026-13-01", "2026-12-11 10:00", "  INFO"] {
+        for bad in [
+            "",
+            "today",
+            "2026-13-01",
+            "2026-12-11 10:00",
+            "  INFO",
+            "0000-01-01",
+            "0000-03-01T00:00:00Z",
+            "1969-12-31",
+            "2026-02-29",
+            "2026-04-31",
+        ] {
             assert_eq!(parse_timestamp(bad), None, "{bad}");
         }
     }
@@ -266,6 +349,16 @@ mod tests {
             Since::parse("2026-12-11T10:00:00Z"),
             Ok(Since(1_796_983_200)),
         );
+        assert_eq!(
+            Since::parse("2026-12-11T10:00:00.123456Z"),
+            Ok(Since(1_796_983_200)),
+        );
+        assert_eq!(
+            Since::parse("2026-12-11T10:00:00"),
+            Ok(Since(1_796_983_200)),
+        );
+        assert_eq!(Since::parse("2028-02-29"), Ok(Since(1_835_395_200)));
+        assert_eq!(Since::parse("2000-02-29"), Ok(Since(951_782_400)));
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -273,6 +366,33 @@ mod tests {
         let Since(at) = Since::parse("10m").unwrap();
         assert!((now - 601..=now - 599).contains(&at), "{at} vs {now}");
         assert!(Since::parse("yesterday").is_err());
+    }
+
+    /// GH-180.
+    #[test]
+    fn since_rejects_whole_arguments_that_are_no_valid_time() {
+        for bad in [
+            "0000-01-01",
+            "2026-02-31",
+            "2026-12-11T00:00:00junk",
+            "2026-12-11T00:00:00+02:00",
+            "2026-12-11T00:00:00.",
+            "2026-12-11T00:00:00.5Zx",
+            "2026-12-11Z",
+            "2100-02-29",
+            "nonsense",
+        ] {
+            let err = Since::parse(bad).unwrap_err();
+            assert!(err.contains("invalid time"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn log_lines_keep_their_timestamp_prefix() {
+        assert_eq!(
+            parse_timestamp("2026-12-11T10:00:00.123456Z  INFO wispd: started"),
+            Some(1_796_983_200),
+        );
     }
 
     #[test]
@@ -321,12 +441,31 @@ mod tests {
         assert_eq!(files.len(), 2);
         let mut filter = LineFilter::new(SourceFilter::All, None);
         assert_eq!(
-            tail_lines(&files, &mut filter, 0).unwrap(),
+            tail_lines(&files, &mut filter, 0, false).unwrap().lines,
             [DAEMON, ENGINE],
         );
         let mut filter = LineFilter::new(SourceFilter::All, None);
-        assert_eq!(tail_lines(&files, &mut filter, 1).unwrap(), [ENGINE]);
+        assert_eq!(
+            tail_lines(&files, &mut filter, 1, false).unwrap().lines,
+            [ENGINE],
+        );
         assert!(log_files(&dir.path().join("missing")).unwrap().is_empty());
+    }
+
+    fn append(path: &Path, text: &str) {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    fn follower_after_tail(dir: &Path, tail: usize) -> (Vec<String>, Follower) {
+        let files = log_files(dir).unwrap();
+        let mut filter = LineFilter::new(SourceFilter::All, None);
+        let tail = tail_lines(&files, &mut filter, tail, true).unwrap();
+        (tail.lines, Follower::from(dir, tail.end))
     }
 
     #[test]
@@ -334,15 +473,65 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let today = dir.path().join("wispd.2026-12-10.log");
         fs::write(&today, "old line\n").unwrap();
-        let mut follower = Follower::at_end(dir.path()).unwrap();
+        let (_, mut follower) = follower_after_tail(dir.path(), 0);
         assert!(follower.poll().unwrap().is_empty());
 
-        let mut file = fs::OpenOptions::new().append(true).open(&today).unwrap();
-        file.write_all(b"first\nhalf").unwrap();
+        append(&today, "first\nhalf");
         assert_eq!(follower.poll().unwrap(), ["first"]);
-        file.write_all(b" done\n").unwrap();
-        drop(file);
+        append(&today, " done\n");
         fs::write(dir.path().join("wispd.2026-12-11.log"), "next day\n").unwrap();
         assert_eq!(follower.poll().unwrap(), ["half done", "next day"]);
+    }
+
+    /// GH-181: records written while the tail is printed, a line split across the switch to
+    /// follow mode, a truncated file and the midnight rotation each come out once, in order.
+    #[test]
+    fn following_continues_where_the_tail_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("wispd.2026-12-11.log");
+        let records: String = (0..30_000).map(|n| format!("record {n}\n")).collect();
+        fs::write(&log, format!("{records}split ")).unwrap();
+        let (printed, mut follower) = follower_after_tail(dir.path(), 0);
+        assert_eq!(printed.len(), 30_000);
+        assert_eq!(printed.last().unwrap(), "record 29999");
+
+        append(&log, "half\nA\n");
+        assert_eq!(follower.poll().unwrap(), ["split half", "A"]);
+        append(&log, "B\n");
+        assert_eq!(follower.poll().unwrap(), ["B"]);
+        append(&log, "unfinished");
+        assert!(follower.poll().unwrap().is_empty());
+        fs::write(&log, "C\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), ["C"]);
+        assert!(follower.poll().unwrap().is_empty(), "nothing is replayed");
+        append(&log, "D\n");
+        fs::write(dir.path().join("wispd.2026-12-12.log"), "E\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), ["D", "E"]);
+    }
+
+    #[test]
+    fn without_follow_the_unfinished_last_line_is_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("wispd.2026-12-11.log"), "one\ntwo").unwrap();
+        let files = log_files(dir.path()).unwrap();
+        let mut filter = LineFilter::new(SourceFilter::All, None);
+        assert_eq!(
+            tail_lines(&files, &mut filter, 0, false).unwrap().lines,
+            ["one", "two"],
+        );
+        let mut filter = LineFilter::new(SourceFilter::All, None);
+        assert_eq!(
+            tail_lines(&files, &mut filter, 0, true).unwrap().lines,
+            ["one"],
+        );
+    }
+
+    #[test]
+    fn following_without_any_log_starts_at_the_first_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (printed, mut follower) = follower_after_tail(dir.path(), 10);
+        assert!(printed.is_empty());
+        fs::write(dir.path().join("wispd.2026-12-11.log"), "first\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), ["first"]);
     }
 }
