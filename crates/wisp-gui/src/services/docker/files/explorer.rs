@@ -21,6 +21,10 @@ impl Snapshot {
 
 #[cfg(windows)]
 impl Drop for Snapshot {
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows only: clears the read-only attribute so TempDir can delete the file"
+    )]
     fn drop(&mut self) {
         let path = self.path();
         if let Ok(metadata) = std::fs::symlink_metadata(&path)
