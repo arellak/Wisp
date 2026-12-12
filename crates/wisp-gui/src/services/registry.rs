@@ -155,6 +155,13 @@ impl Client {
         })
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn for_test(paths: &Paths, pipe: &str, config: PathBuf) -> Result<Self> {
+        let mut client = Self::new(paths, pipe)?;
+        client.config = config;
+        Ok(client)
+    }
+
     async fn list(&self) -> Result<Vec<Entry>> {
         let file = ConfigFile::load(&self.config).map_err(|_| CONFIG)?;
         let mut cmd = hidden(&self.bin.join(HELPER));

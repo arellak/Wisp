@@ -53,6 +53,32 @@ scenario variables unset.
 - For the GUI, include the terminal tools below in the root filesystem.
   Leave `WISP_TEST_TTY_IMAGE` unset and run the same GUI command as below.
 
+## Private registry login
+
+Run this opt-in check only with a disposable engine and a private registry
+inside its isolated network namespace. The test uses the real bundled wincred
+helper. It refuses to replace an existing login and uses a temporary Docker config.
+
+1. Choose a fresh pipe named `wisp-test-registry-<random hex>` and an unused
+   port from 49152 through 65535. Set `WISP_TEST_REGISTRY_PIPE` and
+   `WISP_TEST_REGISTRY_PORT` accordingly. Set `WISP_TEST_DIST` to the absolute
+   path of the CLI bundle containing `bin`.
+2. Run the test daemon with that Docker pipe, a separate control endpoint,
+   a temporary home and a disposable distro. Inside the private network namespace,
+   bring up loopback and serve a Registry v2 instance at `127.0.0.1:<port>`
+   with htpasswd authentication. Use only the synthetic account `wisp-test`
+   and password `wisp-test-fixture-only`. Keep the registry off the host network.
+3. In the disposable engine, tag a tiny local image as
+   `127.0.0.1:<port>/wisp-fixture:test`. The test pushes and removes this tag
+   before pulling it again. Do not use any existing registry or image.
+4. Run `cargo test -p wisp-gui --lib gui_login_allows_private_cli_pull_until_logout -- --ignored --test-threads=1`.
+   Confirm the CLI pull works after GUI login and fails for lack of credentials
+   after GUI logout. Check the daemon logs for the fixture password and encoded
+   login. Neither should occur.
+5. On every exit, stop the disposable registry and daemon, unregister only
+   the test distro, and remove the temporary home. If the test was interrupted,
+   check the temporary wincred entry for that exact address.
+
 ## Embedded GUI terminal
 
 On an isolated WSL test host, set `WISP_TEST_DISTRO_TARBALL` and `WISP_TEST_WISPD`

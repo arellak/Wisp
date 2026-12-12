@@ -30,6 +30,16 @@ to accept the same-account authority above or narrow it before public distributi
 | Updates and signing | The [owner decision](https://github.com/arellak/Wisp/issues/56) permits unsigned private builds. [GH-60](https://github.com/arellak/Wisp/issues/60) tracks SHA256 verification and recovery. | Pending updater implementation. Check digest mismatch before execution, compatibility, failed health checks and recovery with user data intact. Review publisher authentication and [rollback protection](https://theupdateframework.io/docs/security/) before public release. Signing remains required for any future SYSTEM broker. |
 | Supply chain | Pins for [CLI](../cli/versions.toml), [distro](../distro/versions.toml) and [installer tooling](../installer/versions.toml), plus [Cargo policy](../deny.toml). | Reconcile every shipped file with its source and SHA256 for each architecture. Attach the release's `cargo deny check` results and a software bill of materials covering Rust, the Linux packages, engine, CLI and plugins. Candidate evidence is pending. See [release inventory](#release-inventory). |
 
+### Registry login evidence
+
+The [private registry test](../tests/integration/README.md#private-registry-login)
+exercises the GUI login and logout callbacks with a synthetic account. It checks
+that the saved Docker config contains only the helper route for the login, the
+CLI can pull the private image, and logout removes that access. The test checks
+the success message and the failed pull for leaks. Check daemon logs separately.
+This covers the registry flow only. Migration, exported diagnostics and the
+second-account checks still require release-candidate evidence.
+
 ## Release inventory
 
 `cargo xtask package` writes a [CycloneDX 1.6 JSON](https://cyclonedx.org/docs/1.6/json/)
