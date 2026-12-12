@@ -604,23 +604,44 @@ fn creds_store(config: &Result<DockerConfigFacts, Problem>, cli: &DockerCliFacts
         Ok(config) => config,
         Err(problem) => return Check::problem(CheckId::CredsStore, Status::Warn, problem),
     };
-    let fix = format!(
-        "Set \"credsStore\": \"wincred\" in {} and log in again; the Docker Desktop migration does this for you.",
-        config.path.display(),
-    );
+    if config.uses_desktop_helper {
+        let (source, action) = if config.creds_store.as_deref() == Some("desktop") {
+            (
+                "credsStore",
+                "set \"credsStore\": \"wincred\" and update any desktop entries in credHelpers",
+            )
+        } else {
+            (
+                "A registry in credHelpers",
+                "replace desktop with wincred only in the affected credHelpers entries",
+            )
+        };
+        let fix = format!(
+            "Use Wisp migration or {action} in {}. Log in again if needed.",
+            config.path.display(),
+        );
+        return if cli.desktop_helper_on_path {
+            Check::warn(
+                CheckId::CredsStore,
+                format!("{source} uses Docker Desktop's credential helper"),
+            )
+            .hint(format!(
+                "Affected logins will stop working after Docker Desktop is removed. {fix}",
+            ))
+        } else {
+            Check::error(
+                CheckId::CredsStore,
+                format!("{source} requires docker-credential-desktop, which is missing from PATH"),
+            )
+            .hint(fix)
+        };
+    }
     match config.creds_store.as_deref() {
-        Some("desktop") if cli.desktop_helper_on_path => Check::warn(
-            CheckId::CredsStore,
-            "credsStore is `desktop`, Docker Desktop's credential helper",
-        )
-        .hint(format!("Registry logins break once Docker Desktop is uninstalled. {fix}")),
-        Some("desktop") => Check::error(
-            CheckId::CredsStore,
-            "credsStore is `desktop`, but docker-credential-desktop is not on PATH, so `docker login` and private pulls fail",
-        )
-        .hint(fix),
         Some(store) => Check::ok(CheckId::CredsStore, format!("credsStore is `{store}`")),
-        None => Check::ok(CheckId::CredsStore, "no credsStore; docker keeps logins in config.json"),
+        None => Check::ok(
+            CheckId::CredsStore,
+            "No default credential store configured",
+        ),
     }
 }
 
