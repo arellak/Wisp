@@ -12,6 +12,13 @@ wispd reads the file at start. Changes saved through wispd (GUI or CLI) take eff
 
 `wisp status` shows memory and cumulative CPU time for the running engine. When available, it names the active transport and the configured preference separately. In JSON, compare `active_transport` with `settings.transport`. `wisp doctor` reports the allocated engine disk size and free space on the host drive even with the daemon stopped.
 
+## Container domains
+
+Use the optional [container domains setup](research/container-domains.md) to
+reach selected containers and Compose services through `.wisp.local`. The
+`docker.domains` table defaults to empty. Adding names and changing their HTTP
+or HTTPS ports through `wisp config edit` applies without restarting the engine.
+
 ## Shared WSL settings
 
 Use `[resources]` for Wisp-only limits. The values in `%USERPROFILE%\.wslconfig` affect **every WSL 2 distro**. The Shared WSL settings row of `wisp doctor` reports configured values, which may differ from a running VM.

@@ -304,6 +304,38 @@ async fn unregister(distro: &DistroName) -> Result<(), WslError> {
         .map(drop)
 }
 
+/// Connect one loopback client to a running container from the Wisp guest.
+/// The job owns the guest command until the connection ends or the engine stops.
+pub async fn bridge_tcp(
+    distro: &DistroName,
+    destination: std::net::SocketAddrV4,
+    mut client: tokio::net::TcpStream,
+) -> io::Result<()> {
+    if !destination.ip().is_private() || destination.port() == 0 {
+        return Err(io::Error::other("expected a private container address"));
+    }
+    let mut cmd = exec_command(
+        distro,
+        "/usr/bin/nc",
+        &[destination.ip().to_string(), destination.port().to_string()],
+    );
+    cmd.stdin(Stdio::piped()).stderr(Stdio::null());
+    let mut job = spawn(&mut cmd, WslAction::Exec).map_err(io::Error::other)?;
+    let input = job
+        .child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing nc stdin"))?;
+    let output = job
+        .child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing nc stdout"))?;
+    let mut stream = tokio::io::join(output, input);
+    tokio::io::copy_bidirectional(&mut client, &mut stream).await?;
+    Ok(())
+}
+
 pub async fn exec<S: AsRef<OsStr>>(
     distro: &DistroName,
     program: &str,
