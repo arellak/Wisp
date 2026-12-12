@@ -61,12 +61,34 @@ scenario variables unset.
   The offline case checks parallel pings, Windows bind paths, stdin, log cancellation,
   exec, TTY output, a relative Compose mount and the BuildKit host aliases.
   Set `WISP_TEST_OFFLINE_TRANSFER=1` to also build a 512 MiB image, save it,
-  remove it and verify that the reloaded image has the original ID. The private
-  network can check alias mappings but cannot reach the Windows HTTP server.
+  remove it and verify that the reloaded image has the original ID. Both 512 MiB
+  cases also compare [dockerd's PID and process start ticks](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+  before and after the workload to detect a restart between successful API calls.
+  The private network can check alias mappings but cannot reach the Windows
+  HTTP server.
   The full integration suite still requires
   a networked test host and ignores the offline override.
 - For the GUI, include the terminal tools below in the root filesystem.
   Leave `WISP_TEST_TTY_IMAGE` unset and run the same GUI command as below.
+
+### Interpreting BuildKit health messages
+
+The pinned Moby 29.10.2 embeds BuildKit v0.35.2. Its
+[session monitor](https://github.com/moby/buildkit/blob/v0.35.2/session/grpc.go)
+checks each build connection every five seconds by default. After a client
+disconnects, gRPC may try to reopen that single-use connection. Two consecutive
+failed checks close the session. The daemon log preserves the warning and
+error levels and identifies this case as a BuildKit session failure.
+
+On Windows 11 x64 with WSL 3.0.5.0, a short offline Alpine build reproduced
+the messages without a save or load. Closing a separate upgraded `/session`
+connection directly on the guest's Docker socket reproduced the same warning
+and error five seconds apart. The daemon PID and start ticks were unchanged
+and `docker ps` still worked after each case. See [GH-32](https://github.com/arellak/Wisp/issues/32).
+
+Check the build exit code, restored image ID and daemon identity. A failed
+build, a changed identity or an unresponsive API still needs investigation
+even if the log also reports a session disconnect.
 
 ## Windows console relay (GH-89)
 

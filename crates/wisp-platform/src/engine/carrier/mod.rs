@@ -668,9 +668,36 @@ fn log_health(health: &Health) {
     );
 }
 
+// BuildKit's gRPC session monitor can close a single build session while dockerd
+// keeps serving (GH-32). Only emit fixed descriptions, never raw build fields.
+fn log_message(line: &LogLine) -> &str {
+    if line.source != wisp_agent_proto::LogSource::Dockerd {
+        return &line.message;
+    }
+    let Some(error) = line.fields.get("error") else {
+        return &line.message;
+    };
+    let redial = error.contains("Error while dialing: only one connection allowed");
+    match line.message.as_str() {
+        "healthcheck failed fatally"
+            if error.starts_with("session healthcheck failed fatally:") =>
+        {
+            if redial {
+                "BuildKit session healthcheck failed fatally (single-use connection cannot be reopened)"
+            } else {
+                "BuildKit session healthcheck failed fatally"
+            }
+        }
+        "healthcheck failed" if redial => {
+            "BuildKit session healthcheck failed (single-use connection cannot be reopened)"
+        }
+        _ => &line.message,
+    }
+}
+
 fn log_line(line: &LogLine) {
     let source = line.source.as_str();
-    let message = &line.message;
+    let message = log_message(line);
     match line.level {
         LogLevel::Error => error!(target: "wisp_agent", source, "{message}"),
         LogLevel::Warn => warn!(target: "wisp_agent", source, "{message}"),
