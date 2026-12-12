@@ -434,7 +434,71 @@ async fn the_host_gateway_comes_from_the_hello_only_when_asked_for() {
             panic!("expected config");
         };
         assert_eq!(config.engine.host_gateway, expected);
+        assert!(!config.watch_network, "NAT or disabled host gateway");
     }
+}
+
+#[tokio::test]
+async fn network_events_reach_an_existing_control_handle() {
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    let HostMessage::Config(mut config) = agent.message().await else {
+        panic!("expected config");
+    };
+    // Simulate a mirrored address without depending on the test machine's interfaces.
+    let started = link.started.as_mut().unwrap();
+    config.engine.host_gateway = Some(Ipv4Addr::new(192, 0, 2, 77).into());
+    started.gateway = GatewayUpdates::new(&started.hello, &config.engine);
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    let control = link.control().unwrap();
+    assert_eq!(control.host_gateway(), HostGateway::Configured);
+    let mut changes = link.running.as_ref().unwrap().gateway.clone().unwrap();
+    agent
+        .send(&AgentMessage::Event(
+            Event::Network(GuestNetwork::default()),
+        ))
+        .await;
+    timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
+    assert_eq!(control.host_gateway(), HostGateway::Unavailable);
+}
+
+#[test]
+fn mirrored_gateway_ignores_routers_and_tracks_only_shared_addresses() {
+    let AgentMessage::Hello(mut hello) = hello(1) else {
+        unreachable!()
+    };
+    let initial = Ipv4Addr::new(192, 0, 2, 77);
+    let next = Ipv4Addr::new(192, 0, 2, 78);
+    let router = Ipv4Addr::new(192, 0, 2, 1);
+    let mut engine = EngineSettings {
+        host_gateway: Some(initial.into()),
+        ..Default::default()
+    };
+    let updates = GatewayUpdates::new(&hello, &engine).unwrap();
+    let rx = updates.latest.subscribe();
+    assert_eq!(*rx.borrow(), HostGateway::Configured);
+    let mut network = GuestNetwork {
+        default_gateway: Some(router),
+        addresses: vec![Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST, router, next],
+    };
+    updates.update(&network, |ip| ip == router);
+    assert_eq!(*rx.borrow(), HostGateway::Unavailable);
+    updates.update(&network, |_| true);
+    assert_eq!(*rx.borrow(), HostGateway::Updated(next));
+    network.addresses = vec![initial];
+    updates.update(&network, |ip| ip == initial);
+    assert_eq!(*rx.borrow(), HostGateway::Configured);
+
+    hello.protocol_version = wisp_agent_proto::METRICS_VERSION;
+    assert!(GatewayUpdates::new(&hello, &engine).is_none());
+    hello.protocol_version = PROTOCOL_VERSION;
+    engine.daemon = engine.daemon.with_host_gateway(Some(next.into()));
+    assert!(GatewayUpdates::new(&hello, &engine).is_none());
 }
 
 #[tokio::test]

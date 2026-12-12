@@ -29,7 +29,7 @@ pub fn host_address(
     network: &GuestNetwork,
     is_host_address: impl Fn(Ipv4Addr) -> bool,
 ) -> Option<HostAddress> {
-    if let Some(&address) = network.addresses.iter().find(|a| is_host_address(**a)) {
+    if let Some(address) = shared_address(network, is_host_address) {
         return Some(HostAddress {
             mode: NetworkingMode::Mirrored,
             address,
@@ -42,6 +42,21 @@ pub fn host_address(
             mode: NetworkingMode::Nat,
             address,
         })
+}
+
+/// Once mirrored mode is known, losing the shared address must never select the LAN router.
+pub(crate) fn shared_address(
+    network: &GuestNetwork,
+    is_host_address: impl Fn(Ipv4Addr) -> bool,
+) -> Option<Ipv4Addr> {
+    network.addresses.iter().copied().find(|a| {
+        !a.is_unspecified()
+            && !a.is_loopback()
+            && !a.is_multicast()
+            && !a.is_broadcast()
+            && network.default_gateway != Some(*a)
+            && is_host_address(*a)
+    })
 }
 
 /// A socket binds only to an address of one of the host's own interfaces.
