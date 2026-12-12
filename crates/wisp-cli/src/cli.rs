@@ -130,6 +130,15 @@ impl LogsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ContextCommand {
+    /// Verify a separately managed Windows engine without switching Docker's current context
+    Windows {
+        /// A dedicated local pipe name, without a path
+        #[arg(long)]
+        pipe: String,
+        /// Create the wisp-windows context after verification
+        #[arg(long)]
+        save: bool,
+    },
     /// Make docker use a context; without a name, Wisp's `wisp` context
     Use {
         #[arg(default_value = wisp_engine::context::WISP_CONTEXT)]

@@ -30,7 +30,7 @@ pub use installed::{
 };
 pub use meta::{
     ContextMeta, ContextMetadata, DockerEndpoint, Endpoints, EnsureOutcome, META_FILE, context_id,
-    meta_path,
+    meta_path, register_windows_context,
 };
 pub use plugins::{
     BundledPlugin, DEFAULT_PROBE_TIMEOUT, KeptPlugin, MetadataProbe, PluginDir, PluginDirKind,

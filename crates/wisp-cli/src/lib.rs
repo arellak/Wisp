@@ -14,6 +14,7 @@ pub mod session;
 pub mod stats;
 pub mod status;
 pub mod uninstall;
+mod windows_context;
 
 pub use wisp_doctor::docker_api;
 
@@ -45,6 +46,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Diag(args) => diag::run(&session, args.json).await?,
         Command::Context(ContextCommand::Use { name }) => context::use_context(&name)?,
         Command::Context(ContextCommand::Show(args)) => context::show(args.json)?,
+        Command::Context(ContextCommand::Windows { pipe, save }) => {
+            windows_context::run(&session.docker_pipe, &pipe, save).await?;
+        }
         Command::Context(ContextCommand::Plugins) => context::plugins(&session.paths)?,
         Command::Config(ConfigCommand::Get { key, json }) => {
             config::run_get(&session, key.as_deref(), json).await?;
