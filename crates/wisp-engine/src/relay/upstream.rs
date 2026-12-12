@@ -72,6 +72,7 @@ pub struct EngineUpstream<H> {
     engine: Arc<H>,
     policy: PolicySource,
     start: Mutex<Option<watch::Receiver<StartOutcome>>>,
+    slow_start: watch::Sender<bool>,
     record: Arc<StartRecord>,
 }
 
@@ -81,6 +82,7 @@ impl<H: EngineHost> EngineUpstream<H> {
             engine,
             policy: Arc::new(policy),
             start: Mutex::new(None),
+            slow_start: watch::Sender::new(false),
             record: Arc::default(),
         }
     }
@@ -88,6 +90,11 @@ impl<H: EngineHost> EngineUpstream<H> {
     /// The client that started the running engine, if one did.
     pub fn starts(&self) -> Arc<StartRecord> {
         self.record.clone()
+    }
+
+    /// True while a client-initiated start has been pending for over a second.
+    pub fn slow_start(&self) -> watch::Receiver<bool> {
+        self.slow_start.subscribe()
     }
 
     /// Joins the start in progress or begins one, then also returns when it began. The start
@@ -98,7 +105,8 @@ impl<H: EngineHost> EngineUpstream<H> {
             return (running.clone(), None);
         }
         let (outcome, done) = watch::channel(None);
-        if self.engine.state() == EngineState::Starting {
+        let joining = self.engine.state() == EngineState::Starting;
+        if joining {
             debug!("a Docker API client waits for the engine start in progress");
         } else {
             tokio::spawn(attribute(
@@ -109,9 +117,22 @@ impl<H: EngineHost> EngineUpstream<H> {
             ));
         }
         let engine = self.engine.clone();
+        let slow_start = self.slow_start.clone();
         tokio::spawn(async move {
-            let result = engine.start().await.map_err(Arc::new);
-            outcome.send_replace(Some(result));
+            // Time the shared start once, even if the first client disconnects.
+            let start = engine.start();
+            tokio::pin!(start);
+            let result = tokio::select! {
+                biased;
+                result = &mut start => result,
+                () = tokio::time::sleep(Duration::from_secs(1)), if !joining => {
+                    slow_start.send_replace(true);
+                    let result = start.await;
+                    slow_start.send_replace(false);
+                    result
+                }
+            };
+            outcome.send_replace(Some(result.map_err(Arc::new)));
         });
         *start = Some(done.clone());
         (done, Some(Instant::now()))
@@ -323,6 +344,7 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Outcome {
         Up,
+        Fast,
         Fail,
         Hang,
     }
@@ -361,9 +383,11 @@ mod tests {
         async fn start(&self) -> Result<(), HostError> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             self.state.send_replace(EngineState::Starting);
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            if self.outcome != Outcome::Fast {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             match self.outcome {
-                Outcome::Up => {
+                Outcome::Up | Outcome::Fast => {
                     *self.transport.lock().unwrap() = Some(Arc::new(DuplexTransport));
                     self.state.send_replace(EngineState::Running);
                     Ok(())
@@ -405,6 +429,37 @@ mod tests {
             results.push(client.await.unwrap());
         }
         results
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_slow_notice_spans_the_shared_start_even_if_the_first_client_leaves() {
+        let engine = SlowEngine::new(Outcome::Up);
+        let upstream = EngineUpstream::new(engine.clone(), || policy(true));
+        let mut slow = upstream.slow_start();
+        drop(upstream.join_start(&cause()));
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(!slow.has_changed().unwrap());
+        let (mut done, began) = upstream.join_start(&cause());
+        assert!(began.is_none());
+        tokio::time::timeout(Duration::from_millis(200), slow.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(*slow.borrow_and_update());
+        assert_eq!(engine.state(), EngineState::Starting);
+        done.wait_for(Option::is_some).await.unwrap();
+        assert!(slow.has_changed().unwrap());
+        assert!(!*slow.borrow_and_update());
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fast_start_never_announces_itself() {
+        let upstream = EngineUpstream::new(SlowEngine::new(Outcome::Fast), || policy(true));
+        let slow = upstream.slow_start();
+        upstream.connect().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!slow.has_changed().unwrap());
     }
 
     #[tokio::test(start_paused = true)]
@@ -513,7 +568,9 @@ mod tests {
         let engine = SlowEngine::new(Outcome::Up);
         engine.state.send_replace(EngineState::Starting);
         let upstream = EngineUpstream::new(engine.clone(), || policy(true));
+        let slow = upstream.slow_start();
         upstream.connect_for(&cause()).await.unwrap();
+        assert!(!slow.has_changed().unwrap());
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(upstream.starts().last(), None);
     }

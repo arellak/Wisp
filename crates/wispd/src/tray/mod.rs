@@ -86,6 +86,7 @@ pub struct TraySources {
     pub idle_stops: watch::Receiver<u64>,
     pub memory: watch::Receiver<Option<EngineMemory>>,
     pub lazy_start: watch::Receiver<Option<LazyStart>>,
+    pub slow_start: watch::Receiver<bool>,
     /// The `oom` topic of the IPC event bus.
     pub oom: broadcast::Receiver<Event>,
     pub update: watch::Receiver<UpdateState>,
@@ -177,6 +178,16 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
         self.memory = memory;
         self.redraw();
+    }
+
+    fn on_slow_start(&self, pending: bool) {
+        if pending && self.engine.state() == EngineState::Starting && self.settings().enabled {
+            self.shell.notify(Notice {
+                level: NoticeLevel::Info,
+                title: "Starting Wisp engine…".to_owned(),
+                body: "A Docker request is waiting for the engine.".to_owned(),
+            });
+        }
     }
 
     pub fn on_lazy_start(&mut self, start: Option<&LazyStart>) {
@@ -390,6 +401,10 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                 Ok(()) = sources.memory.changed() => {
                     let memory = *sources.memory.borrow_and_update();
                     self.on_memory(memory);
+                }
+                Ok(()) = sources.slow_start.changed() => {
+                    let pending = *sources.slow_start.borrow_and_update();
+                    self.on_slow_start(pending);
                 }
                 Ok(()) = sources.lazy_start.changed() => {
                     let start = sources.lazy_start.borrow_and_update().clone();
@@ -786,6 +801,7 @@ mod tests {
             idle_stops: watch::channel(0).1,
             memory: watch::channel(None).1,
             lazy_start: watch::channel(None).1,
+            slow_start: watch::channel(false).1,
             oom: bus.subscribe(wisp_ipc::Topic::Oom),
             update: watch::channel(UpdateState {
                 current: "0.1.0".to_owned(),
@@ -794,6 +810,25 @@ mod tests {
                 phase: UpdatePhase::Idle,
             })
             .1,
+        }
+    }
+
+    #[test]
+    fn the_tray_only_announces_pending_lazy_starts_with_notifications_enabled() {
+        for (state, enabled, expected) in [
+            (EngineState::Starting, true, 1),
+            (EngineState::Starting, false, 0),
+            (EngineState::Stopped, true, 0),
+        ] {
+            let h = harness(state, yes);
+            h.config.send_modify(|c| c.general.notifications = enabled);
+            h.controller.on_slow_start(true);
+            h.controller.on_slow_start(false);
+            let notices = h.shell.notices.lock().unwrap();
+            assert_eq!(notices.len(), expected);
+            if expected == 1 {
+                assert_eq!(notices[0].title, "Starting Wisp engine…");
+            }
         }
     }
 

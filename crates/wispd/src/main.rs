@@ -395,6 +395,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         move || docker::start_policy(&config.borrow())
     });
     let lazy_starts = upstream.starts();
+    let slow_start = upstream.slow_start();
     let host_names = HostNamesRewriter::new({
         let config = config.subscribe();
         move || config.borrow().docker.inject_host_docker_internal
@@ -512,6 +513,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             idle_stops,
             memory: resource_state.engine_memory(),
             lazy_start: lazy_starts.subscribe(),
+            slow_start,
             oom: events.subscribe(Topic::Oom),
             update: updates.subscribe(),
         },
