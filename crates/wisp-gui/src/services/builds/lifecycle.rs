@@ -114,6 +114,12 @@ impl<R: ProcessRunner> Buildx<R> {
         selected: Option<&std::ffi::OsStr>,
     ) -> Result<String, String> {
         validate_name(name)?;
+        if action == BuilderAction::Remove && self.builder.eq_ignore_ascii_case(name) {
+            return Err(
+                "This builder is selected in Wisp. Choose another in Builds → Builder before removing it."
+                    .into(),
+            );
+        }
         let instance = metadata(&root.join("instances").join(name)).await?;
         let (args, message) = if action == BuilderAction::Create {
             if instance.is_some() {
@@ -147,9 +153,7 @@ impl<R: ProcessRunner> Buildx<R> {
                 ensure_unselected(root, name).await?;
                 (
                     vec!["rm", "--keep-state", "--", name],
-                    format!(
-                        "Removed {name}. BuildKit state retained. If selected in Wisp, choose another builder before refreshing.",
-                    ),
+                    format!("Removed {name}. BuildKit state retained."),
                 )
             }
         };
@@ -233,6 +237,31 @@ mod tests {
                 "rm --keep-state -- wisp-dev",
             ],
         );
+    }
+
+    #[tokio::test]
+    async fn removing_the_wisp_selection_requires_an_explicit_builder_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("instances")).await.unwrap();
+        fs::write(root.join("instances/wisp-dev"), GROUP)
+            .await
+            .unwrap();
+        let mut bx = client(root);
+        for selected in ["wisp-dev", "WISP-DEV"] {
+            bx.select(selected).unwrap();
+            let refusal = bx
+                .manage_at(root, BuilderAction::Remove, "wisp-dev", None)
+                .await;
+            assert!(refusal.unwrap_err().contains("selected in Wisp"));
+            assert_eq!(bx.builder, selected);
+            assert!(bx.runner.0.borrow().is_empty());
+        }
+        bx.select("default").unwrap();
+        bx.manage_at(root, BuilderAction::Remove, "wisp-dev", None)
+            .await
+            .unwrap();
+        assert_eq!(*bx.runner.0.borrow(), ["rm --keep-state -- wisp-dev"]);
     }
 
     #[tokio::test]
