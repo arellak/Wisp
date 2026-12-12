@@ -56,11 +56,11 @@ Every message is one frame: a `u32` little-endian length, then that many bytes o
 The client's first message is `hello`. The server answers `hello_ack`, or an `error` and closes the connection.
 
 ```json
-{"type":"hello","protocol_version":{"major":1,"minor":9},"client":{"name":"wisp-cli","version":"0.1.0"}}
-{"type":"hello_ack","protocol_version":{"major":1,"minor":9},"server":{"name":"wispd","version":"0.1.0"}}
+{"type":"hello","protocol_version":{"major":1,"minor":10},"client":{"name":"wisp-cli","version":"0.1.0"}}
+{"type":"hello_ack","protocol_version":{"major":1,"minor":10},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.9. Version 1.9 adds `set_config_with_telemetry` for explicit changes to the performance reporting preference. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.10. Version 1.10 adds `set_config_with_telemetry` for explicit changes to the performance reporting preference. Version 1.9 adds optional `reboot_required` to `UpdateState`. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -115,7 +115,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `set_config_with_telemetry` | `Config` | `"ok"` after the same validation and save. Requires an explicit `general.telemetry` boolean. Only use when the user changes that preference. |
 | `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
 | `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":9}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":10}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
@@ -252,7 +252,7 @@ A client older than 1.2 sends `{"name":"show_gui"}` without `params`; wispd read
  "phase":{"status":"available","version":"0.2.0","notes":"…","size":48213504,"min_distro_version":"0.1.0"}}
 ```
 
-`checked_at` is the last successful check in Unix seconds, absent before the first. `phase.status` is one of:
+`checked_at` is the last successful check in Unix seconds, absent before the first. `reboot_required` is the version of the last install when msiexec finished it but Windows needs a restart to replace files that were in use (exit code 3010 or 1641); absent otherwise (since 1.9). The tray shows a notification for it. `phase.status` is one of:
 
 - `disabled` with `reason`: this wispd does not update itself (a test instance, a build with the placeholder key, a copy outside `%LOCALAPPDATA%\Wisp\bin`), or `updates.check` is off; `check_update` still works in the second case
 - `idle`, `checking`, `downloading` with `version`

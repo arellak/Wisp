@@ -248,7 +248,8 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
         } else if state == EngineState::Running && running_engine == RunningEngine::Keep {
             return Err(DiskServiceError::WouldStopEngine);
         } else {
-            self.compact_stopped(state == EngineState::Running).await?;
+            self.compact_stopped(state == EngineState::Running, running_engine)
+                .await?;
             CompactMethod::WslCompact
         };
         let after = self.installed_vhdx().await?;
@@ -295,8 +296,13 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
     }
 
     /// The whole stop, compaction and start runs under the engine's operation lock, so a client
-    /// that starts the engine meanwhile waits for the compaction (GH-90).
-    async fn compact_stopped(&self, running: bool) -> Result<(), DiskServiceError> {
+    /// that starts the engine meanwhile waits for the compaction (GH-90). `RunningEngine::Keep`
+    /// is checked again under that lock: a lazy start may have come first (GH-198).
+    async fn compact_stopped(
+        &self,
+        running: bool,
+        running_engine: RunningEngine,
+    ) -> Result<(), DiskServiceError> {
         if running {
             if let Err(e) = self.trim_running().await {
                 warn!(error = %e, "cannot trim before the compaction");
@@ -306,8 +312,11 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
         let disk = self.disk.clone();
         let outcome = self
             .engine
-            .with_stopped(async move { disk.compact().await })
-            .await??;
+            .with_stopped(running_engine == RunningEngine::Stop, async move {
+                disk.compact().await
+            })
+            .await?
+            .ok_or(DiskServiceError::WouldStopEngine)??;
         info!(?outcome, "sparse mode after the compaction");
         Ok(())
     }

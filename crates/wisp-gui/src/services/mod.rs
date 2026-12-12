@@ -13,7 +13,7 @@ pub mod troubleshoot;
 
 pub use daemon::DaemonLauncher;
 pub use ipc::{
-    Command, DiskAction, EngineAction, IpcOptions, MetricsUpdate, SettingsRequest, SettingsUpdate,
-    Sink, Update, UpdateCommand,
+    Command, ConfigChange, DiskAction, EngineAction, IpcOptions, MetricsUpdate, SettingsRequest,
+    SettingsUpdate, Sink, Update, UpdateCommand,
 };
 pub use troubleshoot::{TroubleshootCommand, TroubleshootUpdate};

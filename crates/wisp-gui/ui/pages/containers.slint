@@ -1,11 +1,13 @@
 import { ListView } from "std-widgets.slint";
-import { ButtonKind, ColumnDef, ContainerOp, ContainerRow, ContainerSelection, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
-import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { Theme } from "../theme.slint";
+import { ColumnDef, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
 import { ContainerCells, ContainerGroupCells } from "../components/container-cells.slint";
+import { ContainerRowMenu } from "../components/container-row-menu.slint";
 import { ContainerToolbar } from "../components/container-toolbar.slint";
 import { ContainersEmptyState } from "../components/containers-empty.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
+import { RemoveContainerDialog } from "../components/remove-container-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
@@ -27,18 +29,19 @@ export component ContainersPage inherits Rectangle {
     callback open-link(url: string);
     callback start-engine();
     callback show-images();
-    callback open-detail();
+    callback open-detail(tab: DetailTab);
+    callback open-row(index: int, tab: DetailTab);
 
     property <[ColumnDef]> columns: [
-        { title: "Name", width: 230px, sortable: true },
-        { title: "Image", width: 210px, sortable: true },
-        { title: "State", width: 150px, sortable: true },
-        { title: "Ports", width: 170px, sortable: true },
-        { title: "Created", width: 140px, sortable: true },
+        { title: "Name", width: 220px, sortable: true },
+        { title: "Image", width: 190px, sortable: true },
+        { title: "State", width: 140px, sortable: true },
+        { title: "Ports", width: 160px, sortable: true },
+        { title: "Created", width: 130px, sortable: true },
+        { title: "", width: 48px, sortable: false },
     ];
     property <int> cursor: -1;
     property <bool> confirm-remove;
-    property <bool> remove-volumes;
 
     ResourcePage {
         title: "Containers";
@@ -58,6 +61,9 @@ export component ContainersPage inherits Rectangle {
             }
             remove => {
                 root.confirm-remove = true;
+            }
+            open(tab) => {
+                root.open-detail(tab);
             }
             filter-changed(filter) => {
                 root.filter-changed(filter);
@@ -98,40 +104,56 @@ export component ContainersPage inherits Rectangle {
                         root.cursor = root.key-pressed(key, shift);
                         if root.cursor >= 0 {
                             list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
-                            if key == ListKey.activate {
-                                root.open-detail();
+                            if key == ListKey.activate && !root.rows[root.cursor].group {
+                                root.open-row(root.cursor, DetailTab.first);
                             }
                         }
                     }
                 }
 
                 list := ListView {
-                    for row[i] in root.rows: DataTableRow {
-                        index: i;
-                        selected: row.selected;
-                        focused: i == root.cursor && keys.has-focus;
-                        header: row.group;
-                        label: row.group ? "Compose project " + row.name + ", " + row.state : row.name + ", " + row.state;
-                        clicked(index, ctrl, shift) => {
+                    for row[i] in root.rows: ContainerRowMenu {
+                        height: Theme.table-row-height;
+                        group: row.group;
+                        open(tab) => {
                             keys.focus();
-                            root.cursor = index;
-                            root.row-clicked(index, ctrl, shift);
+                            root.cursor = i;
+                            root.open-row(i, tab);
                         }
-                        double-clicked(index) => {
-                            if !row.group {
-                                root.open-detail();
+
+                        DataTableRow {
+                            width: parent.width;
+                            height: parent.height;
+                            index: i;
+                            selected: row.selected;
+                            focused: i == root.cursor && keys.has-focus;
+                            header: row.group;
+                            label: row.group ? "Compose project " + row.name + ", " + row.state : row.name + ", " + row.state;
+                            clicked(index, ctrl, shift) => {
+                                keys.focus();
+                                root.cursor = index;
+                                root.row-clicked(index, ctrl, shift);
                             }
-                        }
-                        if row.group: ContainerGroupCells {
-                            item: row;
-                            columns: root.columns;
-                        }
-                        if !row.group: ContainerCells {
-                            item: row;
-                            columns: root.columns;
-                            indent: root.filter.grouped && row.nested;
-                            open-link(url) => {
-                                root.open-link(url);
+                            double-clicked(index) => {
+                                root.open-row(index, DetailTab.first);
+                            }
+                            if row.group: ContainerGroupCells {
+                                item: row;
+                                columns: root.columns;
+                                logs => {
+                                    root.open-row(i, DetailTab.logs);
+                                }
+                            }
+                            if !row.group: ContainerCells {
+                                item: row;
+                                columns: root.columns;
+                                indent: root.filter.grouped && row.nested;
+                                open-link(url) => {
+                                    root.open-link(url);
+                                }
+                                logs => {
+                                    root.open-row(i, DetailTab.logs);
+                                }
                             }
                         }
                     }
@@ -140,21 +162,14 @@ export component ContainersPage inherits Rectangle {
         }
     }
 
-    if root.confirm-remove: ConfirmDialog {
+    if root.confirm-remove: RemoveContainerDialog {
         width: parent.width;
         height: parent.height;
         title: root.selection.count == 1 ? "Delete " + root.selection.names + "?" : "Delete " + root.selection.count + " containers?";
         message: (root.selection.count == 1 ? "" : root.selection.names + ". ") + "Running containers are stopped first. This cannot be undone.";
-        confirm-text: "Delete";
-        confirm-kind: ButtonKind.danger;
-        option-text: "Also remove anonymous volumes";
-        option-checked <=> root.remove-volumes;
-        init => {
-            self.focus();
-        }
-        confirmed => {
+        remove(volumes) => {
             root.confirm-remove = false;
-            root.remove(root.remove-volumes);
+            root.remove(volumes);
         }
         cancelled => {
             root.confirm-remove = false;

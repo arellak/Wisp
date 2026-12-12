@@ -1,0 +1,74 @@
+import { Theme, StatusTone } from "../theme.slint";
+import { PullTarget } from "../types.slint";
+import { PullFlow } from "../globals/pull-flow.slint";
+import { Notice } from "notice.slint";
+import { TextField } from "text-field.slint";
+
+component PullTargetLine inherits VerticalLayout {
+    in property <PullTarget> target;
+
+    spacing: Theme.space-xs;
+    accessible-role: AccessibleRole.text;
+    accessible-label: "Pulls " + root.target.canonical + (root.target.note != "" ? ". " + root.target.note : "");
+
+    HorizontalLayout {
+        spacing: Theme.space-s;
+        Text {
+            text: "Pulls";
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.target.canonical;
+            color: Theme.fg;
+            font-family: Theme.mono-family;
+            font-size: Theme.mono-size;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+    if root.target.note != "": Text {
+        text: root.target.note;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component PullInput inherits VerticalLayout {
+    in property <bool> engine-running;
+    out property <PullTarget> target: PullFlow.preview(PullFlow.draft);
+    callback submit();
+
+    spacing: Theme.space-m;
+
+    TextField {
+        label: "Image";
+        placeholder: "nginx:1.27, a docker run command or a Docker Hub link";
+        mono: true;
+        text <=> PullFlow.draft;
+        error: root.target.error;
+        hint: PullFlow.origin != "" ? PullFlow.origin : "Paste a name, a docker pull or docker run command, or a link to the image.";
+        init => {
+            self.focus();
+        }
+        edited(text) => {
+            PullFlow.origin = "";
+        }
+        accepted => {
+            root.submit();
+        }
+    }
+    if root.target.valid: PullTargetLine {
+        target: root.target;
+    }
+    if !root.engine-running: Notice {
+        text: "The engine is not running. Pulling starts it first.";
+        tone: StatusTone.info;
+    }
+}

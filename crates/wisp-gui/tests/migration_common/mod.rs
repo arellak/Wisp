@@ -8,19 +8,25 @@ pub mod support;
 
 use std::{
     collections::BTreeMap,
-    path::Path,
-    sync::{Arc, Mutex, mpsc},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use support::{EngineState, FakeContainer, FakeFile, FakeImage, FakeMount, FakeVolume};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use wisp_core::Config;
+use wisp_core::{Config, Paths};
 use wisp_gui::services::migration::{
     MigrationCommand, MigrationOptions, MigrationUpdate, SettingsError, WispConfig, run,
 };
+use wisp_ipc::ClientError;
 use wisp_migrate::{Host, desktop::DesktopDirs, stall::STALL_TIMEOUT};
+use wisp_platform::wsl::DistroName;
 
 pub const ANONYMOUS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(60);
@@ -126,7 +132,8 @@ impl Machine {
         MigrationOptions {
             source: source.clone(),
             target: target.clone(),
-            data_dir: root.join("wisp-data"),
+            paths: Paths::under(root.join("wisp-home"), PathBuf::new()),
+            distro: DistroName::new("wisp-test-migration").unwrap(),
             desktop: DesktopDirs {
                 app_data: Some(root.join("Roaming")),
                 local_app_data: Some(root.join("Local")),
@@ -136,6 +143,7 @@ impl Machine {
             },
             docker_config_dir: Some(root.join("docker-config")),
             stall_timeout: STALL_TIMEOUT,
+            free_bytes: wisp_platform::disk::free_bytes,
         }
     }
 
@@ -156,8 +164,9 @@ impl Machine {
     }
 }
 
+/// wispd's config; saving fails while the flag is set.
 #[derive(Clone, Default)]
-pub struct FakeConfig(pub Arc<Mutex<Config>>);
+pub struct FakeConfig(pub Arc<Mutex<Config>>, pub Arc<AtomicBool>);
 
 impl WispConfig for FakeConfig {
     async fn load(&self) -> Result<Config, SettingsError> {
@@ -165,6 +174,12 @@ impl WispConfig for FakeConfig {
     }
 
     async fn save(&self, config: Config) -> Result<(), SettingsError> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(SettingsError::Ipc(ClientError::Unavailable {
+                endpoint: "wisp-test-migration".to_owned(),
+                source: std::io::Error::other("injected save failure"),
+            }));
+        }
         *self.0.lock().unwrap() = config;
         Ok(())
     }

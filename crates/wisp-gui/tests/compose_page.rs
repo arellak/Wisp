@@ -184,7 +184,7 @@ fn compose_projects_actions_and_detail() {
     app.invoke_resource_clicked(ResourceKind::Compose, 1, false, false);
     let selection = state.get_selection();
     assert!(selection.can_up && selection.note.is_empty());
-    state.invoke_open_project();
+    state.invoke_open_project(ui::DetailTab::First);
     let detail = state.get_detail();
     assert!(detail.open);
     assert_eq!(detail.status, "Running (1/2)");

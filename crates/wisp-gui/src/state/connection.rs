@@ -142,12 +142,17 @@ fn offline_status(offline: &Offline) -> Status {
 
 fn online_status(engine: &EngineState) -> Status {
     match engine {
-        EngineState::NotInstalled => Status::new(
-            EnginePhase::NotInstalled,
-            StatusTone::Warning,
-            "Not installed",
-            "The Wisp engine is not installed yet.".to_owned(),
-        ),
+        EngineState::NotInstalled => Status {
+            can_start: true,
+            ..Status::new(
+                EnginePhase::NotInstalled,
+                StatusTone::Warning,
+                "Not installed",
+                "The Wisp engine is not installed yet. Start installs it first, which takes a \
+                 minute or two."
+                    .to_owned(),
+            )
+        },
         EngineState::Stopped => Status {
             can_start: true,
             ..Status::new(
@@ -252,10 +257,12 @@ mod tests {
     }
 
     #[test]
-    fn not_installed_offers_no_start() {
+    fn not_installed_engine_can_start_and_says_it_installs() {
         let status = engine_status(&online(EngineState::NotInstalled));
         assert_eq!(status.phase, EnginePhase::NotInstalled);
-        assert!(!status.can_start);
+        assert!(status.can_start);
+        assert!(!status.can_stop);
+        assert!(status.detail.contains("Start installs it first"));
     }
 
     #[test]

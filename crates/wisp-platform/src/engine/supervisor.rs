@@ -486,16 +486,20 @@ impl<B: Backend> EngineHost for Supervisor<B> {
 
     async fn with_stopped<T: Send>(
         &self,
+        stop_running: bool,
         operation: impl Future<Output = T> + Send,
-    ) -> Result<T, HostError> {
+    ) -> Result<Option<T>, HostError> {
         let mut engine = self.engine.lock().await;
         let was_running = engine.as_ref().is_some_and(RunningEngine::is_alive);
+        if was_running && !stop_running {
+            return Ok(None);
+        }
         self.stop_locked(&mut engine).await?;
         let output = operation.await;
         if was_running {
             self.start_locked(&mut engine).await?;
         }
-        Ok(output)
+        Ok(Some(output))
     }
 }
 
@@ -1204,7 +1208,7 @@ mod tests {
             let fake = fake.clone();
             async move {
                 supervisor
-                    .with_stopped(async move {
+                    .with_stopped(false, async move {
                         fake.call("compact");
                         let _ = finished.await;
                         fake.call("compacted");
@@ -1244,13 +1248,13 @@ mod tests {
         let supervisor = supervisor(&fake);
         supervisor.start().await.unwrap();
         let state = supervisor
-            .with_stopped(async {
+            .with_stopped(true, async {
                 fake.call("compact");
                 supervisor.state()
             })
             .await
             .unwrap();
-        assert_eq!(state, EngineState::Stopped);
+        assert_eq!(state, Some(EngineState::Stopped));
         assert_eq!(supervisor.state(), EngineState::Running);
         assert_eq!(
             fake.calls(),
@@ -1274,10 +1278,26 @@ mod tests {
         let fake = Fake::default();
         let supervisor = supervisor(&fake);
         supervisor
-            .with_stopped(async { fake.call("compact") })
+            .with_stopped(false, async { fake.call("compact") })
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(supervisor.state(), EngineState::Stopped);
         assert_eq!(fake.calls(), ["compact"]);
+    }
+
+    /// GH-198: the engine started between the caller's look at it and the operation lock.
+    #[tokio::test(start_paused = true)]
+    async fn an_operation_that_may_not_stop_the_engine_leaves_a_running_one_alone() {
+        let fake = Fake::default();
+        let supervisor = supervisor(&fake);
+        supervisor.start().await.unwrap();
+        let output = supervisor
+            .with_stopped(false, async { fake.call("compact") })
+            .await
+            .unwrap();
+        assert_eq!(output, None);
+        assert_eq!(supervisor.state(), EngineState::Running);
+        assert_eq!(fake.calls(), ["preflight", "launch", "handshake", "ready"]);
     }
 }

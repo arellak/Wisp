@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { StatusTone } from "../theme.slint";
-import { ColumnDef, ComposeOp, ComposeRow, EngineStatus, ListFilter, ListKey, ProcessPhase, ResourceFeed } from "../types.slint";
+import { ColumnDef, ComposeOp, ComposeRow, DetailTab, EngineStatus, ListFilter, ListKey, ProcessPhase, ResourceFeed } from "../types.slint";
 import { ComposeCells } from "../components/compose-cells.slint";
 import { ComposeDownDialog } from "../components/compose-down-dialog.slint";
 import { ComposeRunDialog } from "../components/compose-run-dialog.slint";
@@ -20,6 +20,7 @@ export component ComposePage inherits Rectangle {
     in property <[ComposeRow]> rows;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
     callback key-pressed(key: ListKey, shift: bool) -> int;
+    in property <string> search;
     callback filter-changed(filter: ListFilter);
     callback start-engine();
 
@@ -30,7 +31,6 @@ export component ComposePage inherits Rectangle {
         { title: "Working directory", width: 300px, sortable: false },
         { title: "Config files", width: 320px, sortable: false },
     ];
-    property <string> search-text;
     property <int> cursor: -1;
     property <bool> confirm-down;
     property <bool> busy: ComposeState.run.phase == ProcessPhase.running;
@@ -39,9 +39,8 @@ export component ComposePage inherits Rectangle {
         title: "Compose";
         subtitle: root.rows.length + (root.rows.length == 1 ? " project" : " projects") + ", grouped by their com.docker.compose labels";
         noun: "Compose projects";
-        search: root.search-text;
+        search: root.search;
         search-edited(text) => {
-            root.search-text = text;
             root.filter-changed({ search: text, show-all: true, grouped: false });
         }
 
@@ -49,8 +48,8 @@ export component ComposePage inherits Rectangle {
             selection: ComposeState.selection;
             engine: root.engine;
             busy: root.busy;
-            open => {
-                ComposeState.open-project();
+            open(tab) => {
+                ComposeState.open-project(tab);
             }
             action(op) => {
                 ComposeState.action(op, false);
@@ -75,7 +74,7 @@ export component ComposePage inherits Rectangle {
             engine: root.engine;
             feed: root.feed;
             count: root.rows.length;
-            filtered: root.search-text != "";
+            filtered: root.search != "";
             columns: root.columns;
             start-engine => {
                 root.start-engine();
@@ -88,7 +87,7 @@ export component ComposePage inherits Rectangle {
                     if root.cursor >= 0 {
                         list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
                         if key == ListKey.activate {
-                            ComposeState.open-project();
+                            ComposeState.open-project(DetailTab.first);
                         }
                     }
                 }
@@ -105,7 +104,7 @@ export component ComposePage inherits Rectangle {
                             root.row-clicked(index, ctrl, shift);
                         }
                         double-clicked => {
-                            ComposeState.open-project();
+                            ComposeState.open-project(DetailTab.first);
                         }
                         ComposeCells {
                             item: row;

@@ -2,7 +2,6 @@ import { Theme, StatusTone } from "../theme.slint";
 import { ButtonKind, ContainerDetail, ContainerOp, DetailStatus, EngineStatus, JsonRow, LogLine, LogOptions, LogSearch, StatTile } from "../types.slint";
 import { Button } from "../components/button.slint";
 import { Card } from "../components/card.slint";
-import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { ContainerDetailHeader } from "../components/container-detail-header.slint";
 import { EmptyState } from "../components/empty-state.slint";
 import { EnvList } from "../components/env-list.slint";
@@ -14,6 +13,7 @@ import { LogView } from "../components/log-view.slint";
 import { MountList } from "../components/mount-list.slint";
 import { Notice } from "../components/notice.slint";
 import { PortList } from "../components/port-list.slint";
+import { RemoveContainerDialog } from "../components/remove-container-dialog.slint";
 import { Spinner } from "../components/spinner.slint";
 import { StatCard } from "../components/stat-card.slint";
 import { Terminal } from "../components/terminal.slint";
@@ -46,7 +46,6 @@ export component ContainerDetailPage inherits Rectangle {
     callback open-link(url: string);
 
     property <bool> confirm-remove;
-    property <bool> remove-volumes;
     property <bool> engine-stopped: root.detail.status == DetailStatus.engine-stopped;
     property <bool> ready: root.detail.status == DetailStatus.ready;
 
@@ -235,21 +234,14 @@ export component ContainerDetailPage inherits Rectangle {
         }
     }
 
-    if root.confirm-remove: ConfirmDialog {
+    if root.confirm-remove: RemoveContainerDialog {
         width: parent.width;
         height: parent.height;
         title: "Delete " + root.detail.name + "?";
         message: "A running container is stopped first. This cannot be undone.";
-        confirm-text: "Delete";
-        confirm-kind: ButtonKind.danger;
-        option-text: "Also remove anonymous volumes";
-        option-checked <=> root.remove-volumes;
-        init => {
-            self.focus();
-        }
-        confirmed => {
+        remove(volumes) => {
             root.confirm-remove = false;
-            root.remove(root.remove-volumes);
+            root.remove(volumes);
         }
         cancelled => {
             root.confirm-remove = false;

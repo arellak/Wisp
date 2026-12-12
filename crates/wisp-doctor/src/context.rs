@@ -42,6 +42,8 @@ pub struct ContextReport {
     pub source: Source,
     pub host: Option<String>,
     pub is_wisp: bool,
+    #[serde(skip)]
+    pub changed_from_wisp: bool,
     pub wisp_context_host: Option<String>,
     pub config_dir: PathBuf,
 }
@@ -63,6 +65,7 @@ impl ContextReport {
             source: list.effective.source.into(),
             host,
             is_wisp: list.effective.is_wisp(),
+            changed_from_wisp: list.changed_from_wisp,
             wisp_context_host: host_of(WISP_CONTEXT),
             config_dir,
         }

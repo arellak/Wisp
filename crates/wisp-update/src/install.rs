@@ -239,8 +239,11 @@ impl InstallPlan {
         result
     }
 
+    /// The first failure ends the plan; otherwise a step that needs a restart of Windows makes
+    /// the whole plan need one.
     fn run_steps(&self, runner: &dyn Runner) -> InstallOutcome {
         let mut removed = false;
+        let mut reboot = false;
         for (index, step) in self.steps.iter().enumerate() {
             let outcome = self.run_step(runner, step, index);
             if !outcome.installed() {
@@ -251,9 +254,14 @@ impl InstallPlan {
                 }
                 return outcome;
             }
+            reboot |= outcome == InstallOutcome::RebootRequired;
             removed |= matches!(step, InstallStep::Remove { .. });
         }
-        InstallOutcome::Succeeded
+        if reboot {
+            InstallOutcome::RebootRequired
+        } else {
+            InstallOutcome::Succeeded
+        }
     }
 
     fn run_step(&self, runner: &dyn Runner, step: &InstallStep, index: usize) -> InstallOutcome {
@@ -454,6 +462,59 @@ mod tests {
             strings(&commands[2])[..2],
             ["/i".to_owned(), current.display().to_string()],
         );
+    }
+
+    /// GH-190.
+    #[test]
+    fn a_step_that_needs_a_restart_makes_the_plan_need_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (current, _) = package(dir.path(), "Wisp-0.2.0-x64.msi", b"new");
+        let (older, installer) = package(dir.path(), "Wisp-0.1.0-x64.msi", b"old");
+        let install = InstallStep::Install {
+            msi: older,
+            installer,
+            properties: Vec::new(),
+        };
+        let two_steps = vec![InstallStep::Remove { msi: current }, install.clone()];
+        let cases: [(&[i32], Vec<InstallStep>, InstallOutcome); 6] = [
+            (&[0], vec![install.clone()], InstallOutcome::Succeeded),
+            (
+                &[3010],
+                vec![install.clone()],
+                InstallOutcome::RebootRequired,
+            ),
+            (&[1641], vec![install], InstallOutcome::RebootRequired),
+            (
+                &[3010, 0],
+                two_steps.clone(),
+                InstallOutcome::RebootRequired,
+            ),
+            (
+                &[0, 3010],
+                two_steps.clone(),
+                InstallOutcome::RebootRequired,
+            ),
+            (
+                &[3010, 1603],
+                two_steps,
+                InstallOutcome::Failed { exit_code: 1603 },
+            ),
+        ];
+        for (exits, steps, expected) in cases {
+            let plan = plan(dir.path(), steps, None);
+            let runner = FakeRunner::default();
+            runner.exits.borrow_mut().extend(exits.iter().copied());
+            let result = plan.run(&runner);
+            assert_eq!(result.outcome, expected, "{exits:?}");
+            let saved = InstallResult::load(&plan.result).unwrap().unwrap();
+            assert_eq!(saved.outcome, expected, "{exits:?}");
+            assert_eq!(
+                saved.outcome.installed(),
+                expected != InstallOutcome::Failed { exit_code: 1603 },
+            );
+        }
+        let json = serde_json::to_string(&InstallOutcome::RebootRequired).unwrap();
+        assert_eq!(json, r#"{"status":"reboot_required"}"#);
     }
 
     #[test]

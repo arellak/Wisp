@@ -31,7 +31,7 @@ The `wisp` distro (#3) should be tiny, start fast and pin exact engine versions.
   - `data-root=/var/lib/docker`
   - `storage-driver=overlay2`
   - `log-driver=local` with size limits
-  - `firewall-backend=iptables`, Docker's default, so Swarm, `DOCKER-USER` and IPv6 networks work. `firewall-backend = "nftables"` in `[docker.daemon]` saves about 0.35 s per start (#36) at the cost of those features ([config.md](../config.md#firewall-backend))
+  - `firewall-backend=iptables`, Docker's default, so Swarm and `DOCKER-USER` work. `firewall-backend = "nftables"` in `[docker.daemon]` (also a choice in the app's settings) saves about 0.5 s per start (#36, #191) at the cost of those features; wisp-agent enables IPv4 and IPv6 forwarding for it, so IPv6 networks work with both backends ([config.md](../config.md#firewall-backend))
   - `"features": {"containerd-snapshotter": false}` set explicitly: Engine 29 makes the containerd image store the default for new installs, and we keep the classic overlay2 store so images and volumes migrated from Docker Desktop (#57) load unchanged. Revisit with its own ADR.
   - cgroup parent per #38
 - Data lives in the distro's own `ext4.vhdx` at `%LOCALAPPDATA%\Wisp\distro\`.

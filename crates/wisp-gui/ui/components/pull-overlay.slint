@@ -1,0 +1,40 @@
+import { RunForm, RunPreview } from "../types.slint";
+import { PullFlow, PullStage } from "../globals/pull-flow.slint";
+import { PullDialog } from "pull-dialog.slint";
+import { RegistryDialog } from "registry-dialog.slint";
+import { RunDialog } from "run-dialog.slint";
+
+export component PullOverlay inherits Rectangle {
+    in property <bool> engine-running;
+    pure callback preview-run(form: RunForm) -> RunPreview;
+    callback run(form: RunForm);
+
+    if PullFlow.stage == PullStage.pull: PullDialog {
+        width: parent.width;
+        height: parent.height;
+        engine-running: root.engine-running;
+    }
+    if PullFlow.stage == PullStage.login: RegistryDialog {
+        width: parent.width;
+        height: parent.height;
+        registry: PullFlow.state.registry;
+        closed => {
+            PullFlow.stage = PullStage.pull;
+        }
+    }
+    if PullFlow.stage == PullStage.run: RunDialog {
+        width: parent.width;
+        height: parent.height;
+        image: PullFlow.state.pull-name;
+        preview(form) => {
+            return root.preview-run(form);
+        }
+        run(form) => {
+            PullFlow.open = false;
+            root.run(form);
+        }
+        closed => {
+            PullFlow.stage = PullStage.pull;
+        }
+    }
+}

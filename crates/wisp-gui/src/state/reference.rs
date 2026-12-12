@@ -23,17 +23,60 @@ pub struct ImageReference {
     pub digest: Option<String>,
 }
 
+pub const DOCKER_HUB: &str = "docker.io";
+
 impl ImageReference {
-    /// The reference to pull: with a tag, `latest` when none was given, or with the digest.
-    /// Without either, the engine would pull every tag of the repository.
+    /// The reference to pull, in the short form the engine lists it under (`nginx:latest`):
+    /// with a tag, `latest` when none was given, or with the digest. Without either, the engine
+    /// would pull every tag of the repository.
     pub fn pull_name(&self) -> String {
-        match (&self.tag, &self.digest) {
-            (_, Some(digest)) => match &self.tag {
-                Some(tag) => format!("{}:{tag}@{digest}", self.repository),
-                None => format!("{}@{digest}", self.repository),
+        self.with_suffix(&self.familiar())
+    }
+
+    /// The fully qualified reference, as `docker pull` prints it: `docker.io/library/nginx:1.27`.
+    pub fn canonical(&self) -> String {
+        let (domain, path) = self.split();
+        let path = if domain == DOCKER_HUB && !path.contains('/') {
+            format!("library/{path}")
+        } else {
+            path.to_owned()
+        };
+        self.with_suffix(&format!("{domain}/{path}"))
+    }
+
+    /// The registry to log in to for this image.
+    pub fn registry(&self) -> &str {
+        self.split().0
+    }
+
+    /// The repository without `docker.io/` and `library/`, as the engine names Docker Hub images.
+    pub fn familiar(&self) -> String {
+        let (domain, path) = self.split();
+        if domain != DOCKER_HUB {
+            return self.repository.clone();
+        }
+        path.strip_prefix("library/")
+            .filter(|rest| !rest.contains('/'))
+            .unwrap_or(path)
+            .to_owned()
+    }
+
+    fn split(&self) -> (&str, &str) {
+        match self.repository.split_once('/') {
+            Some((first, rest)) if is_domain(first) => match first {
+                "index.docker.io" => (DOCKER_HUB, rest),
+                _ => (first, rest),
             },
-            (Some(tag), None) => format!("{}:{tag}", self.repository),
-            (None, None) => format!("{}:latest", self.repository),
+            _ => (DOCKER_HUB, &self.repository),
+        }
+    }
+
+    fn with_suffix(&self, repository: &str) -> String {
+        match (&self.tag, &self.digest) {
+            (Some(tag), Some(digest)) => format!("{repository}:{tag}@{digest}"),
+            (None, Some(digest)) => format!("{repository}@{digest}"),
+            (Some(tag), None) => format!("{repository}:{tag}"),
+            (None, None) => format!("{repository}:latest"),
         }
     }
 
@@ -118,11 +161,7 @@ fn check_repository(repository: &str) -> Result<(), ReferenceError> {
     let error = || ReferenceError::Repository(repository.to_owned());
     let mut components: Vec<&str> = repository.split('/').collect();
     let first = components.first().copied().unwrap_or_default();
-    let is_domain = components.len() > 1
-        && (first.contains(['.', ':'])
-            || first == "localhost"
-            || first.chars().any(char::is_uppercase));
-    if is_domain {
+    if components.len() > 1 && is_domain(first) {
         let (host, port) = first.split_once(':').unwrap_or((first, ""));
         let host_ok = !host.is_empty()
             && host
@@ -148,6 +187,12 @@ fn check_repository(repository: &str) -> Result<(), ReferenceError> {
     if path_ok { Ok(()) } else { Err(error()) }
 }
 
+/// `splitDockerDomain` of distribution/reference: the first component names a registry when it
+/// has a dot or port, is `localhost`, or has uppercase letters.
+fn is_domain(first: &str) -> bool {
+    first.contains(['.', ':']) || first == "localhost" || first.chars().any(char::is_uppercase)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,7 +202,9 @@ mod tests {
         for (input, pull) in [
             ("nginx", "nginx:latest"),
             (" nginx:1.27 ", "nginx:1.27"),
-            ("library/alpine:3.20", "library/alpine:3.20"),
+            ("library/alpine:3.20", "alpine:3.20"),
+            ("docker.io/library/alpine:3.20", "alpine:3.20"),
+            ("index.docker.io/bitnami/redis", "bitnami/redis:latest"),
             ("localhost:5000/team/app", "localhost:5000/team/app:latest"),
             ("ghcr.io/acme/api:7.5-rc_1", "ghcr.io/acme/api:7.5-rc_1"),
             (
@@ -169,6 +216,7 @@ mod tests {
             assert_eq!(reference.pull_name(), pull, "{input}");
         }
         let tagged = parse("localhost:5000/app").unwrap();
+        assert_eq!(tagged.registry(), "localhost:5000");
         assert_eq!(tagged.repository, "localhost:5000/app");
         assert_eq!(tagged.tag_or_latest(), "latest");
     }
@@ -193,6 +241,67 @@ mod tests {
                 "alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d"
             ),
             Err(ReferenceError::DigestNotAllowed),
+        );
+    }
+
+    #[test]
+    fn names_the_registry_and_the_canonical_reference() {
+        for (input, canonical, registry, familiar) in [
+            (
+                "nginx",
+                "docker.io/library/nginx:latest",
+                "docker.io",
+                "nginx",
+            ),
+            (
+                "bitnami/redis:7.2",
+                "docker.io/bitnami/redis:7.2",
+                "docker.io",
+                "bitnami/redis",
+            ),
+            (
+                "docker.io/library/alpine:3.20",
+                "docker.io/library/alpine:3.20",
+                "docker.io",
+                "alpine",
+            ),
+            (
+                "index.docker.io/library/alpine",
+                "docker.io/library/alpine:latest",
+                "docker.io",
+                "alpine",
+            ),
+            (
+                "ghcr.io/acme/api:1",
+                "ghcr.io/acme/api:1",
+                "ghcr.io",
+                "ghcr.io/acme/api",
+            ),
+            (
+                "localhost:5000/app",
+                "localhost:5000/app:latest",
+                "localhost:5000",
+                "localhost:5000/app",
+            ),
+            (
+                "docker.io/library/a/b",
+                "docker.io/library/a/b:latest",
+                "docker.io",
+                "library/a/b",
+            ),
+        ] {
+            let reference = parse(input).unwrap();
+            assert_eq!(reference.canonical(), canonical, "{input}");
+            assert_eq!(reference.registry(), registry, "{input}");
+            assert_eq!(reference.familiar(), familiar, "{input}");
+        }
+        let pinned = parse(
+            "nginx:1.27@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d",
+        )
+        .unwrap();
+        assert_eq!(
+            pinned.canonical(),
+            "docker.io/library/nginx:1.27@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d",
         );
     }
 }

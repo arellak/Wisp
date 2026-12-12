@@ -24,37 +24,62 @@ const DAEMON_EXE: &str = "wispd";
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 const LAUNCH_POLL: Duration = Duration::from_millis(200);
 
+/// The hidden overrides of a test instance, which a launched wispd or wisp-gui must get too:
+/// without them it would serve the default endpoint, Docker pipe and distro (GH-194).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstanceArgs {
+    pub endpoint: Option<String>,
+    pub docker_pipe: Option<String>,
+    pub distro: Option<String>,
+}
+
+impl InstanceArgs {
+    pub fn to_args(&self) -> Vec<String> {
+        [
+            ("--endpoint", &self.endpoint),
+            ("--docker-pipe", &self.docker_pipe),
+            ("--distro", &self.distro),
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| Some([flag.to_owned(), value.clone()?]))
+        .flatten()
+        .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonLauncher {
     program: PathBuf,
-    endpoint: Option<String>,
+    instance: InstanceArgs,
 }
 
 impl DaemonLauncher {
-    pub fn new(program: PathBuf, endpoint: Option<String>) -> Self {
-        Self { program, endpoint }
+    pub fn new(program: PathBuf, instance: InstanceArgs) -> Self {
+        Self { program, instance }
     }
 
-    pub fn next_to(exe_dir: &Path, endpoint: Option<String>) -> Option<Self> {
+    pub fn next_to(exe_dir: &Path, instance: InstanceArgs) -> Option<Self> {
         let program = exe_dir.join(DAEMON_EXE);
-        program.is_file().then(|| Self::new(program, endpoint))
+        program.is_file().then(|| Self::new(program, instance))
     }
 
     /// The wispd installed next to the running executable.
-    pub fn next_to_current_exe(endpoint: Option<String>) -> Option<Self> {
+    pub fn next_to_current_exe(instance: InstanceArgs) -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
-        Self::next_to(exe.parent()?, endpoint)
+        Self::next_to(exe.parent()?, instance)
     }
 
     pub fn program(&self) -> &Path {
         &self.program
     }
 
+    pub fn args(&self) -> Vec<String> {
+        self.instance.to_args()
+    }
+
     pub fn launch(&self) -> io::Result<()> {
-        let mut args = Vec::new();
-        if let Some(endpoint) = &self.endpoint {
-            args.extend([OsStr::new("--endpoint"), OsStr::new(endpoint)]);
-        }
+        let args = self.args();
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         spawn_detached(&self.program, &args).map(drop)
     }
 }
@@ -187,11 +212,44 @@ mod tests {
     #[test]
     fn finds_the_daemon_next_to_the_app() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(DaemonLauncher::next_to(dir.path(), None), None);
+        assert_eq!(
+            DaemonLauncher::next_to(dir.path(), InstanceArgs::default()),
+            None,
+        );
 
         std::fs::write(dir.path().join(DAEMON_EXE), b"").unwrap();
-        let launcher = DaemonLauncher::next_to(dir.path(), Some("wisp-test-x".to_owned())).unwrap();
+        let launcher = DaemonLauncher::next_to(dir.path(), InstanceArgs::default()).unwrap();
         assert_eq!(launcher.program(), dir.path().join(DAEMON_EXE));
+        assert!(launcher.args().is_empty());
+    }
+
+    /// GH-194.
+    #[test]
+    fn a_launched_daemon_gets_the_whole_instance() {
+        let launcher = DaemonLauncher::new(
+            PathBuf::from("wispd"),
+            InstanceArgs {
+                endpoint: Some("wisp-test-review".to_owned()),
+                docker_pipe: Some("wisp-test-review-docker".to_owned()),
+                distro: Some("wisp-test-review".to_owned()),
+            },
+        );
+        assert_eq!(
+            launcher.args(),
+            [
+                "--endpoint",
+                "wisp-test-review",
+                "--docker-pipe",
+                "wisp-test-review-docker",
+                "--distro",
+                "wisp-test-review",
+            ],
+        );
+        let pipe_only = InstanceArgs {
+            docker_pipe: Some("wisp-test-pipe".to_owned()),
+            ..InstanceArgs::default()
+        };
+        assert_eq!(pipe_only.to_args(), ["--docker-pipe", "wisp-test-pipe"]);
     }
 
     #[tokio::test]
@@ -304,7 +362,10 @@ mod tests {
     async fn a_launcher_that_cannot_spawn_is_reported() {
         let endpoint =
             Endpoint::named(&format!("wisp-test-launch-spawn-{}", std::process::id())).unwrap();
-        let launcher = DaemonLauncher::new(PathBuf::from("does-not-exist-wispd"), None);
+        let launcher = DaemonLauncher::new(
+            PathBuf::from("does-not-exist-wispd"),
+            InstanceArgs::default(),
+        );
         let err = connect_or_launch(
             &endpoint,
             PeerInfo::new("test"),

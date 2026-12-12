@@ -3,6 +3,8 @@
 
 use wisp_core::Config;
 
+use crate::services::ConfigChange;
+
 use super::{
     daemon::DaemonRow,
     field::Field,
@@ -174,7 +176,7 @@ impl SettingsModel {
         self.draft = Draft::from_config(&self.saved);
     }
 
-    fn submit(&mut self, new: Config) -> Option<Config> {
+    fn submit(&mut self, new: Config, rebase: bool) -> Option<ConfigChange> {
         if self.pending.is_some() {
             return None;
         }
@@ -183,39 +185,51 @@ impl SettingsModel {
             old: self.saved.clone(),
             new: new.clone(),
         });
-        Some(new)
+        Some(ConfigChange {
+            base: rebase.then(|| self.saved.clone()),
+            edited: new,
+        })
     }
 
-    /// The config to send to wispd, when the edits are valid and change something.
-    pub fn apply(&mut self) -> Option<Config> {
+    /// What to send to wispd, when the edits are valid and change something. wispd's config
+    /// may have changed since it was read, so only the edited settings are written over it.
+    pub fn apply(&mut self) -> Option<ConfigChange> {
         let (config, errors) = self.check();
         if !errors.is_empty() || config == self.saved {
             return None;
         }
-        self.submit(config)
+        self.submit(config, true)
     }
 
     /// Keep window geometry and the saved telemetry preference across resets.
-    pub fn reset(&mut self) -> Option<Config> {
+    pub fn reset(&mut self) -> Option<ConfigChange> {
         let mut defaults = Config::default();
         defaults.ui.window = self.saved.ui.window;
         defaults.general.telemetry = self.saved.general.telemetry;
-        self.submit(defaults)
+        self.submit(defaults, false)
     }
 
-    /// wispd saved `config`.
-    pub fn applied(&mut self, config: Config) -> &Verdict {
-        let old = self
-            .pending
-            .take()
-            .map_or_else(|| self.saved.clone(), |pending| pending.old);
-        self.applied = Verdict::of(&verdict::changes(&old, &config), self.engine);
-        if self.applied.needs_engine_restart() {
+    /// wispd saved `config`; returns what this save did. Edits made while it was saving stay.
+    pub fn applied(&mut self, config: Config) -> Verdict {
+        let (changes, draft) = match self.pending.take() {
+            Some(pending) => {
+                let submitted = Draft::from_config(&pending.new);
+                let draft = self.draft.rebase(&submitted, &Draft::from_config(&config));
+                (verdict::changes(&pending.old, &pending.new), draft)
+            }
+            None => (
+                verdict::changes(&self.saved, &config),
+                Draft::from_config(&config),
+            ),
+        };
+        let verdict = Verdict::of(&changes, self.engine);
+        if verdict.needs_engine_restart() {
             self.engine.restart_pending = true;
         }
+        self.applied = self.applied.then(&verdict);
         self.saved = config;
-        self.draft = Draft::from_config(&self.saved);
-        &self.applied
+        self.draft = draft;
+        verdict
     }
 
     pub fn rejected(&mut self, message: String) {
@@ -227,7 +241,7 @@ impl SettingsModel {
         self.pending.is_some()
     }
 
-    /// The last apply, until the engine restarts.
+    /// What the applies since the last engine restart still wait for.
     pub fn last_verdict(&self) -> &Verdict {
         &self.applied
     }
@@ -317,9 +331,25 @@ mod tests {
         model.load(remote);
         assert!(!model.draft().telemetry);
         assert_eq!(model.note(Field::Telemetry), None);
-        let config = model.apply().unwrap();
-        assert!(!config.general.telemetry);
-        assert!(!config.general.notifications);
+        let change = model.apply().unwrap();
+        assert!(!change.telemetry_changed());
+        assert!(!change.edited.general.telemetry);
+        assert!(!change.edited.general.notifications);
+    }
+
+    #[test]
+    fn an_explicit_opt_out_survives_rebasing_onto_another_clients_edits() {
+        let mut model = SettingsModel::new(Config::default());
+        model.edit(Edit::Toggle(Field::Telemetry, false));
+        let change = model.apply().unwrap();
+        let mut remote = Config::default();
+        remote.general.notifications = false;
+        let saved = change.onto(&remote);
+        assert!(change.telemetry_changed());
+        assert!(!saved.general.telemetry);
+        assert!(!saved.general.notifications);
+        model.applied(saved);
+        assert!(!model.is_dirty());
     }
 
     #[test]
@@ -336,12 +366,12 @@ mod tests {
         assert!(summary.can_apply);
         assert_eq!(summary.detail, "Needs an engine restart: Transport");
 
-        let sent = model.apply().unwrap();
+        let sent = model.apply().unwrap().edited;
         assert_eq!(sent.engine.transport, EngineTransport::Stdio);
         assert!(model.summary().busy);
         assert_eq!(model.apply(), None, "one apply at a time");
 
-        let verdict = model.applied(sent.clone()).clone();
+        let verdict = model.applied(sent.clone());
         assert_eq!(verdict.now, ["CPU limit"]);
         assert_eq!(verdict.engine_restart, ["Transport"]);
         assert!(model.restart_pending());
@@ -358,6 +388,58 @@ mod tests {
         assert!(!model.restart_pending());
         assert!(model.last_verdict().engine_restart.is_empty());
         assert_eq!(model.note(Field::Daemon), Some(Outcome::NextEngineStart));
+    }
+
+    #[test]
+    fn a_live_save_keeps_the_pending_restart_listed() {
+        let mut model = SettingsModel::new(Config::default());
+        model.engine_active(true);
+        model.edit(Edit::Choice(Field::Transport, 2));
+        let sent = model.apply().unwrap().edited;
+        model.applied(sent);
+        assert_eq!(model.last_verdict().engine_restart, ["Transport"]);
+
+        model.edit(Edit::Toggle(Field::Notifications, false));
+        let sent = model.apply().unwrap().edited;
+        let verdict = model.applied(sent);
+        assert_eq!(verdict.now, ["Notifications"]);
+        assert!(!verdict.needs_engine_restart());
+        assert!(model.restart_pending());
+        assert_eq!(model.last_verdict().engine_restart, ["Transport"]);
+
+        model.engine_active(false);
+        model.engine_active(true);
+        assert!(!model.restart_pending());
+        assert!(model.last_verdict().engine_restart.is_empty());
+    }
+
+    #[test]
+    fn an_apply_writes_only_the_edited_settings_over_a_newer_config() {
+        let mut model = SettingsModel::new(Config::default());
+        model.edit(Edit::Toggle(Field::Notifications, false));
+        let change = model.apply().unwrap();
+        assert_eq!(change.base.as_ref(), Some(&Config::default()));
+
+        let mut cli = Config::default();
+        cli.engine.idle_timeout = std::time::Duration::from_secs(25 * 60);
+        cli.general.telemetry = false;
+        let saved = change.onto(&cli);
+        assert!(!change.telemetry_changed());
+        assert!(!saved.general.telemetry);
+        assert!(!saved.general.notifications);
+        assert_eq!(
+            saved.engine.idle_timeout,
+            std::time::Duration::from_secs(25 * 60),
+        );
+
+        model.edit(text(Field::Cpus, "2"));
+        model.applied(saved.clone());
+        assert_eq!(model.saved(), &saved);
+        assert_eq!(model.draft().idle_timeout, "25m");
+        assert!(!model.draft().telemetry);
+        assert_eq!(model.draft().cpus, "2", "an edit made while saving stays");
+        assert_eq!(model.changes().len(), 1);
+        assert_eq!(model.changes()[0].field, Field::Cpus);
     }
 
     #[test]
@@ -384,7 +466,10 @@ mod tests {
             height: 700,
         });
         let mut model = SettingsModel::new(saved.clone());
-        let defaults = model.reset().unwrap();
+        let reset = model.reset().unwrap();
+        assert_eq!(reset.base, None, "a reset writes every setting");
+        assert!(!reset.telemetry_changed());
+        let defaults = reset.edited;
         assert_eq!(defaults.resources.cpus, None);
         assert!(!defaults.general.telemetry);
         assert_eq!(defaults.ui.window, saved.ui.window);

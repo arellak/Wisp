@@ -7,19 +7,22 @@
 - **Do not update Docker Desktop before migrating.** Newer versions convert their storage on update and can switch to the containerd image store, which hides the images you already have.
 - **Start Docker Desktop**, with Linux containers. Wisp reads from its running engine on `npipe:////./pipe/dockerDesktopLinuxEngine`.
 - **Install Wisp** ([Getting started](getting-started.md)). `wisp migrate` starts Wisp's engine itself if it is stopped.
-- **Check free space.** The copy goes into Wisp's engine disk under `%LOCALAPPDATA%\Wisp`. The plan shows how much space it needs, and the run refuses to start when the drive has too little.
+- **Check the destination.** Run `wisp context show` and `docker context ls`. If the `wisp` context is missing, `wisp context use wisp` creates and selects it. The commands below use `--context wisp` when inspecting or changing the new copy.
+- **Check free space.** The copy goes into Wisp's engine disk, under `%LOCALAPPDATA%\Wisp` unless `wisp disk move` put it elsewhere. The plan shows how much space it needs, and the run refuses to start when the drive that holds the disk has too little.
 - **Pause heavy work.** Both engines share one WSL VM. In one real run, Docker Desktop stopped answering during a large copy, most likely from memory pressure. A re-run finished the rest (see [Resume after a failure](#resume-after-a-failure)).
 
 ## See the plan first
+
+When Wisp detects Docker Desktop and no previous migration has copied an item, the Dashboard offers **Migrate from Docker Desktop**. You can also review a plan from the terminal.
 
 ```powershell
 wisp migrate --dry-run
 ```
 
-The dry run reads both engines and prints what a real run would do, then stops. It changes nothing. It shows:
+The dry run starts Wisp's engine if needed to read both inventories. It prints a plan and exits without copying data or applying settings. The plan includes
 
 - each image and volume, and whether it is copied, tagged or skipped, with the reason;
-- the containers and Compose projects on Docker Desktop, which are not migrated;
+- standalone containers, which you can opt to recreate stopped, and Compose projects to start separately;
 - the settings that move, the ones it only suggests, and the ones Wisp has no counterpart for;
 - warnings, such as volumes in use by running containers;
 - the space needed and the free space on the drive.
@@ -44,9 +47,12 @@ All tagged images and all named volumes are selected by default.
 |---|---|
 | `--image <REF>` | Only this image (`repo:tag` or ID). Repeat for more. |
 | `--volume <NAME>` | Only this volume. Repeat for more. |
+| `--container <NAME>` | Recreate this standalone container on Wisp, stopped. Repeat for more. Image and volume selections are separate. |
+| `--containers` | Recreate all eligible standalone containers, stopped. Use this or `--container`. |
 | `--no-images` | Leave all images out |
 | `--no-volumes` | Leave all volumes out |
-| `--no-settings` | Leave the settings out |
+| `--no-settings` | Skip engine and resource settings |
+| `--keep-creds-store` | Preserve the Docker CLI's `credsStore` and per-registry `credHelpers` entries. This choice is independent of `--no-settings`. |
 | `--include-dangling` | Also copy untagged images |
 | `--include-anonymous` | Also copy anonymous volumes that no recreated container uses |
 | `--include-in-use` | Also copy volumes that running containers use |
@@ -56,7 +62,7 @@ All tagged images and all named volumes are selected by default.
 Example: copy two images and one volume, nothing else.
 
 ```powershell
-wisp migrate --image postgres:17 --image node:22 --volume pgdata --no-settings
+wisp migrate --image postgres:17 --image node:22 --volume pgdata --no-settings --keep-creds-store
 ```
 
 ## What is copied
@@ -126,7 +132,7 @@ Wisp records each finished item in `%LOCALAPPDATA%\Wisp\migration\state.json`. A
 
 Registry logins are not copied, and Wisp never reads their secrets. What you need to do depends on `credsStore` in `%USERPROFILE%\.docker\config.json`. The migration's next steps tell you which case applies.
 
-- **`desktop`** (Docker Desktop's default): the `desktop` helper keeps logins in Windows Credential Manager, where Wisp's `wincred` helper most likely finds them too. `docker-credential-desktop.exe` goes away when you uninstall Docker Desktop. After that, change `"credsStore": "desktop"` to `"credsStore": "wincred"` in `config.json`, and run `docker login` for any registry that asks again.
+- With **`desktop`**, the CLI migration normally backs up the Docker config and switches `desktop` helper entries to `wincred`. Check the plan first. Use `--keep-creds-store` to skip this change, including when you select `--no-settings`. If you keep the Desktop helper, switch it before removing Docker Desktop. Run `docker login` for any registry that asks again.
 - **`wincred`:** logins stay in Windows Credential Manager and keep working.
 - **Another helper** (such as `ecr-login` or `gcloud`): keeps working while `docker-credential-<name>.exe` is on `PATH`. If it lives in Docker Desktop's `resources\bin` folder, install it separately before you uninstall Docker Desktop.
 - **No helper:** logins stored in `config.json` itself keep working.
@@ -141,11 +147,10 @@ Images and volumes are migrated, so recreating containers is quick.
 
   ```powershell
   cd C:\Users\alice\src\shop
-  docker compose -p shop -f "C:\Users\alice\src\shop\compose.yaml" up -d
+  docker --context wisp compose -p shop -f "C:\Users\alice\src\shop\compose.yaml" up -d
   ```
 
-  Switch the docker context to Wisp first (below), so the command runs on Wisp.
-- **Standalone containers:** `wisp migrate --containers` recreates them on Wisp with the same configuration, stopped; `--container <name>` (repeatable) picks single ones. Start them with `docker start <name>`. Containers that cannot be reproduced exactly are skipped and listed, so you can recreate them with `docker run` (`docker inspect <name>` against Docker Desktop's context shows their options). See [Standalone containers](#standalone-containers) for their data.
+- **Standalone containers** are recreated stopped. Preview the selection with `wisp migrate --container pg --dry-run`. Check the image, volume and settings selections before removing `--dry-run`. Inspect the result with `docker --context wisp inspect pg`, then use `docker --context wisp start pg`. Wisp lists skipped containers so you can inspect the originals and recreate them manually. See [Standalone containers](#standalone-containers) for their data.
 
 ### Standalone containers
 
@@ -154,6 +159,7 @@ A recreated container gets the data of every volume it mounts. Files in its writ
 - **Anonymous volumes.** Many images declare a `VOLUME`, such as `postgres` for `/var/lib/postgresql`, so a container started without `-v` keeps its data in an anonymous volume. When you recreate such a container, its anonymous volumes are copied under the same name, also without `--include-anonymous`, and the plan shows them as `copy <id> <size>, used by <container>`. The copy on Wisp mounts them by name at the same path, so Wisp does not create a new, empty volume for it. Several containers that share one anonymous volume share the copy as well.
 - **A volume that is not copied** makes the container skipped, with the reason, instead of recreating it with empty data: the volume is left out (`--no-volumes`, or `--volume` without its name), a running container uses it (stop that container in Docker Desktop, or pass `--include-in-use`), or it cannot be copied at all (another driver, or a bind or network mount). A volume that already exists on Wisp is mounted as it is; `--overwrite` replaces it first.
 - **A volume whose copy fails** during the run also skips the container. Run `wisp migrate` again.
+- **Its image.** The copy is created from the very image the container runs. When Wisp has the container's tag on another image, or Docker Desktop moved the tag to a newer image after the container was created, the container is skipped with the image's ID, unless Wisp has that image under its ID. Copy that image (`--image <ID>`, with `--overwrite` if Wisp has its tag on another image) and run again.
 
 #### Containers recreated without their data
 
@@ -165,7 +171,7 @@ Stop the copy on Wisp first (`docker --context wisp stop pg`), and stop the orig
 
    ```powershell
    docker --context wisp rm pg
-   wisp migrate --container pg --no-images --no-settings
+   wisp migrate --container pg --no-images --no-settings --keep-creds-store
    ```
 
    Wisp sees that its earlier copy is gone and creates it again, with its data. Volumes that are not on Wisp yet are copied too; add `--volume <id>` to copy only the container's volume.
@@ -173,10 +179,11 @@ Stop the copy on Wisp first (`docker --context wisp stop pg`), and stop the orig
 
    ```powershell
    wisp migrate --container pg --dry-run
-   wisp migrate --container pg --volume <id> --no-images --no-settings --overwrite
+   wisp migrate --container pg --volume <id> --no-images --no-settings --keep-creds-store --overwrite --dry-run
+   wisp migrate --container pg --volume <id> --no-images --no-settings --keep-creds-store --overwrite
    ```
 
-Either way the volume the copy had before stays on Wisp. Once the container works, `docker volume ls --filter dangling=true` lists it and `docker volume rm <id>` removes it.
+Either way the volume the copy had before stays on Wisp. Inspect the new container's mounts with `docker --context wisp inspect pg --format '{{json .Mounts}}'`. Confirm that the expected volume is mounted and the application can read its data. `docker --context wisp volume ls --filter dangling=true` may list unrelated volumes too. Keep any volume whose contents or previous owner you are unsure of.
 
 ## Switch the docker context
 
@@ -188,7 +195,14 @@ wisp context use
 
 Docker Desktop's context is usually `desktop-linux` or `default`; `docker context ls` lists them. To use Docker Desktop for one command, pass `--context` with its name.
 
-Each start of Docker Desktop resets `credsStore` and `currentContext` in `config.json`. If you start Docker Desktop again, check `wisp context show` afterwards.
+Docker Desktop can reset `currentContext` in `config.json` when it starts **or quits**. It can also change `credsStore` at startup. If `docker ps` suddenly shows different containers or cannot find the `docker_engine` pipe, check which context Docker uses.
+
+```powershell
+wisp context show
+docker --context wisp ps
+```
+
+The second command uses Wisp for that command only. If Wisp previously selected its context and the selection has changed, `wisp doctor` and the tray warn you. Wisp leaves your selection alone. To switch back, run `wisp context use wisp`. If `wisp context show` reports `DOCKER_HOST` or `DOCKER_CONTEXT`, check that override first. It takes precedence over the saved selection.
 
 ## Running both side by side
 

@@ -10,6 +10,7 @@ export component AppHeader inherits Rectangle {
     in property <EngineStatus> engine;
     callback start-engine();
     callback stop-engine();
+    callback pull();
 
     height: Theme.header-height;
     background: Theme.bg;
@@ -34,6 +35,19 @@ export component AppHeader inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 1;
             accessible-role: AccessibleRole.text;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Pull image";
+                icon: Icons.download;
+                kind: ButtonKind.ghost;
+                accessible-description: "Ctrl+P";
+                clicked => {
+                    root.pull();
+                }
+            }
         }
 
         if root.engine.busy: Spinner {

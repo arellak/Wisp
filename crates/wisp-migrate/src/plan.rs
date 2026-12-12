@@ -33,8 +33,9 @@ pub struct Selection {
     pub containers: Scope,
     pub include_dangling: bool,
     pub include_anonymous: bool,
-    /// Copy volumes that running source containers use; the copy may be inconsistent.
-    pub include_in_use: bool,
+    /// Volumes that running source containers use and are copied all the same; the copy may
+    /// be inconsistent. A container that needs one does not approve it (GH-186).
+    pub in_use: Scope,
     /// Replace volumes that already exist on the target, and move tags the target gives to
     /// another image.
     pub overwrite: bool,
@@ -48,7 +49,7 @@ impl Default for Selection {
             containers: Scope::Nothing,
             include_dangling: false,
             include_anonymous: false,
-            include_in_use: false,
+            in_use: Scope::Nothing,
             overwrite: false,
         }
     }
@@ -575,7 +576,12 @@ fn volume_action(
     if !explicit && !selection.include_anonymous && volume.is_anonymous() {
         return skip(VolumeSkip::Anonymous);
     }
-    if !running.is_empty() && !selection.include_in_use {
+    let approved = match &selection.in_use {
+        Scope::All => true,
+        Scope::Nothing => false,
+        Scope::Only(names) => names.contains(&volume.name),
+    };
+    if !running.is_empty() && !approved {
         return skip(VolumeSkip::InUse {
             containers: running.to_vec(),
         });
@@ -985,7 +991,7 @@ mod tests {
         assert_eq!(plan.bytes_to_copy(), 120 + 8);
 
         let eager = Selection {
-            include_in_use: true,
+            in_use: Scope::All,
             overwrite: true,
             ..Selection::default()
         };
@@ -1227,12 +1233,32 @@ mod tests {
         );
 
         let in_use = Selection {
-            include_in_use: true,
+            in_use: Scope::All,
             ..picked(Scope::All)
         };
         let plan = Plan::compute(&source, &target, &state, &in_use).unwrap();
         assert_eq!(container_action_of(&plan, "live"), &recreate("live"));
         assert_eq!(by_name(&plan, &busy).in_use_by, ["live"]);
+
+        let other_approved = Selection {
+            in_use: Scope::Only(BTreeSet::from(["pgdata".to_owned()])),
+            ..picked(Scope::All)
+        };
+        let plan = Plan::compute(&source, &target, &state, &other_approved).unwrap();
+        assert_eq!(
+            container_action_of(&plan, "live"),
+            &ContainerAction::Skip {
+                reason: live.clone(),
+            },
+            "GH-186: the container does not approve its volume in use",
+        );
+        let approved = Selection {
+            in_use: Scope::Only(BTreeSet::from([busy.clone()])),
+            ..picked(Scope::All)
+        };
+        let plan = Plan::compute(&source, &target, &state, &approved).unwrap();
+        assert_eq!(container_action_of(&plan, "live"), &recreate("live"));
+        assert_eq!(by_name(&plan, &busy).action, VolumeAction::Copy);
 
         let only_pgdata = picked(Scope::Only(BTreeSet::from(["pgdata".to_owned()])));
         let plan = Plan::compute(&source, &target, &state, &only_pgdata).unwrap();

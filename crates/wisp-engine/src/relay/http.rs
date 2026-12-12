@@ -204,6 +204,11 @@ impl RequestHead {
         self.method == "HEAD"
     }
 
+    /// The client sends its body only after an interim `100 Continue` (or a timeout).
+    pub fn expects_continue(&self) -> bool {
+        values(&self.headers, "expect").any(|value| value.eq_ignore_ascii_case("100-continue"))
+    }
+
     pub fn path(&self) -> &str {
         self.target
             .split_once('?')
@@ -237,7 +242,11 @@ impl ResponseHead {
     }
 }
 
-/// The head with its framing headers replaced by `Content-Length: body_len`.
+/// The interim response that lets a client waiting for it send its body.
+pub const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+
+/// The head with its framing headers replaced by `Content-Length: body_len`, for a body that
+/// is sent whole: an `Expect` header goes too, so dockerd sends no second `100 Continue`.
 pub fn with_content_length(head: &[u8], body_len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(head.len() + 24);
     for line in head.split_inclusive(|b| *b == b'\n') {
@@ -248,6 +257,7 @@ pub fn with_content_length(head: &[u8], body_len: usize) -> Vec<u8> {
         let name = text.split(|b| *b == b':').next().unwrap_or_default();
         if name.eq_ignore_ascii_case(b"content-length")
             || name.eq_ignore_ascii_case(b"transfer-encoding")
+            || name.eq_ignore_ascii_case(b"expect")
         {
             continue;
         }
@@ -575,8 +585,21 @@ mod tests {
     }
 
     #[test]
+    fn a_continue_expectation_is_recognized() {
+        let expects = |headers: &str| {
+            parse_request(format!("POST / HTTP/1.1\r\n{headers}\r\n").as_bytes())
+                .unwrap()
+                .expects_continue()
+        };
+        assert!(expects("Expect: 100-continue\r\n"));
+        assert!(expects("expect: 100-Continue\r\n"));
+        assert!(!expects(""));
+        assert!(!expects("Expect: something-else\r\n"));
+    }
+
+    #[test]
     fn rewritten_heads_get_a_new_content_length() {
-        let head = b"POST /containers/create HTTP/1.1\r\nHost: docker\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\ncontent-length: 3\r\n\r\n";
+        let head = b"POST /containers/create HTTP/1.1\r\nHost: docker\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\nContent-Type: application/json\r\ncontent-length: 3\r\n\r\n";
         let out = with_content_length(head, 42);
         assert_eq!(
             String::from_utf8(out).unwrap(),

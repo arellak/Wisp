@@ -148,7 +148,9 @@ export struct PruneEstimate {
 
 export enum PruneScope { dangling, unused }
 
-export enum PullPhase { idle, running, done, failed, cancelled }
+export enum DetailTab { first, logs, details }
+
+export enum PullPhase { idle, starting, running, done, failed, cancelled }
 
 export struct PullLine {
     id: string,
@@ -161,8 +163,24 @@ export struct PullLine {
 export struct PullState {
     phase: PullPhase,
     reference: string,
+    pull-name: string,
+    registry: string,
     message: string,
+    title: string,
+    hint: string,
+    can-login: bool,
+    overall: float,
+    has-overall: bool,
+    summary: string,
     lines: [PullLine],
+}
+
+export struct PullTarget {
+    valid: bool,
+    reference: string,
+    canonical: string,
+    note: string,
+    error: string,
 }
 
 export enum RestartChoice { no, always, unless-stopped, on-failure }
@@ -333,6 +351,7 @@ export struct MountRow {
 export struct ContainerDetail {
     open: bool,
     session: int,
+    log-session: int,
     id: string,
     name: string,
     image: string,

@@ -22,6 +22,7 @@ use wisp_core::{
     resources::OomEvent,
     state::{ApiClient, LazyStart},
 };
+use wisp_engine::context::{self, EnvOverrides};
 use wisp_ipc::{Event, GuiPage, ShowGui, UpdatePhase, UpdateState};
 use wisp_platform::{
     EngineHost,
@@ -32,7 +33,7 @@ use crate::{gui::OpenGui, idle::IdlePause, resources::EngineMemory};
 
 use crate::containers::RunningContainer;
 pub use containers::ContainerCli;
-pub use notices::{NoticeSettings, Notifier, SLOW_START, update_notice};
+pub use notices::{NoticeSettings, Notifier, SLOW_START, reboot_notice, update_notice};
 pub use view::{Action, IconKind};
 
 const QUIT_TITLE: &str = "Quit Wisp";
@@ -78,12 +79,14 @@ pub fn model(
 
 /// What the tray follows besides the engine state.
 pub struct TraySources {
+    pub docker_config: Option<(std::path::PathBuf, EnvOverrides)>,
     pub running: watch::Receiver<Vec<RunningContainer>>,
     pub cli: Option<ContainerCli>,
     pub pause: IdlePause,
     pub idle_stops: watch::Receiver<u64>,
     pub memory: watch::Receiver<Option<EngineMemory>>,
     pub lazy_start: watch::Receiver<Option<LazyStart>>,
+    pub slow_start: watch::Receiver<bool>,
     /// The `oom` topic of the IPC event bus.
     pub oom: broadcast::Receiver<Event>,
     pub update: watch::Receiver<UpdateState>,
@@ -104,6 +107,7 @@ pub struct TrayController<H, S> {
     memory: Option<EngineMemory>,
     started_by: Option<ApiClient>,
     update: UpdatePhase,
+    reboot_required: Option<String>,
 }
 
 impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
@@ -132,6 +136,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             memory: None,
             started_by: None,
             update: UpdatePhase::Idle,
+            reboot_required: None,
         }
     }
 
@@ -175,6 +180,16 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         self.redraw();
     }
 
+    fn on_slow_start(&self, pending: bool) {
+        if pending && self.engine.state() == EngineState::Starting && self.settings().enabled {
+            self.shell.notify(Notice {
+                level: NoticeLevel::Info,
+                title: "Starting Wisp engine…".to_owned(),
+                body: "A Docker request is waiting for the engine.".to_owned(),
+            });
+        }
+    }
+
     pub fn on_lazy_start(&mut self, start: Option<&LazyStart>) {
         let started_by = start.map(|start| start.client.clone());
         if started_by != self.started_by {
@@ -190,6 +205,16 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         }
         self.redraw();
         if let Some(notice) = update_notice(&previous, &self.update, self.settings()) {
+            self.shell.notify(notice);
+        }
+    }
+
+    pub fn on_reboot_required(&mut self, version: Option<&str>) {
+        if self.reboot_required.as_deref() == version {
+            return;
+        }
+        self.reboot_required = version.map(str::to_owned);
+        if let Some(notice) = version.and_then(|version| reboot_notice(version, self.settings())) {
             self.shell.notify(notice);
         }
     }
@@ -309,10 +334,14 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             .borrow_and_update()
             .as_ref()
             .map(|start| start.client.clone());
-        self.update = sources.update.borrow_and_update().phase.clone();
+        let update = sources.update.borrow_and_update().clone();
+        self.update = update.phase;
         let current = states.borrow_and_update().clone();
         self.on_state(&current);
+        self.on_reboot_required(update.reboot_required.as_deref());
         let mut desktop = notices::DesktopWarning::default();
+        let mut context_warning = notices::ContextWarning::default();
+        let mut context_checks = tokio::task::JoinSet::new();
         let mut check = tokio::time::interval(std::time::Duration::from_secs(60));
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -331,12 +360,27 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                     self.on_state(&state);
                     if state != EngineState::Running {
                         desktop = notices::DesktopWarning::default();
+                    } else {
                         check.reset_immediately();
                     }
                 }
-                _ = check.tick(), if self.state == EngineState::Running && self.settings().enabled => {
-                    if let Ok(processes) = wisp_platform::probe::processes()
+                _ = check.tick(), if self.settings().enabled => {
+                    if self.state == EngineState::Running
+                        && let Ok(processes) = wisp_platform::probe::processes()
                         && let Some(warning) = desktop.observe(&processes)
+                    {
+                        self.shell.notify(warning);
+                    }
+                    if context_checks.is_empty() && self.config.borrow().docker.manage_context
+                        && let Some((dir, env)) = sources.docker_config.clone()
+                    {
+                        context_checks.spawn_blocking(move || context::changed_from_wisp(&dir, &env));
+                    }
+                }
+                Some(result) = context_checks.join_next(), if !context_checks.is_empty() => {
+                    if let Ok(Ok(changed)) = result
+                        && self.settings().enabled && self.config.borrow().docker.manage_context
+                        && let Some(warning) = context_warning.observe(changed)
                     {
                         self.shell.notify(warning);
                     }
@@ -350,12 +394,17 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                 }
                 Ok(()) = sources.idle_stops.changed() => self.on_idle_stop(),
                 Ok(()) = sources.update.changed() => {
-                    let phase = sources.update.borrow_and_update().phase.clone();
-                    self.on_update(phase);
+                    let state = sources.update.borrow_and_update().clone();
+                    self.on_reboot_required(state.reboot_required.as_deref());
+                    self.on_update(state.phase);
                 }
                 Ok(()) = sources.memory.changed() => {
                     let memory = *sources.memory.borrow_and_update();
                     self.on_memory(memory);
+                }
+                Ok(()) = sources.slow_start.changed() => {
+                    let pending = *sources.slow_start.borrow_and_update();
+                    self.on_slow_start(pending);
                 }
                 Ok(()) = sources.lazy_start.changed() => {
                     let start = sources.lazy_start.borrow_and_update().clone();
@@ -705,6 +754,24 @@ mod tests {
         }));
     }
 
+    /// GH-190.
+    #[tokio::test]
+    async fn an_install_that_needs_a_restart_is_announced_once() {
+        let mut h = harness(EngineState::Stopped, yes);
+        h.controller.on_reboot_required(None);
+        h.controller.on_reboot_required(Some("0.2.0"));
+        h.controller.on_reboot_required(Some("0.2.0"));
+        let notices = h.shell.notices.lock().unwrap().clone();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].level, NoticeLevel::Warning);
+        assert_eq!(notices[0].title, "Restart Windows to finish the update");
+        assert!(
+            notices[0].body.contains("Wisp 0.2.0"),
+            "{}",
+            notices[0].body,
+        );
+    }
+
     fn tooltips(shell: &FakeShell) -> Vec<String> {
         shell
             .models
@@ -725,6 +792,74 @@ mod tests {
         .unwrap();
     }
 
+    fn test_sources(bus: &wisp_ipc::EventBus) -> TraySources {
+        TraySources {
+            docker_config: None,
+            cli: None,
+            running: watch::channel(Vec::new()).1,
+            pause: IdlePause::default(),
+            idle_stops: watch::channel(0).1,
+            memory: watch::channel(None).1,
+            lazy_start: watch::channel(None).1,
+            slow_start: watch::channel(false).1,
+            oom: bus.subscribe(wisp_ipc::Topic::Oom),
+            update: watch::channel(UpdateState {
+                current: "0.1.0".to_owned(),
+                checked_at: None,
+                reboot_required: None,
+                phase: UpdatePhase::Idle,
+            })
+            .1,
+        }
+    }
+
+    #[test]
+    fn the_tray_only_announces_pending_lazy_starts_with_notifications_enabled() {
+        for (state, enabled, expected) in [
+            (EngineState::Starting, true, 1),
+            (EngineState::Starting, false, 0),
+            (EngineState::Stopped, true, 0),
+        ] {
+            let h = harness(state, yes);
+            h.config.send_modify(|c| c.general.notifications = enabled);
+            h.controller.on_slow_start(true);
+            h.controller.on_slow_start(false);
+            let notices = h.shell.notices.lock().unwrap();
+            assert_eq!(notices.len(), expected);
+            if expected == 1 {
+                assert_eq!(notices[0].title, "Starting Wisp engine…");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_warns_even_before_the_engine_starts() {
+        let h = harness(EngineState::Stopped, yes);
+        let dir = tempfile::tempdir().unwrap();
+        let env = EnvOverrides::default();
+        context::ensure_wisp_context(dir.path()).unwrap();
+        context::use_context(dir.path(), context::WISP_CONTEXT, &env).unwrap();
+        let path = dir.path().join(context::CONFIG_FILE);
+        let reset = r#"{"currentContext":"default"}"#;
+        std::fs::write(&path, reset).unwrap();
+        let bus = wisp_ipc::EventBus::new();
+        let (events, receiver) = mpsc::unbounded_channel();
+        let sources = TraySources {
+            docker_config: Some((dir.path().to_owned(), env)),
+            ..test_sources(&bus)
+        };
+        let task = tokio::spawn(h.controller.run_loop(receiver, sources));
+        eventually(|| !h.shell.notices.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            h.shell.notices.lock().unwrap()[0].title,
+            "Docker context changed",
+        );
+        assert!(h.engine.calls.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), reset);
+        drop(events);
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn the_loop_draws_the_current_state_and_follows_changes() {
         let h = harness(EngineState::Stopped, yes);
@@ -734,19 +869,10 @@ mod tests {
         let (lazy_start, lazy_starts) = watch::channel(None);
         let bus = wisp_ipc::EventBus::new();
         let sources = TraySources {
-            cli: None,
-            running: watch::channel(Vec::new()).1,
-            pause: IdlePause::default(),
             idle_stops,
             memory: memory_updates,
             lazy_start: lazy_starts,
-            oom: bus.subscribe(wisp_ipc::Topic::Oom),
-            update: watch::channel(UpdateState {
-                current: "0.1.0".to_owned(),
-                checked_at: None,
-                phase: UpdatePhase::Idle,
-            })
-            .1,
+            ..test_sources(&bus)
         };
         let task = tokio::spawn(h.controller.run_loop(receiver, sources));
         eventually(|| !tooltips(&h.shell).is_empty()).await;

@@ -68,6 +68,18 @@ impl Installer {
     pub fn file_name(&self) -> &str {
         self.url.rsplit('/').next().unwrap_or_default()
     }
+
+    /// The name a download is kept under: the file name with the start of the SHA256. The MSI
+    /// version drops a pre-release suffix, so a pre-release and its release share a file name,
+    /// and a downgrade between them must not replace the package it removes (GH-197).
+    pub fn cache_name(&self) -> String {
+        let name = self.file_name();
+        let digest = self.sha256.get(..16).unwrap_or(&self.sha256);
+        match name.rsplit_once('.') {
+            Some((stem, extension)) => format!("{stem}-{digest}.{extension}"),
+            None => format!("{name}-{digest}"),
+        }
+    }
 }
 
 impl Manifest {

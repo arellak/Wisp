@@ -14,12 +14,14 @@ mod win32;
 pub use client::{Client, ClientError, Subscription};
 pub use codec::{CodecError, MAX_FRAME_LEN};
 pub use endpoint::{Endpoint, EndpointError};
-pub use launcher::{Connected, DaemonLauncher, LaunchError, connect_or_launch, spawn_detached};
+pub use launcher::{
+    Connected, DaemonLauncher, InstanceArgs, LaunchError, connect_or_launch, spawn_detached,
+};
 pub use protocol::{
     COMPACT_PARAMS_VERSION, ClientMessage, EngineVersions, ErrorPayload, Event, GuiPage, Hello,
     HelloAck, LAZY_START_VERSION, LogLevel, LogLine, Method, Outcome, PROTOCOL_VERSION, PeerInfo,
-    ProtocolVersion, Reply, RequestId, Response, ServerMessage, ShowGui, TELEMETRY_VERSION, Topic,
-    UPDATE_VERSION, UnknownPage, VersionInfo,
+    ProtocolVersion, REBOOT_NOTICE_VERSION, Reply, RequestId, Response, ServerMessage, ShowGui,
+    TELEMETRY_VERSION, Topic, UPDATE_VERSION, UnknownPage, VersionInfo,
 };
 pub use server::{EventBus, Handler, Instance, Server, ServerError, acquire};
 pub use transport::Listener;

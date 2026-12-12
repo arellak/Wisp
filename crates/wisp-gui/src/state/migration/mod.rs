@@ -202,9 +202,9 @@ pub fn apply(app: &AppWindow, wizard: &mut Wizard, update: MigrationUpdate) {
             }
         }
         MigrationUpdate::Finished(finish) => {
-            let failed = finish.report.failed() > 0;
+            let incomplete = finish.incomplete();
             data.set_summary(text::finished(&finish));
-            data.set_can_retry(failed);
+            data.set_can_retry(incomplete);
             data.set_settings(model(
                 finish
                     .settings
@@ -221,7 +221,7 @@ pub fn apply(app: &AppWindow, wizard: &mut Wizard, update: MigrationUpdate) {
                     .collect(),
             ));
             data.set_notes(model(text::notes(&finish.notes, true)));
-            if !failed {
+            if !incomplete {
                 data.set_offer(false);
             }
             data.set_step(MigrationStep::Finished);

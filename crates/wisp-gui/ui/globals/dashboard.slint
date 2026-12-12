@@ -4,8 +4,10 @@ import { Page, PortLink, StatTile } from "../types.slint";
 export struct DiskSummary {
     known: bool,
     value: string,
-    detail: string,
     fraction: float,
+    file: string,
+    free-label: string,
+    free: string,
     warning: string,
     busy: bool,
 }
@@ -31,6 +33,8 @@ export struct ActivityItem {
     tone: StatusTone,
 }
 
+export enum WslSetup { idle, confirming, installing, restart }
+
 export global DashboardData {
     in property <int> points: 150;
     in property <[StatTile]> tiles;
@@ -41,6 +45,10 @@ export global DashboardData {
     in property <[ActivityItem]> activity;
     in property <string> stopped-note;
     in property <string> coexistence;
+    in property <bool> wsl-missing;
+    in-out property <WslSetup> wsl-setup: WslSetup.idle;
+    in property <string> wsl-message;
+    callback install-wsl();
     callback restart-engine();
     callback stop-container(id: string);
     callback stop-project(name: string);

@@ -13,15 +13,23 @@ use crate::update::{DowngradeUpdate, InstallUpdate, UpdateState};
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 9 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 10,
+};
 /// The first version whose `disk_compact` takes [`CompactParams`].
 pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
 /// The first version with the update methods and the `update` topic.
 pub const UPDATE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 7 };
 /// The first version whose `EngineStats` names the client that started the engine.
 pub const LAZY_START_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 8 };
+/// The first version whose `UpdateState` says that an install waits for a restart of Windows.
+pub const REBOOT_NOTICE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 9 };
 /// The first version with explicit telemetry preference writes.
-pub const TELEMETRY_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 9 };
+pub const TELEMETRY_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 10,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProtocolVersion {
@@ -903,7 +911,8 @@ mod tests {
     #[test]
     fn the_newest_feature_is_as_new_as_the_protocol() {
         assert_eq!(TELEMETRY_VERSION, PROTOCOL_VERSION);
-        assert!(LAZY_START_VERSION < TELEMETRY_VERSION);
+        assert!(REBOOT_NOTICE_VERSION < TELEMETRY_VERSION);
+        assert!(LAZY_START_VERSION < REBOOT_NOTICE_VERSION);
         assert!(UPDATE_VERSION < LAZY_START_VERSION);
         assert_eq!(Topic::Update.since(), UPDATE_VERSION);
         assert_eq!(
@@ -922,6 +931,7 @@ mod tests {
         let available = UpdateState {
             current: "0.1.0".to_owned(),
             checked_at: Some(1_765_459_200),
+            reboot_required: None,
             phase: UpdatePhase::Available(UpdateOffer {
                 version: "0.2.0".to_owned(),
                 notes: String::new(),
@@ -958,6 +968,7 @@ mod tests {
             outcome: Outcome::Result(Reply::Update(Box::new(UpdateState {
                 current: "0.2.0".to_owned(),
                 checked_at: None,
+                reboot_required: Some("0.2.0".to_owned()),
                 phase: UpdatePhase::RollbackOffered(RollbackOffer {
                     version: "0.1.0".to_owned(),
                     message: "dockerd did not answer".to_owned(),

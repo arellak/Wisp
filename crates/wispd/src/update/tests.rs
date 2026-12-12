@@ -58,6 +58,8 @@ fn manifest(version: &str, bytes: &[u8]) -> Manifest {
 
 #[derive(Default)]
 struct FakeReleases {
+    /// Holds the next `latest` until the test sends.
+    hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     latest: Mutex<VecDeque<Result<Manifest, UpdateError>>>,
     tagged: Mutex<Option<Manifest>>,
     packages: Mutex<Vec<(String, Vec<u8>)>>,
@@ -79,6 +81,10 @@ impl FakeReleases {
 impl Releases for FakeReleases {
     fn latest(&self, channel: UpdateChannel) -> Result<Manifest, UpdateError> {
         assert_eq!(channel, UpdateChannel::Stable);
+        let held = self.hold.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.recv();
+        }
         self.latest
             .lock()
             .unwrap()
@@ -107,12 +113,11 @@ impl Releases for FakeReleases {
         dir: &Path,
     ) -> Result<VerifiedInstaller, UpdateError> {
         let name = installer.file_name().to_owned();
-        let bytes = self
-            .packages
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(file, _)| *file == name)
+        let packages = self.packages.lock().unwrap().clone();
+        let named = || packages.iter().filter(|(file, _)| *file == name);
+        let bytes = named()
+            .find(|(_, bytes)| sha256(bytes) == installer.sha256)
+            .or_else(|| named().next())
             .map(|(_, bytes)| bytes.clone())
             .ok_or(UpdateError::Status {
                 url: installer.url.clone(),
@@ -125,7 +130,7 @@ impl Releases for FakeReleases {
             });
         }
         fs::create_dir_all(dir).unwrap();
-        let path = dir.join(&name);
+        let path = dir.join(installer.cache_name());
         fs::write(&path, bytes).unwrap();
         Ok(VerifiedInstaller {
             path,
@@ -264,16 +269,23 @@ impl Harness {
         UpdateDirs::new(self.dir.path())
     }
 
+    fn cached(&self, version: &str, bytes: &[u8]) -> std::path::PathBuf {
+        self.dirs()
+            .downloads()
+            .join(installer(version, bytes).cache_name())
+    }
+
     async fn phase_where(&self, done: impl Fn(&UpdatePhase) -> bool) -> UpdateState {
+        self.state_where(|state| done(&state.phase)).await
+    }
+
+    async fn state_where(&self, done: impl Fn(&UpdateState) -> bool) -> UpdateState {
         let mut states = self.service.subscribe();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            states.wait_for(|state| done(&state.phase)),
-        )
-        .await
-        .expect("the update phase did not arrive")
-        .unwrap()
-        .clone()
+        tokio::time::timeout(Duration::from_secs(5), states.wait_for(done))
+            .await
+            .expect("the update state did not arrive")
+            .unwrap()
+            .clone()
     }
 
     async fn available(&self) -> UpdateState {
@@ -306,10 +318,7 @@ async fn a_newer_release_is_downloaded_and_offered() {
     assert_eq!(offer.size, MSI.len() as u64);
     assert_eq!(offer.notes, "Wisp 0.2.0");
     assert!(state.checked_at.is_some());
-    assert_eq!(
-        fs::read(h.dirs().downloads().join("Wisp-0.2.0-x64.msi")).unwrap(),
-        MSI,
-    );
+    assert_eq!(fs::read(h.cached("0.2.0", MSI)).unwrap(), MSI);
     assert!(h.dirs().checked().is_file());
     let mut seen = Vec::new();
     while let Ok(wisp_ipc::Event::Update(state)) = events.try_recv() {
@@ -447,7 +456,7 @@ async fn running_containers_need_the_users_consent() {
     assert!(matches!(
         plan.steps.as_slice(),
         [InstallStep::Install { msi, properties, .. }]
-            if *msi == h.dirs().downloads().join("Wisp-0.2.0-x64.msi") && properties.is_empty(),
+            if *msi == h.cached("0.2.0", MSI) && properties.is_empty(),
     ));
     let pending = PendingUpdate::load(&h.dirs().pending()).unwrap().unwrap();
     assert_eq!(pending.kind, UpdateKind::Upgrade);
@@ -466,7 +475,7 @@ async fn a_package_changed_after_the_download_is_not_installed() {
     let task = h.start();
     h.releases.publish("0.2.0", MSI);
     h.available().await;
-    fs::write(h.dirs().downloads().join("Wisp-0.2.0-x64.msi"), b"evil").unwrap();
+    fs::write(h.cached("0.2.0", MSI), b"evil").unwrap();
     let err = h
         .api()
         .install(InstallUpdate {
@@ -477,7 +486,7 @@ async fn a_package_changed_after_the_download_is_not_installed() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::UpdateRejected);
     assert!(h.launcher.plans.lock().unwrap().is_empty());
-    assert!(!h.dirs().downloads().join("Wisp-0.2.0-x64.msi").exists());
+    assert!(!h.cached("0.2.0", MSI).exists());
     assert!(!h.dirs().pending().exists());
     assert!(h.engine.calls.lock().unwrap().is_empty());
     task.abort();
@@ -496,6 +505,7 @@ fn record_upgrade(h: &Harness, was_running: bool) -> PendingUpdate {
         installer: installer("0.2.0", MSI),
         engine_was_running: was_running,
         started_at: 1,
+        reboot_required: false,
     };
     pending.save(&dirs.pending()).unwrap();
     pending
@@ -584,7 +594,7 @@ async fn a_failed_engine_after_the_update_offers_the_downgrade() {
     .unwrap();
     let plan = h.launcher.plans.lock().unwrap()[0].clone();
     assert_eq!(plan.version, "0.1.0");
-    let older = h.dirs().downloads().join("Wisp-0.1.0-x64.msi");
+    let older = h.cached("0.1.0", OLD_MSI);
     let choices = vec![
         MsiProperty::flag("WISP_AUTOSTART", true),
         MsiProperty::flag("WISP_USE_CONTEXT", true),
@@ -727,4 +737,306 @@ async fn the_check_runs_after_the_startup_delay_and_then_per_interval() {
     h.phase_where(|phase| matches!(phase, UpdatePhase::Available(_)))
         .await;
     task.abort();
+}
+
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+fn offer_downgrade_package(h: &Harness) {
+    *h.releases.tagged.lock().unwrap() = Some(manifest("0.1.0", OLD_MSI));
+    h.releases
+        .packages
+        .lock()
+        .unwrap()
+        .push(("Wisp-0.1.0-x64.msi".to_owned(), OLD_MSI.to_vec()));
+}
+
+/// GH-189: the engine fails its first start while a check holds the service busy.
+#[tokio::test]
+async fn an_engine_failure_during_a_check_still_offers_the_downgrade() {
+    for later_start_succeeds in [false, true] {
+        let h = harness_with(tempfile::tempdir().unwrap(), "0.2.0", true);
+        record_upgrade(&h, false);
+        let (release, held) = std::sync::mpsc::channel();
+        *h.releases.hold.lock().unwrap() = Some(held);
+        h.releases.publish("0.2.0", MSI);
+        let task = h.start();
+        h.api().check().unwrap();
+        eventually("the check asks for the latest release", || {
+            h.releases.hold.lock().unwrap().is_none()
+        })
+        .await;
+
+        *h.engine.start_fails.lock().unwrap() = true;
+        h.engine.start().await.unwrap_err();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(h.api().state().phase, UpdatePhase::Checking);
+        release.send(()).unwrap();
+        let state = h
+            .phase_where(|phase| matches!(phase, UpdatePhase::RollbackOffered(_)))
+            .await;
+        let UpdatePhase::RollbackOffered(offer) = state.phase else {
+            unreachable!();
+        };
+        assert_eq!(offer.version, "0.1.0");
+        assert!(state.checked_at.is_some(), "the check finished");
+
+        if later_start_succeeds {
+            *h.engine.start_fails.lock().unwrap() = false;
+            h.engine.start().await.unwrap();
+            h.phase_where(|phase| *phase == UpdatePhase::Idle).await;
+            eventually("the update is confirmed", || !h.dirs().pending().exists()).await;
+        } else {
+            offer_downgrade_package(&h);
+            h.api()
+                .downgrade(DowngradeUpdate {
+                    version: "0.1.0".to_owned(),
+                })
+                .unwrap();
+            eventually("the downgrade is handed to the helper", || {
+                !h.launcher.plans.lock().unwrap().is_empty()
+            })
+            .await;
+            assert_eq!(h.launcher.plans.lock().unwrap()[0].version, "0.1.0");
+        }
+        task.abort();
+    }
+}
+
+/// GH-189, the other order: the offer comes first, and neither a manual nor the scheduled
+/// check replaces it.
+#[tokio::test(start_paused = true)]
+async fn a_check_after_the_engine_failure_keeps_the_offer() {
+    let h = harness_with(tempfile::tempdir().unwrap(), "0.2.0", true);
+    *h.engine.start_fails.lock().unwrap() = true;
+    record_upgrade(&h, true);
+    h.releases.publish("0.3.0", MSI);
+    let task = h.start();
+    h.phase_where(|phase| matches!(phase, UpdatePhase::RollbackOffered(_)))
+        .await;
+    assert_eq!(h.api().check().unwrap_err().code, ErrorCode::Conflict);
+    tokio::time::sleep(Duration::from_secs(3601)).await;
+    assert!(matches!(
+        h.api().state().phase,
+        UpdatePhase::RollbackOffered(_),
+    ));
+    assert_eq!(h.releases.latest.lock().unwrap().len(), 1, "no check ran");
+    task.abort();
+}
+
+fn install_result(h: &Harness, outcome: InstallOutcome) {
+    InstallResult {
+        version: "0.2.0".to_owned(),
+        outcome,
+        log_dir: h.dirs().logs(),
+        finished_at: 1,
+    }
+    .save(&h.dirs().result())
+    .unwrap();
+}
+
+/// GH-190: msiexec returned 3010 and the old wispd runs until Windows restarts.
+#[tokio::test]
+async fn an_install_that_needs_a_restart_keeps_the_update_until_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_with(dir, "0.1.0", true);
+    let mut events = h.events.subscribe(Topic::Update);
+    record_upgrade(&h, false);
+    install_result(&h, InstallOutcome::RebootRequired);
+    let task = h.start();
+    let state = h.state_where(|state| state.reboot_required.is_some()).await;
+    assert_eq!(state.reboot_required.as_deref(), Some("0.2.0"));
+    assert_eq!(state.phase, UpdatePhase::Idle, "no failure is shown");
+    let Ok(wisp_ipc::Event::Update(event)) = events.try_recv() else {
+        panic!("the tray learns about the restart");
+    };
+    assert_eq!(event.reboot_required.as_deref(), Some("0.2.0"));
+    let pending = PendingUpdate::load(&h.dirs().pending()).unwrap().unwrap();
+    assert!(pending.reboot_required);
+    assert!(pending.msi.exists());
+    task.abort();
+    let Harness { dir, .. } = h;
+
+    let h = harness_with(dir, "0.1.0", true);
+    let task = h.start();
+    let state = h.state_where(|state| state.reboot_required.is_some()).await;
+    assert_eq!(
+        state.reboot_required.as_deref(),
+        Some("0.2.0"),
+        "a restart of wispd alone does not finish it",
+    );
+    assert!(h.dirs().pending().exists());
+    task.abort();
+    let Harness { dir, .. } = h;
+
+    let h = harness_with(dir, "0.2.0", true);
+    let task = h.start();
+    h.engine.start().await.unwrap();
+    eventually("the update is confirmed after the restart", || {
+        !h.dirs().pending().exists()
+    })
+    .await;
+    assert_eq!(h.api().state().reboot_required, None);
+    task.abort();
+}
+
+/// GH-190: the new wispd already runs, but Windows still has files to replace.
+#[tokio::test]
+async fn a_restart_notice_does_not_stop_the_health_check() {
+    let h = harness_with(tempfile::tempdir().unwrap(), "0.2.0", true);
+    record_upgrade(&h, true);
+    install_result(&h, InstallOutcome::RebootRequired);
+    let task = h.start();
+    let state = h.state_where(|state| state.reboot_required.is_some()).await;
+    assert_eq!(state.reboot_required.as_deref(), Some("0.2.0"));
+    eventually("the update is confirmed", || !h.dirs().pending().exists()).await;
+    assert_eq!(*h.engine.calls.lock().unwrap(), ["start"]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_ordinary_install_shows_no_restart_notice() {
+    let h = harness_with(tempfile::tempdir().unwrap(), "0.1.0", true);
+    record_upgrade(&h, false);
+    install_result(&h, InstallOutcome::Succeeded);
+    let task = h.start();
+    eventually(
+        "the record of an update that did not apply is dropped",
+        || !h.dirs().pending().exists(),
+    )
+    .await;
+    assert_eq!(h.api().state().reboot_required, None);
+    task.abort();
+}
+
+const BETA_MSI: &[u8] = b"the 0.2.0-beta.1 package";
+
+fn beta_manifest() -> Manifest {
+    let mut installer = installer("0.2.0-beta.1", BETA_MSI);
+    installer.url =
+        "https://github.com/arellak/Wisp/releases/download/v0.2.0-beta.1/Wisp-0.2.0-x64.msi"
+            .to_owned();
+    Manifest {
+        installers: vec![installer],
+        ..manifest("0.2.0-beta.1", BETA_MSI)
+    }
+}
+
+/// Runs nothing; records what each msiexec call would have read.
+#[derive(Default)]
+struct ReadingRunner {
+    exits: Mutex<VecDeque<i32>>,
+    seen: Mutex<Vec<(String, Vec<u8>)>>,
+}
+
+impl wisp_update::install::Runner for ReadingRunner {
+    fn wait_for_exit(&self, _pid: u32, _timeout: Duration) -> bool {
+        true
+    }
+
+    fn msiexec(&self, command: &wisp_update::install::MsiCommand) -> io::Result<i32> {
+        let action = command.args[0].to_string_lossy().into_owned();
+        let bytes = fs::read(&command.args[1])?;
+        self.seen.lock().unwrap().push((action, bytes));
+        Ok(self.exits.lock().unwrap().pop_front().unwrap_or(0))
+    }
+
+    fn start(&self, _program: &Path) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// GH-197: 0.2.0-beta.1 and 0.2.0 both ship `Wisp-0.2.0-x64.msi`.
+#[tokio::test]
+async fn a_downgrade_to_a_pre_release_keeps_both_packages_apart() {
+    let h = harness_with(tempfile::tempdir().unwrap(), "0.2.0-beta.1", true);
+    let task = h.start();
+    h.releases.publish("0.2.0", MSI);
+    h.releases
+        .packages
+        .lock()
+        .unwrap()
+        .push(("Wisp-0.2.0-x64.msi".to_owned(), BETA_MSI.to_vec()));
+    h.available().await;
+    h.api()
+        .install(InstallUpdate {
+            version: "0.2.0".to_owned(),
+            stop_containers: true,
+        })
+        .await
+        .unwrap();
+    task.abort();
+    let Harness { dir, releases, .. } = h;
+
+    let h = harness_with(dir, "0.2.0", true);
+    *h.releases.packages.lock().unwrap() = releases.packages.lock().unwrap().clone();
+    *h.releases.tagged.lock().unwrap() = Some(beta_manifest());
+    *h.engine.start_fails.lock().unwrap() = true;
+    let task = h.start();
+    h.engine.start().await.unwrap_err();
+    h.phase_where(|phase| matches!(phase, UpdatePhase::RollbackOffered(_)))
+        .await;
+    h.api()
+        .downgrade(DowngradeUpdate {
+            version: "0.2.0-beta.1".to_owned(),
+        })
+        .unwrap();
+    eventually("the downgrade is handed to the helper", || {
+        !h.launcher.plans.lock().unwrap().is_empty()
+    })
+    .await;
+    let plan = h.launcher.plans.lock().unwrap()[0].clone();
+    let newer = h.cached("0.2.0", MSI);
+    let older = h
+        .dirs()
+        .downloads()
+        .join(beta_manifest().installers[0].cache_name());
+    assert_ne!(newer, older);
+    assert_eq!(
+        plan.steps,
+        [
+            InstallStep::Remove { msi: newer.clone() },
+            InstallStep::Install {
+                msi: older.clone(),
+                installer: beta_manifest().installers[0].clone(),
+                properties: plan_properties(&plan),
+            },
+        ],
+    );
+    assert!(matches!(
+        &plan.fallback,
+        Some(InstallStep::Install { msi, installer: fallback, .. })
+            if *msi == newer && *fallback == installer("0.2.0", MSI),
+    ));
+    assert_eq!(fs::read(&newer).unwrap(), MSI);
+    assert_eq!(fs::read(&older).unwrap(), BETA_MSI);
+
+    let runner = ReadingRunner::default();
+    runner.exits.lock().unwrap().extend([0, 1603, 0]);
+    let result = plan.run(&runner);
+    assert_eq!(result.outcome, InstallOutcome::Failed { exit_code: 1603 });
+    assert_eq!(
+        *runner.seen.lock().unwrap(),
+        [
+            ("/x".to_owned(), MSI.to_vec()),
+            ("/i".to_owned(), BETA_MSI.to_vec()),
+            ("/i".to_owned(), MSI.to_vec()),
+        ],
+        "removal and fallback use 0.2.0, the downgrade 0.2.0-beta.1",
+    );
+    task.abort();
+}
+
+fn plan_properties(plan: &InstallPlan) -> Vec<MsiProperty> {
+    match &plan.steps[1] {
+        InstallStep::Install { properties, .. } => properties.clone(),
+        InstallStep::Remove { .. } => Vec::new(),
+    }
 }

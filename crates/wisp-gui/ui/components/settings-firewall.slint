@@ -1,0 +1,49 @@
+import { Theme } from "../theme.slint";
+import { SettingKey, SettingsData } from "../globals/settings.slint";
+import { Card } from "card.slint";
+import { ChoiceList } from "choice-list.slint";
+import { InfoExpander } from "info-expander.slint";
+import { SettingRow } from "setting-row.slint";
+
+export component FirewallSettings inherits Card {
+    title: "Container networking";
+
+    SettingRow {
+        title: "Firewall backend";
+        description: "How the engine writes the firewall rules for container networks and published ports.";
+        note: SettingsData.form.firewall-backend.note;
+        restart: SettingsData.form.firewall-backend.restart;
+    }
+    ChoiceList {
+        label: "Firewall backend";
+        current: SettingsData.form.firewall-backend.choice;
+        choices: [
+            {
+                label: "iptables (default, most compatible)",
+                detail: "Docker's standard rules. Swarm, DOCKER-USER rules and IPv6 networks work as usual.",
+                available: true,
+            },
+            {
+                label: "nftables (faster start, experimental)",
+                detail: "Writes all rules in one step, so every engine start is about 0.5 s faster. No Swarm and no DOCKER-USER chain.",
+                available: true,
+            },
+        ];
+        selected(index) => {
+            SettingsData.chosen(SettingKey.firewall-backend, index);
+        }
+    }
+    InfoExpander {
+        title: "What changes with nftables?";
+        expanded <=> SettingsData.firewall-details;
+        paragraphs: [
+            "What it does: dockerd, the engine inside Wisp, sets up firewall rules so containers reach the network and published ports reach containers. With iptables it adds the rules one command at a time; with nftables it writes them in one batch.",
+            "Why choose it: each engine start (after an idle stop, wisp restart or login) gets faster. In our measurements dockerd's firewall setup dropped from 0.71 s to 0.25 s, and a start from a stopped engine to the first docker answer from 2.0 s to 1.5 s. Published ports, container-to-container traffic, Compose, image pulls, host.docker.internal and IPv6 networks worked the same in our tests.",
+            "What stops working: Docker Swarm (docker swarm init fails). Rules in the DOCKER-USER chain are ignored; put your own rules in a separate nftables table instead. Tools that read Docker's iptables chains no longer find them.",
+            "Experimental: Docker Engine 29 marks the nftables backend as experimental, so its behaviour may change with an engine update.",
+            "IP forwarding: with nftables, Docker leaves forwarding to the host, so Wisp turns on IPv4 and IPv6 forwarding at the engine start, the same switches the iptables backend turns on itself. The WSL network is shared by your WSL distros, so they see it too, as with iptables. ip-forward = false in daemon.json turns this off, together with IPv6 networks.",
+            "When it applies: at the next engine start. If the engine runs, apply and then restart it with the button that appears; running containers stop, and those with a restart policy start again.",
+            "Switching back: choose iptables, apply and restart the engine. dockerd removes its nftables rules and writes its iptables rules again at that start. Containers, images and volumes stay.",
+        ];
+    }
+}

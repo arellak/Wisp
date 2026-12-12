@@ -2,14 +2,34 @@ import { Theme } from "../theme.slint";
 import { ColumnDef, ContainerRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
 import { Icon, Icons } from "icon.slint";
+import { IconButton } from "icon-button.slint";
 import { PortLinks } from "port-links.slint";
 import { StatusCell } from "status-cell.slint";
+
+component RowLogsButton inherits HorizontalLayout {
+    in property <string> label;
+    callback clicked();
+
+    alignment: center;
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            icon: Icons.logs;
+            label: root.label;
+            size: 26px;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
 
 export component ContainerCells inherits HorizontalLayout {
     in property <ContainerRow> item;
     in property <[ColumnDef]> columns;
     in property <bool> indent;
     callback open-link(url: string);
+    callback logs();
 
     HorizontalLayout {
         width: root.columns[0].width;
@@ -42,11 +62,19 @@ export component ContainerCells inherits HorizontalLayout {
         text: root.item.created;
         muted: true;
     }
+    RowLogsButton {
+        width: root.columns[5].width;
+        label: "Logs of " + root.item.name;
+        clicked => {
+            root.logs();
+        }
+    }
 }
 
 export component ContainerGroupCells inherits HorizontalLayout {
     in property <ContainerRow> item;
     in property <[ColumnDef]> columns;
+    callback logs();
 
     HorizontalLayout {
         width: root.columns[0].width + root.columns[1].width;
@@ -78,5 +106,15 @@ export component ContainerGroupCells inherits HorizontalLayout {
         width: root.columns[2].width;
         text: root.item.state;
         tone: root.item.tone;
+    }
+    Rectangle {
+        width: root.columns[3].width + root.columns[4].width;
+    }
+    RowLogsButton {
+        width: root.columns[5].width;
+        label: "Logs of the Compose project " + root.item.name;
+        clicked => {
+            root.logs();
+        }
     }
 }

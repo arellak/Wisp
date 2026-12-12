@@ -18,7 +18,7 @@ use super::{
 use crate::{
     services::{SettingsRequest, Sink, Update, compose::ComposeCommand},
     state::{
-        pull::{PullProgress, PullView},
+        pull::{PullFailure, PullPhase, PullProgress, PullView},
         resources::format::{short_id, size},
     },
 };
@@ -47,6 +47,8 @@ pub enum Request {
     PruneImages(PruneScope),
     Pull(String),
     CancelPull,
+    /// The engine a waiting pull started cannot run; the message says why.
+    EngineFailed(String),
     Run(Box<RunSpec>),
     InspectImage(String),
     Volume(VolumeRequest),
@@ -86,6 +88,8 @@ pub struct ActionOptions {
     pub pull_frame: Duration,
     /// Container actions of one bulk request run this many at a time.
     pub parallel: usize,
+    /// How long a pull waits for the engine it started.
+    pub engine_start: Duration,
 }
 
 impl Default for ActionOptions {
@@ -93,6 +97,7 @@ impl Default for ActionOptions {
         Self {
             pull_frame: Duration::from_millis(100),
             parallel: 4,
+            engine_start: Duration::from_secs(180),
         }
     }
 }
@@ -105,10 +110,14 @@ pub type AfterPrune = Box<dyn Fn()>;
 /// Opens a terminal with a shell in the container; returns the error to show.
 pub type OpenTerminal = Box<dyn Fn(&Target) -> Result<(), String>>;
 
+/// Asks wispd to start the engine.
+pub type StartEngine = Box<dyn Fn()>;
+
 /// What actions do outside the Docker API.
 pub struct Hooks {
     pub after_prune: AfterPrune,
     pub open_terminal: OpenTerminal,
+    pub start_engine: StartEngine,
 }
 
 impl Hooks {
@@ -116,19 +125,34 @@ impl Hooks {
         Self {
             after_prune: Box::new(|| {}),
             open_terminal: Box::new(|_| Ok(())),
+            start_engine: Box::new(|| {}),
         }
     }
 }
 
+/// A pull that waits for the engine it started.
+struct PendingPull {
+    reference: String,
+    until: Instant,
+}
+
+fn publish_pull(sink: &Sink, reference: &str, phase: PullPhase) {
+    sink(Update::Action(ActionUpdate::Pull(PullView::new(
+        reference, phase,
+    ))));
+}
+
 /// Runs the actions the user starts in the GUI. Requests only reach the Docker API while wispd
 /// reports the engine running: any request on the relay would start a stopped engine (#36), so
-/// the GUI answers with [`ActionUpdate::EngineRequired`] and offers to start it instead.
-/// Results show up through the events feed; failures go to a toast with Docker's message.
+/// the GUI answers with [`ActionUpdate::EngineRequired`] and offers to start it instead. A pull
+/// is the exception: the user asked for an image, so it asks wispd to start the engine and
+/// waits for it. Results show up through the events feed; failures go to a toast with Docker's
+/// message.
 pub async fn run(
     api: impl DockerControl + DockerObjects,
     options: ActionOptions,
     mut requests: UnboundedReceiver<Request>,
-    running: watch::Receiver<bool>,
+    mut running: watch::Receiver<bool>,
     sink: Sink,
     hooks: Hooks,
 ) {
@@ -137,16 +161,43 @@ pub async fn run(
     let after_prune = &hooks.after_prune;
     let mut tasks: FuturesUnordered<Task<'_>> = FuturesUnordered::new();
     let mut cancel_pull: Option<oneshot::Sender<()>> = None;
+    let mut pending: Option<PendingPull> = None;
+    let mut watching = true;
     loop {
         tokio::select! {
             request = requests.recv() => {
                 let Some(request) = request else {
                     return;
                 };
+                if let Request::EngineFailed(message) = &request {
+                    if let Some(waiting) = pending.take() {
+                        let mut progress = PullProgress::new(&waiting.reference);
+                        progress.fail_with(PullFailure::Engine, message.clone());
+                        sink(Update::Action(ActionUpdate::Pull(progress.view())));
+                    }
+                    continue;
+                }
                 if request == Request::CancelPull {
-                    if let Some(cancel) = cancel_pull.take() {
+                    if let Some(waiting) = pending.take() {
+                        info!(reference = waiting.reference, "pull cancelled before the engine ran");
+                        let mut progress = PullProgress::new(&waiting.reference);
+                        progress.cancel();
+                        sink(Update::Action(ActionUpdate::Pull(progress.view())));
+                    } else if let Some(cancel) = cancel_pull.take() {
                         let _ = cancel.send(());
                     }
+                    continue;
+                }
+                if let Request::Pull(reference) = &request
+                    && !*running.borrow()
+                {
+                    info!(reference, "starting the engine for a pull");
+                    publish_pull(sink, reference, PullPhase::Starting);
+                    (hooks.start_engine)();
+                    pending = Some(PendingPull {
+                        reference: reference.clone(),
+                        until: Instant::now() + options.engine_start,
+                    });
                     continue;
                 }
                 if !*running.borrow() {
@@ -170,6 +221,30 @@ pub async fn run(
                         tasks.push(Box::pin(pull(api, options, reference, cancelled, sink)));
                     }
                     request => tasks.push(Box::pin(execute(api, options, request, sink, after_prune))),
+                }
+            }
+            changed = running.changed(), if pending.is_some() && watching => {
+                watching = changed.is_ok();
+                if *running.borrow_and_update()
+                    && let Some(waiting) = pending.take()
+                {
+                    let (cancel, cancelled) = oneshot::channel();
+                    cancel_pull = Some(cancel);
+                    tasks.push(Box::pin(pull(api, options, waiting.reference, cancelled, sink)));
+                }
+            }
+            () = deadline(pending.as_ref().map(|waiting| waiting.until)) => {
+                if let Some(waiting) = pending.take() {
+                    warn!(reference = waiting.reference, "the engine did not start for a pull");
+                    let mut progress = PullProgress::new(&waiting.reference);
+                    progress.fail_with(
+                        PullFailure::Engine,
+                        format!(
+                            "The engine was not running after {} seconds.",
+                            options.engine_start.as_secs(),
+                        ),
+                    );
+                    sink(Update::Action(ActionUpdate::Pull(progress.view())));
                 }
             }
             Some(()) = tasks.next(), if !tasks.is_empty() => {}
@@ -294,6 +369,7 @@ async fn execute(
         Request::Network(request) => object_actions::network(api, request).await,
         Request::Pull(_)
         | Request::CancelPull
+        | Request::EngineFailed(_)
         | Request::Detail(_)
         | Request::Compose(_)
         | Request::OpenTerminal(_)

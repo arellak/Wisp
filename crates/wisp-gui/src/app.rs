@@ -16,7 +16,7 @@ use tokio::sync::{
 use tracing::{debug, warn};
 use wisp_core::{Config, EngineState, Paths, config::WindowGeometry};
 use wisp_doctor::Target;
-use wisp_ipc::{Endpoint, EndpointError, GuiPage};
+use wisp_ipc::{DEFAULT_DOCKER_PIPE, Endpoint, EndpointError, GuiPage, InstanceArgs};
 use wisp_platform::wsl::DistroName;
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
         compose::{self, ComposeCli, ComposeCommand, ComposeOptions, TokioRunner},
         docker::{
             self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
-            DetailOptions, FeedOptions, Hooks, Request,
+            DetailOptions, FeedOptions, Hooks, Request, files::explorer::Shown,
         },
         folder, ipc,
         migration::{self as migration_service, MigrationCommand, MigrationOptions},
@@ -63,6 +63,18 @@ pub struct Options {
     pub start_daemon: bool,
     pub page: Option<GuiPage>,
     pub distro: DistroName,
+}
+
+impl Options {
+    /// What a wispd started by the app needs to serve the same instance (GH-194).
+    pub fn instance(&self) -> InstanceArgs {
+        InstanceArgs {
+            endpoint: self.endpoint.clone(),
+            docker_pipe: (self.docker_pipe != DEFAULT_DOCKER_PIPE)
+                .then(|| self.docker_pipe.clone()),
+            distro: (self.distro != DistroName::default()).then(|| self.distro.to_string()),
+        }
+    }
 }
 
 pub fn run(options: Options) -> Result<(), GuiError> {
@@ -125,12 +137,13 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let registries = crate::state::registry::bind(&app);
     let tty = crate::state::terminal::bind(&app);
     let files = crate::state::files::bind(&app, context.downloads_dir.clone());
+    let explorer = Arc::new(Shown::default());
     let closing = watch_close(&app);
     start_migration(&app, &options, &endpoint);
 
     let launcher = install_dir
         .filter(|_| options.start_daemon)
-        .and_then(|dir| DaemonLauncher::next_to(&dir, options.endpoint.clone()));
+        .and_then(|dir| DaemonLauncher::next_to(&dir, options.instance()));
     let terminal = TerminalLauncher::detect(&options.paths, &options.docker_pipe);
     let builds = crate::state::builds::bind(&app);
     let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
@@ -149,6 +162,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
             registries,
             detail: detail_commands,
             files,
+            explorer: explorer.clone(),
             tty,
             compose: compose_commands,
             troubleshoot: troubleshoot_commands,
@@ -169,7 +183,9 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         folders,
     );
 
-    app.run()?;
+    let ran = app.run();
+    explorer.release();
+    ran?;
 
     if let Some(geometry) = closing.get()
         && config.ui.window != Some(geometry)
@@ -269,6 +285,7 @@ struct Channels {
     requests: UnboundedReceiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     files: UnboundedReceiver<crate::state::files::Job>,
+    explorer: Arc<Shown>,
     tty: tokio::sync::mpsc::Receiver<docker::tty::Attach>,
     compose: UnboundedReceiver<ComposeCommand>,
     troubleshoot: UnboundedReceiver<TroubleshootCommand>,
@@ -327,6 +344,7 @@ fn spawn_services(
         requests,
         detail,
         files,
+        explorer,
         tty,
         compose: compose_commands,
         troubleshoot: troubleshoot_commands,
@@ -335,6 +353,7 @@ fn spawn_services(
     let registry = crate::services::registry::Client::new(&target.paths, docker_pipe);
     let buildx = crate::services::builds::Buildx::new(&target.paths, docker_pipe, TokioRunner);
     let prune = trim.clone();
+    let engine = trim.clone();
     thread::Builder::new()
         .name("wisp-gui-ipc".to_owned())
         .spawn(move || {
@@ -346,10 +365,13 @@ fn spawn_services(
                     open_terminal: Box::new(move |target| {
                         terminal.launch(target).map_err(|error| error.to_string())
                     }),
+                    start_engine: Box::new(move || {
+                        let _ = engine.send(Command::Engine(EngineAction::Start));
+                    }),
                 };
                 let actions = actions(api.clone(), requests, running.clone(), sink.clone(), hooks);
                 let tty = docker::tty::run(api.clone(), tty);
-                let files = crate::state::files::run(api.clone(), files);
+                let files = crate::state::files::run(api.clone(), files, explorer);
                 let details = {
                     let (api, running, sink) = (api.clone(), running.clone(), sink.clone());
                     async move {
@@ -535,13 +557,14 @@ fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
 }
 
 fn start_migration(app: &AppWindow, options: &Options, endpoint: &Endpoint) {
-    let migration_options = match MigrationOptions::new(&options.paths, &options.docker_pipe) {
-        Ok(migration_options) => migration_options,
-        Err(error) => {
-            warn!(error = %error, "the Docker Desktop migration is not available");
-            return;
-        }
-    };
+    let migration_options =
+        match MigrationOptions::new(&options.paths, &options.distro, &options.docker_pipe) {
+            Ok(migration_options) => migration_options,
+            Err(error) => {
+                warn!(error = %error, "the Docker Desktop migration is not available");
+                return;
+            }
+        };
     let wizard = migration::SharedWizard::default();
     let sink = migration::sink(app, wizard.clone());
     match migration_service::spawn(migration_options, endpoint.clone(), sink) {
@@ -561,5 +584,44 @@ fn save_window(commands: &UnboundedSender<Command>, geometry: WindowGeometry) {
         && saved.recv_timeout(SAVE_WAIT).is_err()
     {
         warn!("saving the window geometry timed out");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(endpoint: Option<&str>, docker_pipe: &str, distro: &str) -> Options {
+        Options {
+            paths: Paths::under(PathBuf::from("home"), PathBuf::from("resources")),
+            endpoint: endpoint.map(str::to_owned),
+            docker_pipe: docker_pipe.to_owned(),
+            start_daemon: true,
+            page: None,
+            distro: DistroName::new(distro).unwrap(),
+        }
+    }
+
+    /// GH-194.
+    #[test]
+    fn a_daemon_started_by_the_app_serves_its_instance() {
+        let custom = options(
+            Some("wisp-test-review"),
+            "wisp-test-review",
+            "wisp-test-review",
+        );
+        assert_eq!(
+            custom.instance().to_args(),
+            [
+                "--endpoint",
+                "wisp-test-review",
+                "--docker-pipe",
+                "wisp-test-review",
+                "--distro",
+                "wisp-test-review",
+            ],
+        );
+        let normal = options(None, DEFAULT_DOCKER_PIPE, DistroName::default().as_str());
+        assert!(normal.instance().to_args().is_empty());
     }
 }

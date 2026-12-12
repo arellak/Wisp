@@ -21,7 +21,7 @@ use wisp_platform::EngineHost;
 use wisp_update::{
     Arch, InstallPlan, InstallStep, Manifest, PendingUpdate, Releases, UpdateError, UpdateKind,
     VerifiedInstaller, Version,
-    install::MsiProperty,
+    install::{InstallOutcome, MsiProperty},
     record::{self, InstallResult, unix_now},
     releases::verify_file,
 };
@@ -81,6 +81,9 @@ pub struct UpdateService<H> {
     state: watch::Sender<UpdateState>,
     inner: Mutex<Inner>,
     trigger: Notify,
+    /// Wakes the health watch when a check, install or downgrade ends: an engine failure
+    /// it skipped meanwhile still offers the downgrade (GH-189).
+    idle: Notify,
 }
 
 #[derive(Default)]
@@ -146,11 +149,13 @@ impl<H: EngineHost> UpdateService<H> {
             state: watch::Sender::new(UpdateState {
                 current: current.to_string(),
                 checked_at,
+                reboot_required: None,
                 phase,
             }),
             current,
             inner: Mutex::default(),
             trigger: Notify::new(),
+            idle: Notify::new(),
         })
     }
 
@@ -260,6 +265,7 @@ impl<H: EngineHost> UpdateService<H> {
 
     fn end_busy(&self) {
         lock(&self.inner).busy = false;
+        self.idle.notify_one();
     }
 
     async fn check_once(&self) {
@@ -267,6 +273,7 @@ impl<H: EngineHost> UpdateService<H> {
             return;
         };
         if !self.begin_check() {
+            lock(&self.inner).retry_at = Some(Instant::now() + self.timing.retry);
             return;
         }
         self.set_phase(UpdatePhase::Checking);
@@ -401,6 +408,7 @@ impl<H: EngineHost> UpdateService<H> {
             installer: offer.verified.installer.clone(),
             engine_was_running: was_running,
             started_at: unix_now(),
+            reboot_required: false,
         };
         let plan = self.plan(
             &version,
@@ -532,15 +540,21 @@ impl<H: EngineHost> UpdateService<H> {
         let dir = self.dirs.downloads();
         let current = failed.clone();
         let older = blocking(move || {
-            verify_file(&current.msi, &current.installer).map_err(|e| {
+            let cached = |e: &dyn std::fmt::Display| {
                 UpdateError::InvalidManifest(format!(
                     "the package of {} is no longer in the update cache ({e}); reinstall {} from the release page",
                     current.to, current.from,
                 ))
-            })?;
+            };
+            verify_file(&current.msi, &current.installer).map_err(|e| cached(&e))?;
             let manifest = releases.release(&version)?;
             let installer = manifest.installer(Arch::current())?.clone();
-            releases.download(&installer, &dir)
+            let older = releases.download(&installer, &dir)?;
+            if older.path == current.msi {
+                return Err(cached(&"the earlier package has the same file name"));
+            }
+            verify_file(&current.msi, &current.installer).map_err(|e| cached(&e))?;
+            Ok(older)
         })
         .await
         .map_err(|e| ErrorPayload::from_error(&e))?;
@@ -559,6 +573,7 @@ impl<H: EngineHost> UpdateService<H> {
             installer: older.installer.clone(),
             engine_was_running: true,
             started_at: unix_now(),
+            reboot_required: false,
         };
         let plan = self.plan(
             &failed.from,
@@ -591,6 +606,9 @@ impl<H: EngineHost> UpdateService<H> {
             }
         };
         let _ = record::remove(&self.dirs.result());
+        let rebooting = result
+            .as_ref()
+            .is_some_and(|result| result.outcome == InstallOutcome::RebootRequired);
         if let Some(result) = &result
             && !result.outcome.installed()
         {
@@ -612,10 +630,27 @@ impl<H: EngineHost> UpdateService<H> {
                 None
             }
         };
-        let Some(pending) = pending else {
+        let Some(mut pending) = pending else {
+            if let Some(result) = result.filter(|_| rebooting) {
+                self.reboot_required(&result.version);
+            }
             return;
         };
+        if rebooting && !pending.reboot_required {
+            pending.reboot_required = true;
+            if let Err(e) = pending.save(&self.dirs.pending()) {
+                warn!(error = %e, "cannot record that the update waits for a restart");
+            }
+        }
+        if rebooting || (pending.reboot_required && pending.to != self.current) {
+            self.reboot_required(&pending.to.to_string());
+        }
         if pending.to != self.current {
+            if pending.reboot_required {
+                info!(to = %pending.to, "the update takes effect once Windows restarts");
+                lock(&self.inner).pending = Some(pending);
+                return;
+            }
             info!(to = %pending.to, "the update did not take effect");
             let _ = record::remove(&self.dirs.pending());
             return;
@@ -634,13 +669,23 @@ impl<H: EngineHost> UpdateService<H> {
         }
     }
 
+    fn reboot_required(&self, version: &str) {
+        warn!(%version, "the update needs a restart of Windows to finish");
+        self.state
+            .send_modify(|state| state.reboot_required = Some(version.to_owned()));
+        self.events
+            .publish(Event::Update(Box::new(self.state.borrow().clone())));
+    }
+
     /// The first engine start after an update decides: running confirms it, a failure offers
-    /// the downgrade. A later successful start withdraws the offer.
+    /// the downgrade. A later successful start withdraws the offer. A failure while a check,
+    /// install or downgrade runs is looked at again once that has ended.
     async fn watch_health(self: Arc<Self>, pending: PendingUpdate) {
         let mut states = self.engine.subscribe();
         if pending.engine_was_running {
             self.restart_engine();
         }
+        let mut changed = true;
         loop {
             let state = states.borrow_and_update().clone();
             match state {
@@ -656,7 +701,11 @@ impl<H: EngineHost> UpdateService<H> {
                     self.prune_downloads();
                     return;
                 }
-                EngineState::Failed { message, .. } if !lock(&self.inner).busy => {
+                EngineState::Failed { message, .. }
+                    if !lock(&self.inner).busy
+                        && (changed
+                            || !matches!(self.phase(), UpdatePhase::RollbackOffered(_))) =>
+                {
                     warn!(%message, "the engine failed after the update; offering the downgrade");
                     self.set_phase(UpdatePhase::RollbackOffered(RollbackOffer {
                         version: pending.from.to_string(),
@@ -665,9 +714,15 @@ impl<H: EngineHost> UpdateService<H> {
                 }
                 _ => {}
             }
-            if states.changed().await.is_err() {
-                return;
-            }
+            changed = tokio::select! {
+                result = states.changed() => {
+                    if result.is_err() {
+                        return;
+                    }
+                    true
+                }
+                () = self.idle.notified() => false,
+            };
         }
     }
 }

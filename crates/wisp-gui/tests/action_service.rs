@@ -26,7 +26,7 @@ use wisp_gui::{
             objects::{NetworkDetail, VolumeDetail},
         },
     },
-    state::pull::PullPhase,
+    state::pull::{PullFailure, PullPhase, PullView},
 };
 
 #[derive(Default)]
@@ -72,6 +72,16 @@ impl FakeControl {
             .last()
             .unwrap()
             .send(Ok(message))
+            .unwrap();
+    }
+
+    fn fail_pull(&self, error: ApiError) {
+        self.0
+            .borrow()
+            .pulls
+            .last()
+            .unwrap()
+            .send(Err(error))
             .unwrap();
     }
 
@@ -156,8 +166,8 @@ impl DockerObjects for FakeControl {
         })
     }
 
-    async fn export_volume(&self, name: &str, path: &Path) -> Result<u64, ApiError> {
-        self.call(format!("volume export {name} {}", path.display()))?;
+    async fn export_volume(&self, name: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
+        self.call(format!("volume export {name} {} {replace}", path.display()))?;
         Ok(10_240)
     }
 
@@ -213,6 +223,7 @@ impl Recorder {
 struct Harness {
     api: FakeControl,
     trims: Rc<Cell<usize>>,
+    starts: Rc<Cell<usize>>,
     recorder: Recorder,
     requests: mpsc::UnboundedSender<Request>,
     running: watch::Sender<bool>,
@@ -226,6 +237,8 @@ impl Harness {
         let (running, watch) = watch::channel(running);
         let trims = Rc::new(Cell::new(0));
         let counted = trims.clone();
+        let starts = Rc::new(Cell::new(0));
+        let started = starts.clone();
         local.spawn_local(actions::run(
             api.clone(),
             ActionOptions::default(),
@@ -234,12 +247,14 @@ impl Harness {
             recorder.sink(),
             actions::Hooks {
                 after_prune: Box::new(move || counted.set(counted.get() + 1)),
+                start_engine: Box::new(move || started.set(started.get() + 1)),
                 ..actions::Hooks::none()
             },
         ));
         Self {
             api,
             trims,
+            starts,
             recorder,
             requests,
             running,
@@ -279,10 +294,10 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
                 targets: vec![target("web")],
             })
             .await;
-            h.send(Request::Pull("alpine:latest".to_owned())).await;
             h.send(Request::PruneImages(PruneScope::Dangling)).await;
             assert!(h.api.calls().is_empty(), "{:?}", h.api.calls());
-            assert_eq!(h.recorder.take(), vec![ActionUpdate::EngineRequired; 3]);
+            assert_eq!(h.recorder.take(), vec![ActionUpdate::EngineRequired; 2]);
+            assert_eq!(h.starts.get(), 0, "only a pull starts the engine");
 
             h.running.send_replace(true);
             h.send(Request::Containers {
@@ -295,6 +310,125 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
                 h.recorder.take().is_empty(),
                 "success shows through the events feed",
             );
+        })
+        .await;
+}
+
+fn pull_views(updates: Vec<ActionUpdate>) -> Vec<PullView> {
+    updates
+        .into_iter()
+        .map(|update| match update {
+            ActionUpdate::Pull(view) => view,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pull_starts_the_engine_and_waits_for_it() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, false);
+            h.send(Request::Pull("alpine:3.20".to_owned())).await;
+            assert_eq!(h.starts.get(), 1);
+            assert!(h.api.calls().is_empty(), "nothing reaches a stopped engine");
+            let views = pull_views(h.recorder.take());
+            assert_eq!(views.len(), 1);
+            assert_eq!(views[0].phase, PullPhase::Starting);
+            assert_eq!(views[0].reference, "alpine:3.20");
+
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(h.api.calls(), ["pull alpine:3.20"]);
+            assert_eq!(pull_views(h.recorder.take())[0].phase, PullPhase::Running);
+            h.api.send(message("a258b2a6b59a", "Pull complete", 0, 0));
+            h.api.end_pull();
+            sleep(Duration::from_millis(1)).await;
+            let views = pull_views(h.recorder.take());
+            assert_eq!(views.last().unwrap().phase, PullPhase::Done);
+            assert_eq!(h.starts.get(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pull_waiting_for_the_engine_can_be_cancelled_time_out_or_fail() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, false);
+            h.send(Request::Pull("alpine:3.20".to_owned())).await;
+            h.send(Request::CancelPull).await;
+            let views = pull_views(h.recorder.take());
+            assert_eq!(views.last().unwrap().phase, PullPhase::Cancelled);
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(1)).await;
+            h.running.send_replace(false);
+            sleep(Duration::from_millis(1)).await;
+            assert!(h.api.calls().is_empty(), "a cancelled pull stays cancelled");
+
+            h.send(Request::Pull("alpine:3.20".to_owned())).await;
+            h.recorder.take();
+            sleep(ActionOptions::default().engine_start + Duration::from_secs(1)).await;
+            let views = pull_views(h.recorder.take());
+            let [failed] = views.as_slice() else {
+                panic!("{views:?}");
+            };
+            assert_eq!(failed.phase, PullPhase::Failed);
+            assert_eq!(failed.failure, Some(PullFailure::Engine));
+            assert_eq!(
+                failed.message,
+                "The engine was not running after 180 seconds.",
+            );
+
+            h.send(Request::Pull("alpine:3.20".to_owned())).await;
+            h.recorder.take();
+            h.send(Request::EngineFailed("dockerd exited (1)".to_owned()))
+                .await;
+            let views = pull_views(h.recorder.take());
+            assert_eq!(views[0].failure, Some(PullFailure::Engine));
+            assert_eq!(views[0].message, "dockerd exited (1)");
+            h.send(Request::EngineFailed("again".to_owned())).await;
+            assert!(h.recorder.take().is_empty(), "only a waiting pull fails");
+            assert_eq!(h.starts.get(), 3);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pull_errors_are_sorted_for_the_dialog() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            for (error, failure) in [
+                (
+                    "toomanyrequests: You have reached your unauthenticated pull rate limit.",
+                    PullFailure::RateLimit,
+                ),
+                (
+                    "manifest for alpine:nope not found: manifest unknown: manifest unknown",
+                    PullFailure::NotFound,
+                ),
+                (
+                    "pull access denied for nosuch/thing, repository does not exist",
+                    PullFailure::Denied,
+                ),
+            ] {
+                h.send(Request::Pull("alpine:nope".to_owned())).await;
+                h.api.fail_pull(ApiError::Docker(
+                    bollard::errors::Error::DockerStreamError {
+                        error: error.to_owned(),
+                    },
+                ));
+                sleep(Duration::from_millis(1)).await;
+                let views = pull_views(h.recorder.take());
+                let last = views.last().unwrap();
+                assert_eq!(last.phase, PullPhase::Failed, "{error}");
+                assert_eq!(last.failure, Some(failure), "{error}");
+                assert_eq!(last.message, error);
+            }
         })
         .await;
 }
@@ -523,6 +657,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
             h.send(Request::Volume(VolumeRequest::Export {
                 name: "data".to_owned(),
                 path: archive.clone(),
+                replace: false,
             }))
             .await;
             h.send(Request::Volume(VolumeRequest::Import {
@@ -538,7 +673,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                     "volume create data local",
                     "system df",
                     "volume inspect data",
-                    r"volume export data C:\Users\me\Downloads\data.tar",
+                    r"volume export data C:\Users\me\Downloads\data.tar false",
                     r"volume import copy C:\Users\me\Downloads\data.tar",
                     "volume prune All",
                 ],

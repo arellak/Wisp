@@ -128,7 +128,7 @@ With `engine.lazy_start = true`, the first request on `\\.\pipe\wisp_engine` sta
 
 wispd names the process behind the request that starts the engine, and the request without its query, in its log: `the engine is starting, started by docker.exe (pwsh.exe): GET /containers/json`. For the docker CLI, compose and `wisp.exe`, the program that ran them follows in brackets. A process wispd cannot name shows as `pid 1234`, one whose id it cannot read as `unknown client`; naming it never delays or fails the request. While that engine run lasts, `wisp status` (`started` row), the tray's tooltip and `get_stats` ([ipc.md](ipc.md)) show it too; an engine started by `wisp start`, the GUI or the tray shows none.
 
-`GET /_ping` and `HEAD /_ping` do not start a stopped engine: once wispd has seen one real ping answer, it answers pings itself with dockerd's last headers (`Api-Version`, `Ostype`, …), so the docker CLI negotiates the API version as usual and the request after the ping starts the engine. IDEs that poll `/_ping` therefore neither start the engine nor keep it running. Only the very first ping after wispd starts, before any answer is known, starts the engine. `/version`, `/info` and every other request start it and wait.
+After a successful ping, wispd answers bodyless `GET /_ping` and `HEAD /_ping` from its cache while the engine is stopped. It reuses dockerd's headers (`Api-Version`, `Ostype`, …) for API negotiation. Until that first success a ping can start the engine. Pings never reset the idle timer. Queries for `/version`, `/info` and resource lists start the engine and count as use, including [requests from IDEs](research/ide-polling.md). With notifications enabled, the tray announces a client-initiated start if it is still pending after one second.
 
 `GET /events` does not start a stopped engine either. wispd holds the request without an answer until something else starts the engine (a docker command, `wisp start`, the GUI's start button) and then forwards it, so `docker events` and watchers such as Portainer or lazydocker show events again once the engine runs. Holding is preferred over an immediate HTTP 503 because watchers reconnect when a request fails: each retry would either start the engine (with lazy start) or turn into a retry loop. A held client can give up at any time by closing the connection. An events request that arrives during an idle stop waits for the stop and is then held the same way, so a reconnecting watcher does not restart the engine it just stopped. With `engine.lazy_start = false`, an events request to a stopped engine gets the same 503 as every other request.
 
@@ -267,22 +267,27 @@ The file is written with sorted keys, so the same settings always give the same 
 
 ### Firewall backend
 
-Wisp runs dockerd with `firewall-backend = "iptables"`, Docker's default, so Swarm, the `DOCKER-USER` chain and IPv6 networks work as usual. dockerd's iptables backend enables IPv4 and, for IPv6 networks, IPv6 forwarding itself and sets the policy of the `FORWARD` chain to `DROP`.
+Wisp runs dockerd with `firewall-backend = "iptables"`, Docker's default, so Swarm and the `DOCKER-USER` chain work as usual. dockerd's iptables backend enables IPv4 forwarding and, when an IPv6 network is created, IPv6 forwarding (`net.ipv6.conf.all.forwarding` and `net.ipv6.conf.default.forwarding`) itself, and sets the policy of the `FORWARD` chain to `DROP` when it turns forwarding on.
 
-The nftables backend is opt-in. dockerd then writes its bridge rules in one `nft` transaction instead of one `iptables` call per rule, which cut dockerd's firewall setup at every engine start from about 0.6 s to 0.25 s in our measurements (#36):
+The nftables backend is opt-in: *Settings > Docker > Container networking > Firewall backend* in the app (with an explanation of the trade-offs), or in config.toml:
 
 ```toml
 [docker.daemon]
 firewall-backend = "nftables"
 ```
 
-It applies at the next engine start. The backend is experimental in Docker Engine 29, and it behaves differently from the iptables backend:
+dockerd then writes its bridge rules in one `nft` transaction instead of one `iptables` call per rule. That cut dockerd's firewall setup at every engine start from 0.71 s to 0.25 s, and the warm start from 2.02 s to 1.53 s (medians of 15 starts each, [warm start per firewall backend](benchmarks.md#warm-start-per-firewall-backend), [#191](https://github.com/arellak/Wisp/issues/191)).
+
+It applies at the next engine start; the app offers the restart after the change is applied. To switch back, choose iptables (or remove the key) and restart the engine. The backend is experimental in Docker Engine 29, and it behaves differently from the iptables backend:
 
 - **Swarm** cannot be enabled (`docker swarm init` fails, per Docker's documentation; not tried with Wisp).
 - **`DOCKER-USER`** does not exist. Own rules go into your own nftables table; see Docker's [nftables documentation](https://docs.docker.com/engine/network/firewall-nftables/).
-- **IPv4 forwarding.** dockerd only checks it, so wisp-agent enables `net.ipv4.ip_forward` before dockerd starts, unless `ip-forward = false`. The iptables backend enables it itself, so both backends leave the same value.
-- **IPv6 networks** (`docker network create --ipv6`, `enable_ipv6` in compose) fail with `IPv6 global forwarding is disabled`, because neither dockerd nor Wisp enables IPv6 forwarding with this backend. The default bridge has no IPv6 and is not affected.
-- The `FORWARD` chain's policy is left alone.
+- **IP forwarding.** dockerd only checks it, so wisp-agent enables `net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding` and `net.ipv6.conf.default.forwarding` before dockerd starts, unless `ip-forward = false`. These are the switches the iptables backend sets itself; it sets the IPv6 ones only when the first IPv6 network is created, Wisp at every engine start, because dockerd gives it no hook for the network creation. A failed IPv6 write is a warning: the engine starts, only IPv6 networks fail.
+- **IPv6 networks** (`docker network create --ipv6`, `enable_ipv6` in compose) work. With `ip-forward = false` they fail with `IPv6 global forwarding is disabled`.
+- The `FORWARD` chain's policy is left alone; the nftables backend adds no `DROP` policy for other forwarded traffic.
+- **Switching.** Starting with nftables, dockerd removes most of its iptables chains; the `ip filter`, `ip nat` and `ip raw` tables (and their `ip6` twins) stay. Starting with iptables again, dockerd removes its `ip docker-bridges` and `ip6 docker-bridges` tables.
+
+Verified on 2026-12-12 with `crates/wispd/tests/firewall_backend_wsl.rs` in a disposable distro in the shared WSL network namespace (nftables, iptables, nftables, iptables, switched through `set_config` and an engine restart). With each backend: published port reached from Windows `localhost`, container to container on a user network and on the compose default network, outbound HTTPS from a container, `host.docker.internal` resolved and answered `ping`, an IPv6 network created and its containers reached each other over IPv6. The `docker-bridges` tables existed only while nftables ran. The test saves the namespace's firewall tables, forwarding switches and `docker0` first and restores them at the end.
 
 ### Sharing the WSL network with Docker Desktop
 

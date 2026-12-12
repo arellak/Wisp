@@ -9,7 +9,11 @@ use std::{
 use tokio::process::Command;
 use wisp_agent_proto::daemon::FirewallBackend;
 
-use crate::{log::Logger, mountinfo};
+use crate::{
+    forwarding::{self, Family, ForwardingError, Outcome, PROC_SYS},
+    log::Logger,
+    mountinfo,
+};
 
 pub const DOCKER_CONFIG_DIR: &str = "/etc/docker";
 
@@ -100,20 +104,28 @@ async fn mount(fs_type: &str, source: &str, target: &str, options: &str) -> Resu
     }
 }
 
-const IPV4_FORWARD: &str = "/proc/sys/net/ipv4/ip_forward";
-
 /// For dockerd's nftables backend, which checks IPv4 forwarding but leaves it to the host.
-/// The sysctl belongs to the agent's network namespace, on WSL the one every distro shares;
-/// dockerd's iptables backend writes the same value there itself.
-pub fn enable_ipv4_forwarding(logger: &Logger) -> Result<(), EnvError> {
-    let path = Path::new(IPV4_FORWARD);
-    let current = fs::read_to_string(path).map_err(io_error("read", path))?;
-    if current.trim() == "1" {
-        return Ok(());
+pub fn enable_ipv4_forwarding(logger: &Logger) -> Result<(), ForwardingError> {
+    if let Outcome::Enabled(_) = forwarding::enable(Path::new(PROC_SYS), Family::Ipv4)? {
+        logger.info("enabled IPv4 forwarding for dockerd's nftables firewall backend");
     }
-    fs::write(path, "1\n").map_err(io_error("write", path))?;
-    logger.info("enabled IPv4 forwarding for dockerd's nftables firewall backend");
     Ok(())
+}
+
+/// Only IPv6 networks need it, so a failure is a warning: the engine and IPv4 networks work.
+pub fn enable_ipv6_forwarding(logger: &Logger) {
+    match forwarding::enable(Path::new(PROC_SYS), Family::Ipv6) {
+        Ok(Outcome::Enabled(_)) => {
+            logger.info("enabled IPv6 forwarding for dockerd's nftables firewall backend");
+        }
+        Ok(Outcome::AlreadyOn) => {}
+        Ok(Outcome::Unavailable) => {
+            logger.info("the kernel has no IPv6; IPv6 networks are unavailable");
+        }
+        Err(e) => logger.warn(format!(
+            "{e}; IPv6 networks fail with dockerd's nftables firewall backend",
+        )),
+    }
 }
 
 /// Only a warning, so it runs beside the engine start instead of before it.

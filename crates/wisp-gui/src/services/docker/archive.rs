@@ -5,7 +5,8 @@
 //! numeric owners and modes from the tar.
 
 use std::{
-    path::{Path, PathBuf},
+    ffi::OsString,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -22,6 +23,7 @@ use bollard::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
+use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, info, warn};
 use wisp_volume_helper::{HelperImage, HelperSpec, MOUNT_DIR, remove_options};
@@ -37,6 +39,13 @@ const HELPER_IMAGE: &str = "wisp-volume-helper:empty";
 const EMPTY_TAR: [u8; 1024] = [0; 1024];
 const CHUNK: usize = 256 * 1024;
 
+fn exists(path: &Path) -> ApiError {
+    file_error("replace", path)(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "a file exists there already",
+    ))
+}
+
 fn file_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> ApiError {
     let path = path.to_owned();
     move |source| ApiError::File {
@@ -46,11 +55,20 @@ fn file_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) 
     }
 }
 
-/// The file an export writes to until it is complete.
-pub fn partial_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(".part");
-    path.with_file_name(name)
+/// A new file next to `path` that only this export writes to; it is deleted unless the
+/// export publishes it.
+fn staging_file(path: &Path) -> std::io::Result<NamedTempFile> {
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let mut prefix = OsString::from(".");
+    prefix.push(path.file_name().unwrap_or_default());
+    prefix.push(".");
+    tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(".part")
+        .tempfile_in(folder)
 }
 
 struct Helper {
@@ -67,14 +85,15 @@ impl VolumeArchive {
         Self { docker }
     }
 
-    pub async fn export(&self, volume: &str, path: &Path) -> Result<u64, ApiError> {
+    /// Writes the volume to `path`. An existing file there is replaced only with `replace`.
+    pub async fn export(&self, volume: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
+        if !replace && tokio::fs::try_exists(path).await.unwrap_or(false) {
+            return Err(exists(path));
+        }
         self.docker.inspect_volume(volume).await?;
         let helper = self.helper(volume, true).await?;
-        let result = self.download(&helper.container, path).await;
+        let result = self.download(&helper.container, path, replace).await;
         self.release(helper).await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(partial_path(path)).await;
-        }
         let bytes = result?;
         info!(volume, bytes, path = %path.display(), "exported a volume");
         Ok(bytes)
@@ -134,11 +153,15 @@ impl VolumeArchive {
         Ok(bytes)
     }
 
-    async fn download(&self, container: &str, path: &Path) -> Result<u64, ApiError> {
-        let partial = partial_path(path);
-        let mut file = tokio::fs::File::create(&partial)
-            .await
-            .map_err(file_error("create", &partial))?;
+    async fn download(&self, container: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
+        let staging = staging_file(path).map_err(file_error("create", path))?;
+        let partial = staging.path().to_owned();
+        let mut file = tokio::fs::File::from_std(
+            staging
+                .as_file()
+                .try_clone()
+                .map_err(file_error("create", &partial))?,
+        );
         let mut archive = self.docker.download_from_container(
             container,
             Some(DownloadFromContainerOptions {
@@ -158,10 +181,18 @@ impl VolumeArchive {
             .await
             .map_err(file_error("write", &partial))?;
         drop(file);
-        tokio::fs::rename(&partial, path)
-            .await
-            .map_err(file_error("write", path))?;
-        Ok(bytes)
+        let published = if replace {
+            staging.persist(path)
+        } else {
+            staging.persist_noclobber(path)
+        };
+        match published {
+            Ok(_) => Ok(bytes),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(exists(path))
+            }
+            Err(error) => Err(file_error("write", path)(error.error)),
+        }
     }
 
     async fn upload(&self, container: &str, file: tokio::fs::File) -> Result<u64, ApiError> {
@@ -295,10 +326,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exports_write_next_to_the_target() {
+    fn exports_stage_in_a_new_file_next_to_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("data.tar");
+        std::fs::write(dir.path().join("data.tar.part"), b"unrelated").unwrap();
+        let first = staging_file(&target).unwrap();
+        let second = staging_file(&target).unwrap();
+        assert_eq!(first.path().parent(), Some(dir.path()));
+        assert_ne!(first.path(), second.path());
+        let name = first
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.starts_with(".data.tar.") && name.ends_with(".part"),
+            "{name}",
+        );
+        drop((first, second));
         assert_eq!(
-            partial_path(Path::new(r"C:\Users\me\Downloads\data.tar")),
-            Path::new(r"C:\Users\me\Downloads\data.tar.part"),
+            std::fs::read(dir.path().join("data.tar.part")).unwrap(),
+            b"unrelated",
         );
     }
 }

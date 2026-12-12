@@ -1,9 +1,10 @@
-import { ButtonKind, ContainerOp, ContainerSelection, EngineStatus, ListFilter } from "../types.slint";
+import { Theme } from "../theme.slint";
+import { ButtonKind, ContainerOp, ContainerSelection, DetailTab, EngineStatus, ListFilter } from "../types.slint";
 import { Button } from "button.slint";
 import { Checkbox } from "checkbox.slint";
 import { StartEngineButton } from "engine-gate.slint";
 import { Icons } from "icon.slint";
-import { Toolbar, ToolbarSpacer } from "toolbar.slint";
+import { Toolbar, ToolbarSeparator, ToolbarSpacer } from "toolbar.slint";
 
 export component ContainerToolbar inherits Toolbar {
     in property <ContainerSelection> selection;
@@ -11,12 +12,14 @@ export component ContainerToolbar inherits Toolbar {
     in property <EngineStatus> engine;
     callback action(op: ContainerOp);
     callback remove();
+    callback open(tab: DetailTab);
     callback filter-changed(filter: ListFilter);
     callback start-engine();
 
     property <bool> running: root.engine.can-stop;
     property <bool> resume: root.selection.can-unpause && !root.selection.can-pause;
 
+    spacing: Theme.space-xs;
     accessible-label: "Container actions";
 
     if !root.running: StartEngineButton {
@@ -70,6 +73,25 @@ export component ContainerToolbar inherits Toolbar {
             root.remove();
         }
     }
+    ToolbarSeparator { }
+    Button {
+        text: "Logs";
+        icon: Icons.logs;
+        kind: ButtonKind.ghost;
+        enabled: root.selection.count == 1;
+        clicked => {
+            root.open(DetailTab.logs);
+        }
+    }
+    Button {
+        text: "Details";
+        icon: Icons.info;
+        kind: ButtonKind.ghost;
+        enabled: root.selection.count == 1;
+        clicked => {
+            root.open(DetailTab.details);
+        }
+    }
     ToolbarSpacer { }
     Checkbox {
         text: "Show stopped";
@@ -79,7 +101,7 @@ export component ContainerToolbar inherits Toolbar {
         }
     }
     Checkbox {
-        text: "Group by project";
+        text: "Group projects";
         checked: root.filter.grouped;
         toggled(checked) => {
             root.filter-changed({ search: root.filter.search, show-all: root.filter.show-all, grouped: checked });

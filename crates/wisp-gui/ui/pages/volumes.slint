@@ -22,6 +22,7 @@ export component VolumesPage inherits Rectangle {
     in property <[VolumeRow]> rows;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
     callback key-pressed(key: ListKey, shift: bool) -> int;
+    in property <string> search;
     callback filter-changed(filter: ListFilter);
     callback start-engine();
 
@@ -32,7 +33,6 @@ export component VolumesPage inherits Rectangle {
         { title: "Size", width: 100px, sortable: true },
         { title: "Compose project", width: 180px, sortable: true },
     ];
-    property <string> search-text;
     property <int> cursor: -1;
     property <VolumeDialog> dialog;
 
@@ -45,9 +45,8 @@ export component VolumesPage inherits Rectangle {
         title: "Volumes";
         subtitle: VolumeState.stats.summary + (VolumeState.selection.count > 0 ? "  ·  " + VolumeState.selection.count + " selected" : "");
         noun: "volumes";
-        search: root.search-text;
+        search: root.search;
         search-edited(text) => {
-            root.search-text = text;
             root.filter-changed({ search: text, show-all: true, grouped: false });
         }
 
@@ -86,7 +85,7 @@ export component VolumesPage inherits Rectangle {
             engine: root.engine;
             feed: root.feed;
             count: root.rows.length;
-            filtered: root.search-text != "";
+            filtered: root.search != "";
             columns: root.columns;
             sort-column: VolumeState.sort.column;
             sort-ascending: VolumeState.sort.ascending;
@@ -204,12 +203,12 @@ export component VolumesPage inherits Rectangle {
         height: parent.height;
         volume: VolumeState.selection.name;
         suggested-path: VolumeState.suggest-export(VolumeState.selection.name);
-        check(path) => {
-            return VolumeState.check-export(path);
+        check(path, replace) => {
+            return VolumeState.check-export(path, replace);
         }
-        export(path) => {
+        export(path, replace) => {
             root.dialog = VolumeDialog.none;
-            VolumeState.export(path);
+            VolumeState.export(path, replace);
         }
         closed => {
             root.dialog = VolumeDialog.none;

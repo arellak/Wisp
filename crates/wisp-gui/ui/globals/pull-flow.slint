@@ -1,0 +1,19 @@
+import { PullState, PullTarget } from "../types.slint";
+
+export enum PullStage { pull, login, run }
+
+export global PullFlow {
+    in-out property <bool> open;
+    in-out property <PullStage> stage;
+    in-out property <string> draft;
+    in-out property <string> origin;
+    in-out property <int> reveal: -1;
+    in property <PullState> state;
+    pure callback preview(text: string) -> PullTarget;
+    callback begin(text: string);
+    callback start(text: string);
+    callback cancel();
+    callback paste();
+    callback show(name: string);
+    callback abandon(message: string);
+}

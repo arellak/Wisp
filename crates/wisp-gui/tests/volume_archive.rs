@@ -43,6 +43,7 @@ struct FakeContainer {
 
 #[derive(Debug, Default)]
 struct State {
+    fail_archive: bool,
     mount_read_only: Vec<bool>,
     images: Vec<FakeImage>,
     volumes: Vec<FakeVolume>,
@@ -263,6 +264,10 @@ fn route(
             }
             raw(StatusCode::NO_CONTENT, Vec::new())
         }
+        (Method::GET, ["containers", _, "archive"]) if state.fail_archive => reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"message": "the archive broke off"}),
+        ),
         (Method::GET, ["containers", id, "archive"]) => {
             let Some(container) = state.containers.iter().find(|c| c.id == *id).cloned() else {
                 return not_found("container");
@@ -347,7 +352,7 @@ async fn export_and_import(engine: &FakeEngine) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("data.tar");
     let archive = engine.archive();
-    let exported = archive.export("data", &file).await.unwrap();
+    let exported = archive.export("data", &file, false).await.unwrap();
     assert_eq!(exported, 2048);
     let imported = archive.import("copy", &file).await.unwrap();
     assert_eq!(imported, 2048);
@@ -440,4 +445,50 @@ async fn an_engine_without_images_gets_its_imported_image_removed_again() {
         assert!(state.images.is_empty(), "{:?}", state.images);
         assert!(state.anonymous_volumes().is_empty());
     });
+}
+
+fn folder_entries(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// GH-179: an export never replaces a backup without consent, and never touches a `.part` file
+/// it did not create.
+#[tokio::test]
+async fn an_export_keeps_existing_files_unless_replacing_is_allowed() {
+    let engine = FakeEngine::start(State {
+        images: vec![image('a', 100, &[])],
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("data.tar");
+    let part = dir.path().join("data.tar.part");
+    std::fs::write(&backup, b"old backup").unwrap();
+    std::fs::write(&part, b"someone else's file").unwrap();
+    let archive = engine.archive();
+
+    let refused = archive.export("data", &backup, false).await.unwrap_err();
+    assert!(refused.to_string().contains("exists"), "{refused}");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"old backup");
+    assert_eq!(std::fs::read(&part).unwrap(), b"someone else's file");
+
+    engine.with(|state| state.fail_archive = true);
+    assert!(archive.export("data", &backup, true).await.is_err());
+    assert_eq!(std::fs::read(&backup).unwrap(), b"old backup");
+    assert_eq!(std::fs::read(&part).unwrap(), b"someone else's file");
+    assert_eq!(folder_entries(dir.path()), ["data.tar", "data.tar.part"]);
+
+    engine.with(|state| state.fail_archive = false);
+    let bytes = archive.export("data", &backup, true).await.unwrap();
+    assert_eq!(bytes, 2048);
+    assert_eq!(std::fs::read(&backup).unwrap(), data_volume().tar);
+    assert_eq!(std::fs::read(&part).unwrap(), b"someone else's file");
+    assert_eq!(folder_entries(dir.path()), ["data.tar", "data.tar.part"]);
+    engine.with(|state| assert!(state.containers.is_empty(), "no helper is left"));
 }

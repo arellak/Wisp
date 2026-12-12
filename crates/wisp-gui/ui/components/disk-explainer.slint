@@ -1,0 +1,25 @@
+import { Theme } from "../theme.slint";
+import { LinkText } from "link-text.slint";
+
+export component DiskExplainer inherits VerticalLayout {
+    in-out property <bool> expanded;
+
+    spacing: Theme.space-xs;
+
+    HorizontalLayout {
+        alignment: start;
+        LinkText {
+            text: root.expanded ? "Hide the explanation" : "What do these numbers mean?";
+            clicked => {
+                root.expanded = !root.expanded;
+            }
+        }
+    }
+    if root.expanded: Text {
+        text: "Used inside the engine disk is what images, containers, volumes and the build cache take in the engine's Linux disk, out of the most it can grow to. That disk is one file on Windows, ext4.vhdx. The file grows as the engine writes and does not shrink on its own when you delete something, so it can be larger than the used space. Trim hands space freed inside back to Windows while the engine runs; the engine also does this when it stops idle. Reclaim disk space trims and then compacts the file; a disk that is not sparse yet needs a short engine stop for that.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+    }
+}

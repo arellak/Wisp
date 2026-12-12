@@ -74,18 +74,22 @@ fn volumes_round_trip_through_a_tar_and_networks_list_their_containers() {
         assert_eq!(code, 0, "{output}");
 
         let started = Instant::now();
-        let exported = api.export_volume("source", &archive).await.unwrap();
+        let exported = api.export_volume("source", &archive, false).await.unwrap();
         eprintln!("exported {exported} bytes in {:?}", started.elapsed());
         assert_eq!(exported, std::fs::metadata(&archive).unwrap().len());
         assert!(exported > 3_000_000);
         assert!(
-            api.export_volume("missing", &folder.join("missing.tar"))
+            api.export_volume("missing", &folder.join("missing.tar"), false)
                 .await
                 .is_err(),
             "exporting a volume that does not exist fails and creates none",
         );
         assert!(!folder.join("missing.tar").exists());
-        assert!(!folder.join("missing.tar.part").exists());
+        assert_eq!(
+            std::fs::read_dir(&folder).unwrap().count(),
+            1,
+            "no staging file is left",
+        );
 
         let imported = api.import_volume("copy", &archive).await.unwrap();
         assert_eq!(imported, exported);

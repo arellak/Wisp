@@ -249,7 +249,7 @@ fn following_a_chatty_container_keeps_memory_bounded() {
     });
 
     app.invoke_resource_clicked(ui::ResourceKind::Containers, 0, false, false);
-    app.invoke_open_container();
+    app.invoke_open_container(ui::DetailTab::First);
     app.set_container_tab(4);
     app.invoke_container_tab_changed(4);
     let forward = |recorded: &Recorded| {

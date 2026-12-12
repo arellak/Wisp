@@ -142,7 +142,7 @@ fn container_detail_view() {
     app.set_page(Page::Containers);
     render(&window);
     app.invoke_resource_clicked(ui::ResourceKind::Containers, 0, false, false);
-    app.invoke_open_container();
+    app.invoke_open_container(ui::DetailTab::First);
     assert_eq!(
         recorded.take(),
         [Request::Detail(DetailCommand::Open {
@@ -158,14 +158,6 @@ fn container_detail_view() {
     assert_eq!(opened.state, "Running");
     assert!(opened.can_stop && opened.can_exec && !opened.can_start);
 
-    detail(
-        &app,
-        &context,
-        DetailUpdate::Inspected {
-            session: 1,
-            result: Ok(Box::new(inspect())),
-        },
-    );
     let pushed = Instant::now();
     detail(
         &app,
@@ -178,7 +170,11 @@ fn container_detail_view() {
         },
     );
     eprintln!("applied 500 log lines in {:?}", pushed.elapsed());
-    assert_eq!(app.get_container_detail().status, DetailStatus::Ready);
+    assert_eq!(
+        app.get_container_detail().status,
+        DetailStatus::Loading,
+        "the inspect result is still on its way",
+    );
     assert_eq!(app.get_container_logs().row_count(), 500);
     assert_eq!(app.get_container_log_revision(), 1);
     let logs = shot("detail-logs");
@@ -238,6 +234,19 @@ fn container_detail_view() {
         app.get_container_logs().row_count(),
         0,
         "a batch for the previous query is dropped",
+    );
+    detail(
+        &app,
+        &context,
+        DetailUpdate::Inspected {
+            session: 1,
+            result: Ok(Box::new(inspect())),
+        },
+    );
+    assert_eq!(
+        app.get_container_detail().status,
+        DetailStatus::Ready,
+        "GH-182: a new log range does not orphan the pending inspect result",
     );
 
     let started = Instant::now();
@@ -329,7 +338,7 @@ fn container_detail_view() {
             &app,
             &context,
             DetailUpdate::Stats {
-                session: 2,
+                session: 1,
                 sample: sample(second),
             },
         );
@@ -374,7 +383,7 @@ fn container_detail_view() {
         recorded.take().is_empty(),
         "no exec while the engine is stopped",
     );
-    detail(&app, &context, DetailUpdate::EngineStopped { session: 2 });
+    detail(&app, &context, DetailUpdate::EngineStopped { session: 1 });
     store::apply(&app, &context, Update::Resources(vec![Change::Clear]));
     assert_eq!(
         app.get_container_detail().status,
@@ -385,6 +394,39 @@ fn container_detail_view() {
         "a cleared list is not a removal",
     );
     shot("detail-engine-stopped");
+
+    start(&app, &context, EngineState::Running);
+    store::apply(
+        &app,
+        &context,
+        Update::Resources(vec![Change::Reset(Box::new(Snapshot {
+            containers: vec![container(ContainerState::Exited)],
+            ..Snapshot::default()
+        }))]),
+    );
+    app.invoke_close_container();
+    render(&window);
+    app.invoke_resource_clicked(ui::ResourceKind::Containers, 0, false, false);
+    app.invoke_open_container(ui::DetailTab::First);
+    assert!(matches!(
+        recorded.take().as_slice(),
+        [
+            Request::Detail(DetailCommand::Close),
+            Request::Detail(DetailCommand::Open { .. }),
+        ],
+    ));
+    store::apply(
+        &app,
+        &context,
+        Update::Resources(vec![Change::ContainerRemoved(ID.to_owned())]),
+    );
+    let gone = app.get_container_detail();
+    assert!(
+        gone.removed,
+        "GH-183: removing the last container is a removal",
+    );
+    assert_eq!(gone.state, "Removed");
+    assert!(!gone.can_start && !gone.can_stop && !gone.can_restart && !gone.can_exec);
 
     app.set_page(Page::Images);
     render(&window);

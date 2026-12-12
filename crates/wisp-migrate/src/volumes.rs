@@ -22,7 +22,7 @@ use bollard::{
         RemoveVolumeOptions, UploadToContainerOptions,
     },
 };
-use futures_util::{Stream, StreamExt, TryStreamExt};
+use futures_util::{Stream, TryStreamExt};
 use tracing::{debug, warn};
 use wisp_volume_helper::{HelperSpec, MOUNT_DIR, MOUNT_NAME};
 
@@ -32,7 +32,7 @@ use crate::{
     error::MigrateError,
     inventory::{Inventory, Volume},
     manifest::{ChunkReader, Manifest, manifest_of},
-    stall::Watchdog,
+    stall::{Watchdog, next_within},
 };
 
 const HELPER_REPO: &str = "wisp-migrate-helper";
@@ -145,7 +145,8 @@ pub struct VolumeJob<'a> {
     pub source_image: &'a HelperImage,
     pub target_image: &'a HelperImage,
     pub run_id: &'a str,
-    /// How long the source helper's archive may send nothing.
+    /// How long the source helper's archive, and the target's when it is read back, may
+    /// send nothing.
     pub stall: Duration,
 }
 
@@ -302,6 +303,13 @@ impl VolumeJob<'_> {
                             seconds: watchdog.limit().as_secs(),
                         });
                     }
+                    if watchdog.unconfirmed() {
+                        return Err(MigrateError::Stalled {
+                            host: self.target.host().to_string(),
+                            action: format!("confirming the data of volume {}", volume.name),
+                            seconds: watchdog.limit().as_secs(),
+                        });
+                    }
                 }
             }
         };
@@ -315,7 +323,17 @@ impl VolumeJob<'_> {
 
         let (chunks, parser) = manifest_task();
         let mut copied = std::pin::pin!(archive(self.target, target_helper));
-        while let Some(chunk) = copied.next().await {
+        loop {
+            let Ok(next) = next_within(&mut copied, self.stall).await else {
+                return Err(MigrateError::Stalled {
+                    host: self.target.host().to_string(),
+                    action: format!("verifying volume {}", volume.name),
+                    seconds: self.stall.as_secs(),
+                });
+            };
+            let Some(chunk) = next else {
+                break;
+            };
             let chunk = chunk.map_err(
                 self.target
                     .api_error(format!("read back volume {}", volume.name)),

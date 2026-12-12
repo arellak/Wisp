@@ -20,7 +20,9 @@ You do not need a Linux distro of your own. Wisp brings the `wisp` distro.
 
 ### Install or update WSL
 
-If `wsl --version` fails, install WSL. Run this once in an administrator terminal, then restart Windows:
+If WSL is missing, Wisp can help after installation. Start the engine from the tray, then open **Dashboard → Install WSL…**. Review the command and choose **Install WSL** to request administrator permission. You can cancel and try again later. Restart Windows yourself when setup finishes.
+
+To install WSL manually, run this once in an administrator terminal, then restart Windows.
 
 ```powershell
 wsl --install --no-distribution
@@ -36,25 +38,29 @@ Installing WSL is the only step that needs administrator rights.
 
 ## Install Wisp
 
-> **Status:** there is no release yet. The installer is tracked in [#58](https://github.com/arellak/Wisp/issues/58), and code signing in [#56](https://github.com/arellak/Wisp/issues/56). This section describes the installer as specified there.
+> Wisp is a work in progress. These steps apply when an installer is available on the [releases page](https://github.com/arellak/Wisp/releases). The [current signing decision](https://github.com/arellak/Wisp/issues/56) is to ship the Windows programs and MSI unsigned.
 
-1. Download `Wisp-<version>-x64.msi` from the [releases page](https://github.com/arellak/Wisp/releases).
-2. Check the download against the SHA256 checksum published with the release:
+1. Download the MSI for your architecture and its matching `.msi.sha256` file from the same release.
+2. In the download directory, substitute the actual file name in both commands.
 
    ```powershell
-   Get-FileHash .\Wisp-<version>-x64.msi -Algorithm SHA256
+   Get-FileHash .\Wisp-0.1.0-x64.msi -Algorithm SHA256
+   Get-Content .\Wisp-0.1.0-x64.msi.sha256
    ```
 
    The hash must match the published one exactly. If it does not, delete the file and do not run it.
-3. Run the MSI. Releases are not code-signed yet, so Windows SmartScreen shows "Windows protected your PC". Click **More info**, check that the file name is the one you downloaded, then click **Run anyway**.
+3. Run the verified MSI. If SmartScreen shows “Windows protected your PC”, choose **More info**, check the file name and choose **Run anyway** only if you trust the release.
+4. **Make docker commands use Wisp** selects the `wisp` context by default on a fresh install. Clear it to keep your current context. **Start Wisp when I sign in to Windows** starts the tray at login and is off by default. Choose **Open Wisp** on the last page to launch the app.
 
-The MSI installs for your user only, into `%LOCALAPPDATA%\Programs\Wisp`, without an administrator prompt. It adds Start Menu shortcuts and an entry in *Settings > Apps > Installed apps*. It also puts Wisp's docker CLI bundle on your user `PATH`: `docker.exe`, `docker-credential-wincred.exe` and the `compose` and `buildx` plugins.
+The MSI installs for your account without an administrator prompt. Look for **Wisp** in the Start Menu and in **Settings → Apps → Installed apps**. It adds `%LOCALAPPDATA%\Wisp\bin` to the front of your user `PATH`. The Docker CLI and credential helper live there, with Compose and Buildx under `cli-plugins`. An earlier system `PATH` entry can still select another Docker CLI.
 
 ## First run
 
-Start Wisp:
+Open a **new terminal** to pick up the changed `PATH`. Check which programs Windows finds first, then start Wisp.
 
 ```powershell
+where.exe wisp
+where.exe docker
 wisp start
 ```
 
@@ -71,16 +77,16 @@ wisp doctor
 
 ## Point docker at Wisp
 
-Make the `wisp` docker context the current one:
+Run `wisp context show` to check the choice you made during setup. If you kept another context and want to switch now, run the following command.
 
 ```powershell
 wisp context use
 ```
 
-This creates the `wisp` context (`npipe:////./pipe/wisp_engine`) if it is missing and makes docker use it. Then try it:
+This creates the `wisp` context (`npipe:////./pipe/wisp_engine`) if it is missing and makes docker use it. Verify the destination before trying a container.
 
 ```powershell
-docker run --rm hello-world
+docker --context wisp run --rm hello-world
 ```
 
 Useful variants:
@@ -93,7 +99,7 @@ Useful variants:
 
 ## The engine starts and stops by itself
 
-You do not need to start the engine before using docker. The first Docker API request starts a stopped engine and waits until it is ready. When nothing has used the engine for 5 minutes (no running containers, no requests in flight), wispd stops it again. See [Memory and idle behaviour](faq.md#memory-and-idle-behaviour) for the details and settings.
+While wispd is running, the first Docker command that needs the engine starts it and waits until it is ready. When nothing has used the engine for 5 minutes, wispd stops it again. See [Memory and idle behaviour](faq.md#memory-and-idle-behaviour) for details about running containers, IDEs, pings and event watchers.
 
 Manual control:
 
@@ -128,14 +134,16 @@ The tooltip spells the state out. While the engine runs, it also shows the engin
 - **Right-click** for the menu: *Open Wisp*, *Start engine*, *Stop engine*, *Restart engine*, *Pause idle shutdown for 1 h* (or *Resume idle shutdown*), *Troubleshoot* and *Quit Wisp*.
 - *Quit Wisp* stops the engine and wispd, like `wisp shutdown`. It asks first while the engine runs.
 
-Wisp notifies you when the engine fails, when a start took 20 s or longer, when a container runs out of memory, and when it sees Docker Desktop's backend running. Turn notifications off with `wisp config set general.notifications false`.
+The tray shows **Starting Wisp engine…** if a Docker request triggers a start that takes more than one second. A start lasting at least 20 seconds also gets a completion notice. Wisp also reports engine failures, containers running out of memory and Docker Desktop's backend running. Turn notifications off with `wisp config set general.notifications false`.
 
 ## The Wisp app
 
 Open the app from the tray icon. It has these pages:
 
-- **Dashboard:** engine state, memory and CPU, disk use, container counts and the running containers. *Reclaim* gives free disk space back to Windows.
-- **Containers**, **Compose**, **Images**, **Volumes**, **Networks:** list, inspect and manage Docker objects. Compose projects can be brought up, down, restarted, stopped and pulled.
+- **Dashboard:** engine state, memory and CPU, disk use, container counts and the running containers. *Reclaim disk space* gives free disk space back to Windows.
+- **Containers**, **Compose**, **Images**, **Volumes**, **Networks:** list, inspect and manage Docker objects. Compose projects can be brought up, down, restarted, stopped and pulled. *Logs* on the Containers and Compose toolbars, the log button on each row, and the row's right-click menu open the logs directly.
+
+*Pull image* in the top bar, or Ctrl+P on any page, pulls an image. It accepts a name such as `nginx:1.27`, a `docker pull` or `docker run` command, or a Docker Hub link, and shows the full reference before it pulls. Ctrl+V on the Images page opens it with the image on the clipboard. When the engine is stopped, pulling starts it.
 - **Settings:** shows the current configuration and the About details. Change settings with `wisp config` (below).
 - **Troubleshoot:** the `wisp doctor` checks, the daemon and engine log, a diagnostics bundle, and repair actions: restart the engine or wispd, reset settings, factory reset or purge the engine.
 

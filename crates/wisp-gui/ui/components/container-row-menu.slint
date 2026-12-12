@@ -1,0 +1,21 @@
+import { DetailTab } from "../types.slint";
+
+export component ContainerRowMenu inherits ContextMenuArea {
+    in property <bool> group;
+    callback open(tab: DetailTab);
+
+    Menu {
+        MenuItem {
+            title: root.group ? "Open project" : "Show logs";
+            activated => {
+                root.open(root.group ? DetailTab.first : DetailTab.logs);
+            }
+        }
+        MenuItem {
+            title: root.group ? "Show project logs" : "Details";
+            activated => {
+                root.open(root.group ? DetailTab.logs : DetailTab.details);
+            }
+        }
+    }
+}

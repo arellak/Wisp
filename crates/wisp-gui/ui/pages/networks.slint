@@ -20,6 +20,7 @@ export component NetworksPage inherits Rectangle {
     in property <[NetworkRow]> rows;
     callback row-clicked(index: int, ctrl: bool, shift: bool);
     callback key-pressed(key: ListKey, shift: bool) -> int;
+    in property <string> search;
     callback filter-changed(filter: ListFilter);
     callback start-engine();
 
@@ -30,7 +31,6 @@ export component NetworksPage inherits Rectangle {
         { title: "Subnet", width: 220px, sortable: true },
         { title: "Compose project", width: 180px, sortable: true },
     ];
-    property <string> search-text;
     property <int> cursor: -1;
     property <NetworkDialog> dialog;
 
@@ -43,9 +43,8 @@ export component NetworksPage inherits Rectangle {
         title: "Networks";
         subtitle: NetworkState.stats.summary + (NetworkState.selection.count > 0 ? "  ·  " + NetworkState.selection.count + " selected" : "");
         noun: "networks";
-        search: root.search-text;
+        search: root.search;
         search-edited(text) => {
-            root.search-text = text;
             root.filter-changed({ search: text, show-all: true, grouped: false });
         }
 
@@ -74,7 +73,7 @@ export component NetworksPage inherits Rectangle {
             engine: root.engine;
             feed: root.feed;
             count: root.rows.length;
-            filtered: root.search-text != "";
+            filtered: root.search != "";
             columns: root.columns;
             sort-column: NetworkState.sort.column;
             sort-ascending: NetworkState.sort.ascending;

@@ -5,7 +5,7 @@ mod common;
 use common::{Frame, Recorded, check, headless, render, snapshot_dir, start};
 use slint::{
     ComponentHandle, LogicalPosition, Model, SharedString,
-    platform::{Key, PointerEventButton, WindowEvent},
+    platform::{Key, PointerEventButton, WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 use wisp_core::EngineState;
 use wisp_gui::{
@@ -30,6 +30,8 @@ const WIDTH: u32 = 1180;
 const HEIGHT: u32 = 720;
 const FIRST_ROW: (f32, f32) = (332.0, 245.0);
 const ROW_HEIGHT: f32 = 32.0;
+const SEARCH_FIELD: (f32, f32) = (1036.0, 102.0);
+const CLEAR_SEARCH: (f32, f32) = (1140.0, 102.0);
 
 fn container(i: usize, volumes: &[&str]) -> Container {
     Container {
@@ -102,7 +104,11 @@ fn press(app: &AppWindow, key: impl Into<SharedString>) {
 
 fn click_row(app: &AppWindow, row: usize) {
     #[allow(clippy::cast_precision_loss)]
-    let position = LogicalPosition::new(FIRST_ROW.0, FIRST_ROW.1 + row as f32 * ROW_HEIGHT);
+    click(app, (FIRST_ROW.0, FIRST_ROW.1 + row as f32 * ROW_HEIGHT));
+}
+
+fn click(app: &AppWindow, (x, y): (f32, f32)) {
+    let position = LogicalPosition::new(x, y);
     let window = app.window();
     window.dispatch_event(WindowEvent::PointerMoved { position });
     for pressed in [true, false] {
@@ -118,6 +124,45 @@ fn click_row(app: &AppWindow, row: usize) {
             }
         });
     }
+}
+
+/// Types into a page's search field, navigates away and back, and clears the field again.
+fn search_survives_navigation(
+    app: &AppWindow,
+    window: &MinimalSoftwareWindow,
+    page: Page,
+    rows: impl Fn(&AppWindow) -> usize,
+    search: impl Fn(&AppWindow) -> SharedString,
+) {
+    app.set_page(page);
+    render(window);
+    let all = rows(app);
+    assert!(all > 0, "{page:?}");
+    click(app, SEARCH_FIELD);
+    for key in ["z", "z", "z"] {
+        press(app, key);
+    }
+    assert_eq!(search(app), "zzz", "{page:?}");
+    assert_eq!(rows(app), 0, "{page:?}");
+
+    app.set_page(Page::Dashboard);
+    render(window);
+    app.set_page(page);
+    render(window);
+    assert_eq!(
+        search(app),
+        "zzz",
+        "GH-175: {page:?} keeps the visible query",
+    );
+    assert_eq!(rows(app), 0, "{page:?}");
+
+    click(app, CLEAR_SEARCH);
+    assert_eq!(
+        search(app),
+        "",
+        "{page:?}: the retained query shows a Clear button",
+    );
+    assert_eq!(rows(app), all, "{page:?}: a blank field shows every row");
 }
 
 fn table_luminance(frame: &Frame) -> u32 {
@@ -244,12 +289,32 @@ fn volumes_and_networks_pages() {
     std::fs::create_dir_all(&context.downloads_dir).unwrap();
     let suggested = volumes.invoke_suggest_export("shop_data".into());
     assert!(suggested.ends_with("shop_data.tar"), "{suggested}");
-    assert!(volumes.invoke_check_export(suggested.clone()).is_empty());
+    let _ = std::fs::remove_file(suggested.as_str());
     assert!(
-        !volumes
-            .invoke_check_export("relative.tar".into())
+        volumes
+            .invoke_check_export(suggested.clone(), false)
             .is_empty(),
     );
+    assert!(
+        !volumes
+            .invoke_check_export("relative.tar".into(), false)
+            .is_empty(),
+    );
+    std::fs::write(suggested.as_str(), b"backup").unwrap();
+    assert!(
+        volumes
+            .invoke_check_export(suggested.clone(), false)
+            .contains("Replace"),
+        "GH-179: an existing backup needs consent",
+    );
+    volumes.invoke_export(suggested.clone(), false);
+    assert!(recorded.take().is_empty(), "no export without consent");
+    assert!(
+        volumes
+            .invoke_check_export(suggested.clone(), true)
+            .is_empty(),
+    );
+    std::fs::remove_file(suggested.as_str()).unwrap();
     assert!(
         !volumes
             .invoke_check_import(suggested.clone(), "".into())
@@ -269,7 +334,7 @@ fn volumes_and_networks_pages() {
         driver: "".into(),
         labels: "team=web".into(),
     });
-    volumes.invoke_export(suggested.clone());
+    volumes.invoke_export(suggested.clone(), true);
     volumes.invoke_prune(1);
     volumes.invoke_remove();
     assert_eq!(
@@ -283,6 +348,7 @@ fn volumes_and_networks_pages() {
             Request::Volume(VolumeRequest::Export {
                 name: "shop_data".to_owned(),
                 path: suggested.as_str().into(),
+                replace: true,
             }),
             Request::Volume(VolumeRequest::Prune(VolumePrune::All)),
             Request::Volume(VolumeRequest::Remove(vec!["shop_data".to_owned()])),
@@ -398,5 +464,27 @@ fn volumes_and_networks_pages() {
 
     app.invoke_apply_theme(ui::ThemePreference::Dark);
     shot("networks-dark");
+
+    search_survives_navigation(
+        &app,
+        &window,
+        Page::Volumes,
+        |app| app.get_volumes().row_count(),
+        AppWindow::get_volume_search,
+    );
+    search_survives_navigation(
+        &app,
+        &window,
+        Page::Networks,
+        |app| app.get_networks().row_count(),
+        AppWindow::get_network_search,
+    );
+    search_survives_navigation(
+        &app,
+        &window,
+        Page::Compose,
+        |app| app.get_compose_projects().row_count(),
+        AppWindow::get_compose_search,
+    );
     app.hide().unwrap();
 }

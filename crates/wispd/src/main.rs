@@ -154,6 +154,42 @@ struct Args {
     apply_update: Option<PathBuf>,
 }
 
+impl Args {
+    /// What a wisp-gui started by this wispd needs to talk to the same instance (GH-194).
+    fn instance(&self) -> wisp_ipc::InstanceArgs {
+        wisp_ipc::InstanceArgs {
+            endpoint: self.endpoint.clone(),
+            docker_pipe: self.docker_pipe.clone(),
+            distro: self.distro.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_started_gui_gets_the_instance_of_wispd() {
+    let args = Args::parse_from([
+        "wispd",
+        "--endpoint",
+        "wisp-test-review",
+        "--docker-pipe",
+        "wisp-test-review",
+        "--distro",
+        "wisp-test-review",
+    ]);
+    assert_eq!(
+        args.instance().to_args(),
+        [
+            "--endpoint",
+            "wisp-test-review",
+            "--docker-pipe",
+            "wisp-test-review",
+            "--distro",
+            "wisp-test-review",
+        ],
+    );
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -360,6 +396,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         move || docker::start_policy(&config.borrow())
     });
     let lazy_starts = upstream.starts();
+    let slow_start = upstream.slow_start();
     let host_names = HostNamesRewriter::new({
         let config = config.subscribe();
         move || config.borrow().docker.inject_host_docker_internal
@@ -450,7 +487,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     );
     let gui: Arc<dyn OpenGui> = GuiControl::new(
         events.clone(),
-        ExeLauncher::next_to_current_exe(args.endpoint.clone(), args.docker_pipe.clone()),
+        ExeLauncher::next_to_current_exe(args.instance()),
         STARTUP_GRACE,
     );
     let tray = tray::spawn(
@@ -459,6 +496,15 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         shutdown.clone(),
         config.subscribe(),
         TraySources {
+            docker_config: if !docker.is_empty()
+                && normal_instance(args, std::env::var_os("WISP_HOME").is_some())
+            {
+                wisp_engine::context::docker_config_dir()
+                    .ok()
+                    .map(|dir| (dir, wisp_engine::context::EnvOverrides::from_process()))
+            } else {
+                None
+            },
             running,
             cli: if docker.is_empty() {
                 None
@@ -469,6 +515,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             idle_stops,
             memory: resource_state.engine_memory(),
             lazy_start: lazy_starts.subscribe(),
+            slow_start,
             oom: events.subscribe(Topic::Oom),
             update: updates.subscribe(),
         },

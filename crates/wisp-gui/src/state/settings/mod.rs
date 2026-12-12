@@ -1,5 +1,5 @@
 //! The Settings page (#53): every `config.toml` setting, checked like wispd checks it, saved
-//! with `set_config`, with what each change does to the running engine.
+//! over IPC, with what each change does to the running engine.
 
 pub mod daemon;
 pub mod field;
@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, Timer, V
 use wisp_core::{ByteSize, Config, resources::DEFAULT_MEMORY_MAX_MIN};
 
 use crate::{
-    services::{SettingsRequest, docker::Request, ipc::SettingsSave},
+    services::{ConfigChange, SettingsRequest, docker::Request},
     state::{bindings::Requests, dashboard, store::theme_preference},
     ui::{
         self, AppWindow, ApplyState, EditableEntry, LockedEntry, RestartNotice, SettingKey,
@@ -110,6 +110,7 @@ pub fn field(key: SettingKey) -> Field {
         SettingKey::DefaultPipe => Field::DefaultPipe,
         SettingKey::HostInternal => Field::HostInternal,
         SettingKey::FileEvents => Field::FileEvents,
+        SettingKey::FirewallBackend => Field::FirewallBackend,
     }
 }
 
@@ -159,6 +160,7 @@ fn base_value(draft: &Draft, field: Field) -> SettingValue {
         Field::DefaultPipe => on(draft.default_pipe),
         Field::HostInternal => on(draft.host_internal),
         Field::FileEvents => on(draft.file_events),
+        Field::FirewallBackend => choice(draft.firewall_backend()),
         Field::Daemon => SettingValue::default(),
     }
 }
@@ -239,6 +241,7 @@ pub fn view(model: &SettingsModel) -> View {
         default_pipe: value(Field::DefaultPipe),
         host_internal: value(Field::HostInternal),
         file_events: value(Field::FileEvents),
+        firewall_backend: value(Field::FirewallBackend),
     };
     let rows = daemon_entries(model, &errors);
     let daemon_note = changes
@@ -333,19 +336,16 @@ fn update(app: &AppWindow, change: impl FnOnce(&mut SettingsModel) -> bool) {
 fn submit(
     app: &AppWindow,
     requests: &Requests,
-    build: impl FnOnce(&mut SettingsModel) -> Option<Config>,
+    build: impl FnOnce(&mut SettingsModel) -> Option<ConfigChange>,
 ) {
-    let save = with(app, |store| {
-        let config = build(&mut store.model.borrow_mut());
+    let change = with(app, |store| {
+        let change = build(&mut store.model.borrow_mut());
         render(app, store);
-        config.map(|config| SettingsSave {
-            telemetry_changed: Field::Telemetry.differs(store.model.borrow().saved(), &config),
-            config: Box::new(config),
-        })
+        change
     })
     .flatten();
-    if let Some(save) = save {
-        requests(Request::Settings(SettingsRequest::Apply(save)));
+    if let Some(change) = change {
+        requests(Request::Settings(SettingsRequest::Apply(Box::new(change))));
     }
 }
 
@@ -479,7 +479,7 @@ fn toast(app: &AppWindow, tone: StatusTone, title: &str, message: &str) {
 pub fn applied(app: &AppWindow, config: &Config) {
     show_config(app, config);
     let verdict = with(app, |store| {
-        let verdict = store.model.borrow_mut().applied(config.clone()).clone();
+        let verdict = store.model.borrow_mut().applied(config.clone());
         render(app, store);
         render_startup(app, store);
         verdict

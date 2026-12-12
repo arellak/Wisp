@@ -62,6 +62,18 @@ pub enum SkipReason {
     Container(ContainerSkip),
 }
 
+impl SkipReason {
+    /// The target has the item already, so skipping it leaves nothing undone.
+    pub fn is_on_target(&self) -> bool {
+        matches!(
+            self,
+            Self::Image(ImageSkip::OnTarget)
+                | Self::Volume(VolumeSkip::AlreadyMigrated)
+                | Self::Container(ContainerSkip::Recreated { .. }),
+        )
+    }
+}
+
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -141,6 +153,16 @@ impl Report {
         self.items
             .iter()
             .filter(|item| matches!(item.outcome, Outcome::Failed { .. }))
+            .count()
+    }
+
+    /// Items left alone because something on the target stood in the way.
+    pub fn skipped(&self) -> usize {
+        self.items
+            .iter()
+            .filter(
+                |item| matches!(&item.outcome, Outcome::Skipped { reason } if !reason.is_on_target()),
+            )
             .count()
     }
 }
@@ -282,13 +304,21 @@ impl Migration<'_> {
                     .filter(|record| record.status == ItemStatus::Done)
                     .and_then(|record| record.target_id.clone())
             };
+            let failed_now = |volume: &str| {
+                report.items.iter().any(|item| {
+                    item.kind == ItemKind::Volume
+                        && item.name == volume
+                        && matches!(item.outcome, Outcome::Failed { .. })
+                })
+            };
             let failed_volume = container.volumes.iter().find(|volume| {
                 plan.volumes_to_copy().any(|p| p.volume.name == **volume)
-                    && self
-                        .state
-                        .volumes
-                        .get(*volume)
-                        .is_none_or(|record| record.status != ItemStatus::Done)
+                    && (failed_now(volume)
+                        || self
+                            .state
+                            .volumes
+                            .get(*volume)
+                            .is_none_or(|record| record.status != ItemStatus::Done))
             });
             let result = match failed_volume {
                 Some(volume) => Ok(ContainerOutcome::Skipped(ContainerSkip::VolumeNotReady {
@@ -547,17 +577,22 @@ impl Migration<'_> {
                     reason: SkipReason::Volume(VolumeSkip::ExistsOnTarget),
                 },
                 Err(error) => {
-                    let mut record = previous.unwrap_or(VolumeRecord {
-                        status: ItemStatus::Failed,
-                        created_by_migration: false,
-                        target_created_at: None,
-                        bytes: 0,
-                        manifest: None,
-                        error: None,
-                    });
-                    record.status = ItemStatus::Failed;
-                    record.error = Some(error.to_string());
-                    self.record_volume(name, record)?;
+                    match previous {
+                        Some(record) if record.status == ItemStatus::Done => {}
+                        previous => {
+                            let mut record = previous.unwrap_or(VolumeRecord {
+                                status: ItemStatus::Failed,
+                                created_by_migration: false,
+                                target_created_at: None,
+                                bytes: 0,
+                                manifest: None,
+                                error: None,
+                            });
+                            record.status = ItemStatus::Failed;
+                            record.error = Some(error.to_string());
+                            self.record_volume(name, record)?;
+                        }
+                    }
                     failed(&error)
                 }
             };

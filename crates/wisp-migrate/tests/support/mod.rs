@@ -198,8 +198,13 @@ pub struct EngineState {
     /// GET requests whose path contains one of these never get an answer, like a source
     /// that died mid-copy.
     pub stall: Vec<String>,
+    /// PUT requests whose path contains one of these read the whole body and never answer,
+    /// like a target that died before it confirmed an upload.
+    pub stall_writes: Vec<String>,
     /// User-defined networks, besides the built-in ones.
     pub networks: Vec<String>,
+    /// What `/system/df` reports per volume; without any it is not answered.
+    pub volume_sizes: BTreeMap<String, u64>,
     clock: u64,
 }
 
@@ -480,11 +485,12 @@ async fn handle(state: &Mutex<EngineState>, request: Request<Incoming>) -> Respo
     let stalled = {
         let mut state = state.lock().unwrap();
         state.requests.push(line);
-        method == Method::GET
-            && state
-                .stall
-                .iter()
-                .any(|stall| path.contains(stall.as_str()))
+        let stall: &[String] = match method {
+            Method::GET => &state.stall,
+            Method::PUT => &state.stall_writes,
+            _ => &[],
+        };
+        stall.iter().any(|stall| path.contains(stall.as_str()))
     };
     if stalled {
         std::future::pending::<()>().await;
@@ -526,7 +532,15 @@ fn route(
             StatusCode::OK,
             json!({"ApiVersion": state.api_version, "Arch": "amd64", "Os": "linux", "Version": "24.0.7"}),
         ),
-        (Method::GET, ["system", "df"]) => not_found("endpoint"),
+        (Method::GET, ["system", "df"]) if state.volume_sizes.is_empty() => not_found("endpoint"),
+        (Method::GET, ["system", "df"]) => {
+            let volumes: Vec<Value> = state
+                .volume_sizes
+                .iter()
+                .map(|(name, size)| json!({"Name": name, "UsageData": {"Size": size, "RefCount": 1}}))
+                .collect();
+            reply(StatusCode::OK, json!({"Volumes": volumes}))
+        }
         (Method::GET, ["images", "json"]) => {
             let label = label_filter(query);
             let images: Vec<Value> = state

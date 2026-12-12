@@ -11,6 +11,10 @@ pub struct UpdateState {
     /// When the last check finished, in seconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<u64>,
+    /// The version msiexec installed but that needs a restart of Windows to finish (exit code
+    /// 3010 or 1641). Since 1.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reboot_required: Option<String>,
     pub phase: UpdatePhase,
 }
 

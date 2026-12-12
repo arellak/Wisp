@@ -12,13 +12,13 @@ export global VolumeState {
     callback sort-requested(column: int);
     pure callback check(form: VolumeForm) -> string;
     pure callback suggest-export(volume: string) -> string;
-    pure callback check-export(path: string) -> string;
+    pure callback check-export(path: string, replace: bool) -> string;
     pure callback check-import(path: string, volume: string) -> string;
     callback create(form: VolumeForm);
     callback remove();
     callback prune(choice: int);
     callback compute-sizes();
     callback inspect();
-    callback export(path: string);
+    callback export(path: string, replace: bool);
     callback import(path: string, volume: string);
 }

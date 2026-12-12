@@ -22,8 +22,8 @@ use wisp_core::{
 };
 use wisp_gui::{
     services::{
-        Command, EngineAction, IpcOptions, MetricsUpdate, SettingsUpdate, Sink, Update,
-        ipc::{self, SettingsSave},
+        Command, ConfigChange, EngineAction, IpcOptions, MetricsUpdate, SettingsUpdate, Sink,
+        Update, ipc,
     },
     state::{Connection, OfflineReason},
 };
@@ -402,44 +402,54 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
     let (commands, receiver) = unbounded_channel();
     let client = tokio::spawn(ipc::run(options(endpoint, &dir), receiver, sink));
     assert_eq!(next_connection(&mut updates).await, Connection::Connecting);
-    match next(&mut updates).await {
-        Update::Config(config) => assert_eq!(config.resources.cpus, Some(3.0)),
+    let read = match next(&mut updates).await {
+        Update::Config(config) => *config,
         other => panic!("expected the config before going online, got {other:?}"),
-    }
+    };
+    assert_eq!(read.resources.cpus, Some(3.0));
     next_connection(&mut updates).await;
 
-    let mut config = Config::default();
-    config.engine.lazy_start = false;
-    // Another client opted out while this GUI was open.
+    // Another client opted out and changed the idle timeout while this GUI was open.
+    let idle = Duration::from_secs(25 * 60);
+    server.daemon.config.lock().unwrap().engine.idle_timeout = idle;
     server.daemon.config.lock().unwrap().general.telemetry = false;
+    let mut edited = read.clone();
+    edited.engine.lazy_start = false;
     commands
-        .send(Command::ApplyConfig(SettingsSave {
-            config: Box::new(config.clone()),
-            telemetry_changed: false,
-        }))
+        .send(Command::ApplyConfig(Box::new(ConfigChange {
+            base: Some(read.clone()),
+            edited,
+        })))
         .unwrap();
-    config.general.telemetry = false;
+    let mut expected = read.clone();
+    expected.engine.lazy_start = false;
+    expected.engine.idle_timeout = idle;
+    expected.general.telemetry = false;
     loop {
         if let Update::Settings(update) = next(&mut updates).await {
-            assert_eq!(update, SettingsUpdate::Applied(Box::new(config.clone())));
+            assert_eq!(update, SettingsUpdate::Applied(Box::new(expected.clone())));
             break;
         }
     }
-    assert_eq!(*server.daemon.config.lock().unwrap(), config);
+    assert_eq!(
+        *server.daemon.config.lock().unwrap(),
+        expected,
+        "GH-193: a change from another client survives",
+    );
 
     commands.send(Command::ResetSettings).unwrap();
-    loop {
+    let reset = loop {
         if let Update::Config(reset) = next(&mut updates).await {
             assert!(reset.engine.lazy_start);
             assert!(!reset.general.telemetry);
-            break;
+            break *reset;
         }
-    }
+    };
     commands
-        .send(Command::ApplyConfig(SettingsSave {
-            config: Box::default(),
-            telemetry_changed: true,
-        }))
+        .send(Command::ApplyConfig(Box::new(ConfigChange {
+            base: Some(reset),
+            edited: Config::default(),
+        })))
         .unwrap();
     loop {
         if let Update::Settings(update) = next(&mut updates).await {
@@ -452,12 +462,7 @@ async fn settings_are_read_on_connect_and_saved_over_ipc() {
     let _ = server.stop.send(());
     timeout(WAIT, server.task).await.unwrap().unwrap();
     next_connection(&mut updates).await;
-    commands
-        .send(Command::ApplyConfig(SettingsSave {
-            config: Box::default(),
-            telemetry_changed: false,
-        }))
-        .unwrap();
+    commands.send(Command::ApplyConfig(Box::default())).unwrap();
     loop {
         if let Update::Settings(update) = next(&mut updates).await {
             assert!(

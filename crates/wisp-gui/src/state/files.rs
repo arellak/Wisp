@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use slint::{
     ComponentHandle, ModelRc,
@@ -10,7 +10,10 @@ use crate::{
     services::docker::{
         BollardApi,
         archive::VolumeArchive,
-        files::{Action, Files, Response, explorer::Snapshot},
+        files::{
+            Action, Files, Response,
+            explorer::{Shown, Snapshot},
+        },
     },
     ui::{
         AppWindow, DetailStatus, FileRow, FileState, Page, StatusTone, ToastAction, ToastData,
@@ -167,10 +170,7 @@ pub(crate) fn bind(app: &AppWindow, directory: PathBuf) -> UnboundedReceiver<Job
     receiver
 }
 
-fn open_snapshot(
-    snapshot: Snapshot,
-    current: &std::sync::Mutex<Option<Snapshot>>,
-) -> std::io::Result<String> {
+fn open_snapshot(snapshot: Snapshot, shown: &Shown) -> std::io::Result<String> {
     crate::services::folder::open_file(&snapshot.path())?;
     let mut message =
         "Read-only snapshot. Reopen to refresh. The next snapshot replaces this one.".to_owned();
@@ -180,9 +180,7 @@ fn open_snapshot(
             snapshot.skipped,
         ));
     }
-    *current
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+    shown.replace(snapshot);
     Ok(message)
 }
 
@@ -204,12 +202,15 @@ fn show_volume_result(app: &AppWindow, result: std::io::Result<String>) {
     });
 }
 
-pub(crate) async fn run(api: Option<BollardApi>, mut jobs: UnboundedReceiver<Job>) {
+pub(crate) async fn run(
+    api: Option<BollardApi>,
+    mut jobs: UnboundedReceiver<Job>,
+    shown: Arc<Shown>,
+) {
     let Some(api) = api else { return };
     let mut files = Files::default();
-    let current = std::sync::Arc::new(std::sync::Mutex::new(None));
     while let Some(job) = jobs.recv().await {
-        let snapshot = current.clone();
+        let snapshot = shown.clone();
         let (app, session, id, path, action) = match job {
             Job::Volume { app, name } => {
                 let result = VolumeArchive::new(api.long_requests())

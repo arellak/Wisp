@@ -32,6 +32,9 @@ pub struct PendingUpdate {
     pub installer: Installer,
     pub engine_was_running: bool,
     pub started_at: u64,
+    /// msiexec installed `to`, but it takes effect only once Windows restarts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reboot_required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +128,7 @@ mod tests {
             },
             engine_was_running: true,
             started_at: 7,
+            reboot_required: false,
         };
         pending.save(&path).unwrap();
         assert_eq!(PendingUpdate::load(&path).unwrap(), Some(pending));

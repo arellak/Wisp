@@ -21,12 +21,18 @@ Wisp starts the engine lazily. While the engine is stopped, only wispd and the t
 
 Some requests do not start the engine:
 
-- `/_ping`, which IDEs poll. wispd answers it from its cache.
+- `GET` and `HEAD /_ping` once wispd has seen a successful ping. The first ping after wispd starts can wake the engine to learn its API version.
 - `docker events` and other event watchers. wispd holds them until something else starts the engine.
 
-Another program can start the engine again right after you stopped it: Docker Desktop, an IDE extension or a container dashboard that queries the pipe. `wisp status` names it while the engine runs, for example `started    by com.docker.backend.exe 2m ago, GET /containers/json`; so do the tray's tooltip and wispd's log (`wisp logs --daemon`).
+Another program can start the engine again right after you stopped it: Docker Desktop, an IDE extension or a container dashboard that queries the pipe. `wisp status` names it while the engine runs, for example `started    by com.docker.backend.exe 2m ago, GET /containers/json`; so do the *Started by* row of the app's engine card, the tray's tooltip and wispd's log (`wisp logs --daemon`).
 
-To start the engine yourself, run `wisp start` or use *Start engine* in the tray. To make the engine start whenever wispd starts at login, set `engine.start_at_login = true`.
+To start the engine yourself, run `wisp start` or use *Start* in the app or *Start engine* in the tray. When the engine is not installed yet, the first start installs it, which takes a minute or two. To make the engine start whenever wispd starts at login, set `engine.start_at_login = true`.
+
+### Why does opening my IDE start the engine?
+
+An IDE may ask for more than a health check. For example, the VS Code Containers view can refresh the container list (`/containers/json`), and IntelliJ can query `/version` when connecting. These requests need a live engine. Repeated list requests also reset the idle timer. See the [IDE checks](../research/ide-polling.md) for the versions tested.
+
+If you want the engine to stay stopped, disconnect the IDE's Docker connection or disable the extension for that workspace. To prevent **all** clients from starting the engine, run `wisp config set engine.lazy_start false`. Use `wisp config set engine.lazy_start true` to restore the default.
 
 With `engine.lazy_start = false`, a request to a stopped engine fails with "Wisp engine is stopped. Run `wisp start`."
 
@@ -60,7 +66,7 @@ wisp config set resources.memory_max 4GiB
 wisp config set resources.cpus 2
 ```
 
-Limits apply at once to a running engine. They only affect Wisp's engine, not your other WSL distros. `resources.swap_max` (default `0`) and `resources.memory_high` are described in [config.md](../config.md#memory-and-cpu-limits).
+Limits apply at once to a running engine. They only affect Wisp's engine, not your other WSL distros. `wisp config set resources.cpus null` removes a limit again; `wisp config get` prints `null` for a limit that is not set. `resources.swap_max` (default `0`) and `resources.memory_high` are described in [config.md](../config.md#memory-and-cpu-limits).
 
 ### Why does `vmmemWSL` stay large after a build or pull?
 
@@ -84,7 +90,17 @@ The three tiles on the dashboard show the last five minutes, one sample every 2 
 
 The engine tiles show `--` while the engine is stopped. That is the normal idle state: only wispd keeps running.
 
-The count tiles (containers, Compose projects, images, volumes) open their pages. *Reclaim disk space* on the disk card runs the same trim or compaction as `wisp disk compact`.
+The count tiles (containers, Compose projects, images, volumes) open their pages.
+
+The disk card shows three numbers:
+
+| Line | What it measures |
+|---|---|
+| Used inside the engine disk | what images, containers, volumes and the build cache take in the engine's Linux (ext4) disk, out of the most that disk can grow to |
+| Disk file on Windows | the space `%LOCALAPPDATA%\Wisp\distro\ext4.vhdx` takes on the drive |
+| Free on drive C: | the free space of the drive that holds the disk file |
+
+The disk file grows as the engine writes, and it does not shrink by itself when you delete something inside the engine. That is why it can be larger than the used space. *Trim* hands space freed inside back to Windows while the engine runs, as `wisp disk trim` does; the engine also trims when it stops idle. *Reclaim disk space* trims and then compacts the file, as `wisp disk compact` does. A disk that is not sparse yet (from an older Wisp install) needs a short engine stop for that. *What do these numbers mean?* on the card shows the same explanation.
 
 ## Disk
 
@@ -107,7 +123,7 @@ First delete what you do not need inside the engine, for example with `docker im
 | `wisp disk trim` | Hands space freed inside the running engine back to Windows. The idle stop does this too. |
 | `wisp disk compact` | Shrinks the disk. A disk that is not sparse yet (from an older Wisp install) needs one engine stop for this; the command lists the running containers and asks first. `--yes` skips the question. |
 
-The app's Dashboard has the same action as *Reclaim*.
+The app's Dashboard has the same action as *Reclaim disk space*.
 
 `wisp doctor` warns when the drive has less than 10 GiB free (or less than a tenth of a smaller drive).
 
@@ -225,22 +241,22 @@ In mirrored mode (`networkingMode = mirrored` in `.wslconfig`), WSL needs `hostA
 
 ## Firewall backend
 
-Wisp runs dockerd with the `iptables` firewall backend, Docker's default. Swarm, the `DOCKER-USER` chain and IPv6 networks work as usual.
+Wisp runs dockerd with the `iptables` firewall backend, Docker's default. Swarm and the `DOCKER-USER` chain work as usual.
 
-The `nftables` backend is opt-in. It made the engine's firewall setup faster in our measurements (about 0.6 s to 0.25 s per start). Turn it on with `wisp config edit`:
+The `nftables` backend is opt-in and makes every engine start faster: dockerd's firewall setup dropped from 0.71 s to 0.25 s in our measurements, the warm start from 2.0 s to 1.5 s. Turn it on in *Settings > Docker > Container networking*; the *What changes with nftables?* link there explains the trade-offs. Or with `wisp config edit`:
 
 ```toml
 [docker.daemon]
 firewall-backend = "nftables"
 ```
 
-It applies at the next engine start (`wisp restart`). With it:
+It applies at the next engine start (`wisp restart`, or the *Restart engine* button the app shows after you apply). With it:
 
 - `docker swarm init` fails;
-- there is no `DOCKER-USER` chain;
-- IPv6 networks (`docker network create --ipv6`, `enable_ipv6` in compose) fail.
+- there is no `DOCKER-USER` chain; put your own rules in a separate nftables table;
+- Wisp turns on IPv4 and IPv6 forwarding at the engine start, the same switches the iptables backend turns on itself, so published ports, Compose networks and IPv6 networks keep working.
 
-It is experimental in Docker Engine 29. See [config.md](../config.md#firewall-backend).
+It is experimental in Docker Engine 29. To switch back, choose iptables (or remove the line) and restart the engine. See [config.md](../config.md#firewall-backend).
 
 ## .wslconfig
 

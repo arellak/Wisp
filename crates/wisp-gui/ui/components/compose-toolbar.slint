@@ -1,4 +1,4 @@
-import { ButtonKind, ComposeOp, ComposeSelection, EngineStatus } from "../types.slint";
+import { ButtonKind, ComposeOp, ComposeSelection, DetailTab, EngineStatus } from "../types.slint";
 import { Button } from "button.slint";
 import { ComposeActions } from "compose-actions.slint";
 import { StartEngineButton } from "engine-gate.slint";
@@ -10,7 +10,7 @@ export component ComposeToolbar inherits Toolbar {
     in property <ComposeSelection> selection;
     in property <EngineStatus> engine;
     in property <bool> busy;
-    callback open();
+    callback open(tab: DetailTab);
     callback action(op: ComposeOp);
     callback down();
     callback show-run();
@@ -32,7 +32,16 @@ export component ComposeToolbar inherits Toolbar {
         kind: root.running ? ButtonKind.primary : ButtonKind.ghost;
         enabled: root.selection.count == 1;
         clicked => {
-            root.open();
+            root.open(DetailTab.first);
+        }
+    }
+    Button {
+        text: "Logs";
+        icon: Icons.logs;
+        kind: ButtonKind.ghost;
+        enabled: root.selection.count == 1;
+        clicked => {
+            root.open(DetailTab.logs);
         }
     }
     ToolbarSeparator { }

@@ -1,0 +1,16 @@
+import { ButtonKind } from "../types.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+
+export component RemoveContainerDialog inherits ConfirmDialog {
+    callback remove(volumes: bool);
+
+    confirm-text: "Delete";
+    confirm-kind: ButtonKind.danger;
+    option-text: "Also remove anonymous volumes";
+    init => {
+        self.focus();
+    }
+    confirmed => {
+        root.remove(root.option-checked);
+    }
+}

@@ -554,7 +554,7 @@ impl Agent {
         )
         .await
         .map_err(|e| AgentError::new(AgentErrorCode::Unsupported, e.to_string()))?;
-        if user_daemon.needs_ipv4_forwarding() {
+        if user_daemon.needs_host_forwarding() {
             env::enable_ipv4_forwarding(&self.logger).map_err(|e| {
                 AgentError::new(
                     AgentErrorCode::Unsupported,
@@ -564,6 +564,7 @@ impl Agent {
                     ),
                 )
             })?;
+            env::enable_ipv6_forwarding(&self.logger);
         }
 
         let origin = fs::read_to_string("/proc/self/cgroup")

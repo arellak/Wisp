@@ -31,6 +31,7 @@ use crate::{
     state::{
         Connection, Offline, OfflineReason,
         resources::{Change, FeedStatus},
+        settings::field,
         window,
     },
 };
@@ -40,6 +41,7 @@ const LAUNCH_POLL: Duration = Duration::from_millis(200);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
 const RESTART_PAUSE: Duration = Duration::from_millis(500);
+const LAZY_START_RECHECK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineAction {
@@ -58,17 +60,34 @@ impl EngineAction {
     }
 }
 
-/// A stale settings form must not override an opt-out saved by another client.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SettingsSave {
-    pub config: Box<Config>,
-    pub telemetry_changed: bool,
+/// A config the Settings page saves. With a `base`, only the fields edited since `base` are
+/// written over what wispd has then, so changes from other clients survive.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConfigChange {
+    pub base: Option<Config>,
+    pub edited: Config,
+}
+
+impl ConfigChange {
+    /// Only a preference edited in this form may override another client's opt-out.
+    pub fn telemetry_changed(&self) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|base| field::Field::Telemetry.differs(base, &self.edited))
+    }
+
+    pub fn onto(&self, current: &Config) -> Config {
+        match &self.base {
+            Some(base) => field::rebase(base, &self.edited, current),
+            None => self.edited.clone(),
+        }
+    }
 }
 
 /// What the Settings page asks of wispd.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsRequest {
-    Apply(SettingsSave),
+    Apply(Box<ConfigChange>),
     RestartEngine,
 }
 
@@ -115,7 +134,8 @@ pub enum Command {
         reinstall: bool,
         confirmation: String,
     },
-    ApplyConfig(SettingsSave),
+    /// Save the Settings page's edits.
+    ApplyConfig(Box<ConfigChange>),
     Update(UpdateCommand),
     SaveWindow {
         geometry: WindowGeometry,
@@ -159,7 +179,7 @@ pub enum Update {
 impl From<SettingsRequest> for Command {
     fn from(request: SettingsRequest) -> Self {
         match request {
-            SettingsRequest::Apply(save) => Self::ApplyConfig(save),
+            SettingsRequest::Apply(change) => Self::ApplyConfig(change),
             SettingsRequest::RestartEngine => Self::Engine(EngineAction::Restart),
         }
     }
@@ -297,7 +317,7 @@ async fn session(
     };
     let online = |engine: EngineState| {
         if engine == EngineState::Running {
-            spawn_stats(client.clone(), sink.clone());
+            spawn_start_stats(client.clone(), sink.clone());
             spawn_versions(client.clone(), sink.clone());
         }
         sink(update(engine));
@@ -368,7 +388,7 @@ async fn session(
                 Some(Command::EraseEngine { reinstall, confirmation }) => {
                     spawn_erase(client.clone(), sink.clone(), reinstall, confirmation);
                 }
-                Some(Command::ApplyConfig(save)) => spawn_apply(client.clone(), save, sink.clone()),
+                Some(Command::ApplyConfig(change)) => spawn_apply(client.clone(), *change, sink.clone()),
                 Some(Command::Update(command)) => spawn_update(client.clone(), command, sink.clone()),
                 Some(Command::SaveWindow { geometry, done }) => {
                     if let Err(error) = save_over_ipc(&client, geometry).await {
@@ -619,9 +639,17 @@ async fn save_settings(
     Ok(config)
 }
 
-fn spawn_apply(client: Arc<Client>, save: SettingsSave, sink: Sink) {
+fn spawn_apply(client: Arc<Client>, change: ConfigChange, sink: Sink) {
     tokio::spawn(async move {
-        let update = match save_settings(&client, *save.config, save.telemetry_changed).await {
+        let save = async {
+            let telemetry_changed = change.telemetry_changed();
+            let config = match change.base {
+                Some(_) => change.onto(&client.get_config().await?),
+                None => change.edited,
+            };
+            save_settings(&client, config, telemetry_changed).await
+        };
+        let update = match save.await {
             Ok(config) => {
                 info!("saved the settings");
                 SettingsUpdate::Applied(Box::new(config))
@@ -632,6 +660,25 @@ fn spawn_apply(client: Arc<Client>, save: SettingsSave, sink: Sink) {
             }
         };
         sink(Update::Settings(update));
+    });
+}
+
+/// The stats when the engine turns running. wispd may name the client that started the engine
+/// lazily only just after that (GH-171), so a start without one is read again once.
+fn spawn_start_stats(client: Arc<Client>, sink: Sink) {
+    tokio::spawn(async move {
+        match client.get_stats().await {
+            Ok(stats) => {
+                let named = stats.lazy_start.is_some();
+                sink(Update::Stats(Box::new(stats)));
+                if named {
+                    return;
+                }
+            }
+            Err(error) => debug!(error = %error, "cannot read the engine stats"),
+        }
+        sleep(LAZY_START_RECHECK).await;
+        spawn_stats(client, sink);
     });
 }
 

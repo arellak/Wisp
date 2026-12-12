@@ -63,21 +63,26 @@ pub trait EngineHost: Send + Sync + 'static {
     }
 
     /// Runs `operation` with the engine stopped and starts the engine again afterwards if it
-    /// ran before. Starts and stops wait until it has finished. The default is not atomic and
-    /// only suits hosts whose operations cannot overlap; `Supervisor` holds its operation lock
-    /// throughout.
+    /// ran before. Starts and stops wait until it has finished. With `stop_running` false, an
+    /// engine that runs once no other operation is in progress is left alone, and the result
+    /// is `None` (GH-198). The default is not atomic and only suits hosts whose operations
+    /// cannot overlap; `Supervisor` holds its operation lock throughout.
     fn with_stopped<T: Send>(
         &self,
+        stop_running: bool,
         operation: impl Future<Output = T> + Send,
-    ) -> impl Future<Output = Result<T, HostError>> + Send {
-        async {
+    ) -> impl Future<Output = Result<Option<T>, HostError>> + Send {
+        async move {
             let was_running = self.state() == EngineState::Running;
+            if was_running && !stop_running {
+                return Ok(None);
+            }
             self.stop().await?;
             let output = operation.await;
             if was_running {
                 self.start().await?;
             }
-            Ok(output)
+            Ok(Some(output))
         }
     }
 

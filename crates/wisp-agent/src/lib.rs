@@ -8,6 +8,7 @@ pub mod control_auth;
 pub mod daemon_apply;
 pub mod daemon_file;
 pub mod data_preamble;
+pub mod forwarding;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod log;

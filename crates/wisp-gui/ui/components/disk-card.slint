@@ -2,9 +2,34 @@ import { Theme, StatusTone } from "../theme.slint";
 import { DiskSummary } from "../globals/dashboard.slint";
 import { Button } from "button.slint";
 import { Card } from "card.slint";
+import { DiskExplainer } from "disk-explainer.slint";
 import { Icons } from "icon.slint";
 import { Notice } from "notice.slint";
 import { ResourceBar } from "resource-bar.slint";
+
+component DiskFigure inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label + ": " + root.value;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.label;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        text: root.value;
+        color: Theme.fg;
+        font-size: Theme.font-size-s;
+        horizontal-alignment: right;
+        accessible-role: AccessibleRole.none;
+    }
+}
 
 export component DiskCard inherits Card {
     in property <DiskSummary> disk;
@@ -15,20 +40,23 @@ export component DiskCard inherits Card {
     title: "Disk";
 
     ResourceBar {
-        label: "Used inside the engine";
+        label: "Used inside the engine disk";
         value-text: root.disk.known ? root.disk.value : "Waiting for the first sample";
         fraction: root.disk.fraction;
     }
-    if root.disk.detail != "": Text {
-        text: root.disk.detail;
-        color: Theme.fg-muted;
-        font-size: Theme.font-size-s;
-        wrap: word-wrap;
+    if root.disk.file != "": DiskFigure {
+        label: "Disk file on Windows";
+        value: root.disk.file;
+    }
+    if root.disk.free != "": DiskFigure {
+        label: root.disk.free-label;
+        value: root.disk.free;
     }
     if root.disk.warning != "": Notice {
         text: root.disk.warning;
         tone: StatusTone.warning;
     }
+    DiskExplainer { }
     HorizontalLayout {
         alignment: start;
         spacing: Theme.space-s;
@@ -41,7 +69,7 @@ export component DiskCard inherits Card {
             }
         }
         Button {
-            text: "Reclaim";
+            text: "Reclaim disk space";
             icon: Icons.download;
             enabled: root.disk.known && !root.disk.busy;
             clicked => {

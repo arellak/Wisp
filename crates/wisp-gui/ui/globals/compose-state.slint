@@ -1,4 +1,4 @@
-import { ComposeDetail, ComposeOp, ComposeRun, ComposeSelection, ContainerRow, LogLine, LogSearch } from "../types.slint";
+import { ComposeDetail, ComposeOp, ComposeRun, ComposeSelection, ContainerRow, DetailTab, LogLine, LogSearch } from "../types.slint";
 
 export global ComposeState {
     in-out property <ComposeSelection> selection;
@@ -10,7 +10,7 @@ export global ComposeState {
     in-out property <[LogLine]> log-lines;
     in-out property <LogSearch> log-search;
     in-out property <bool> log-follow: true;
-    callback open-project();
+    callback open-project(tab: DetailTab);
     callback close-project();
     callback action(op: ComposeOp, volumes: bool);
     callback cancel-run();

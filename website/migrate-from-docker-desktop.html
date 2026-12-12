@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="wisp.svg">
+  <link rel="describedby" href="llms.txt" type="text/plain">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="docs.css">
+  <script src="docs.js" defer></script>
+  <title>Migrate from Docker Desktop to Wisp on Windows</title>
+  <meta name="description" content="Plan a Docker Desktop migration, check which images and volumes will copy, verify your application data and switch Docker contexts when ready.">
+  <link rel="canonical" href="https://wisp-stack.org/migrate-from-docker-desktop.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Wisp">
+  <meta property="og:url" content="https://wisp-stack.org/migrate-from-docker-desktop.html">
+  <meta property="og:title" content="Migrate from Docker Desktop to Wisp on Windows">
+  <meta property="og:description" content="Plan a Docker Desktop migration, check which images and volumes will copy, verify your application data and switch Docker contexts when ready.">
+  <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Migrate from Docker Desktop to Wisp on Windows">
+  <meta name="twitter:description" content="Plan a Docker Desktop migration, check which images and volumes will copy, verify your application data and switch Docker contexts when ready.">
+  <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
+  <meta name="twitter:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://wisp-stack.org/migrate-from-docker-desktop.html#article",
+        "url": "https://wisp-stack.org/migrate-from-docker-desktop.html",
+        "headline": "Migrate from Docker Desktop to Wisp on Windows",
+        "description": "Plan a Docker Desktop migration, check which images and volumes will copy, verify your application data and switch Docker contexts when ready.",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@id": "https://wisp-stack.org/#website"
+        },
+        "about": {
+          "@type": "SoftwareApplication",
+          "@id": "https://wisp-stack.org/#software",
+          "name": "Wisp",
+          "url": "https://wisp-stack.org/"
+        },
+        "image": "https://wisp-stack.org/wisp-social.png",
+        "author": {
+          "@type": "Person",
+          "name": "arellak",
+          "url": "https://github.com/arellak"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="index.html"><img src="wisp.svg" width="36" height="36" alt="">Wisp</a>
+      <a href="index.html#features" class="extra">Features</a>
+      <a href="docs.html">Docs</a>
+      <a href="wisp-vs-docker-desktop.html" class="extra">Compare</a>
+      <a href="index.html#faq" class="extra">FAQ</a>
+      <button class="theme" type="button" aria-label="Switch to light mode" hidden></button>
+      <a class="github" href="https://github.com/arellak/Wisp" aria-label="Wisp on GitHub">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.1.82-.26.82-.58l-.02-2.24c-3.34.73-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.1-.75.08-.74.08-.74 1.2.08 1.84 1.24 1.84 1.24 1.08 1.83 2.82 1.3 3.5.99.11-.78.42-1.31.76-1.61-2.66-.3-5.46-1.33-5.46-5.94 0-1.31.47-2.38 1.24-3.22-.12-.31-.53-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.65.24 2.87.12 3.18.77.84 1.23 1.91 1.23 3.22 0 4.62-2.8 5.63-5.47 5.93.43.37.81 1.1.81 2.22l-.02 3.3c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <nav class="contents" aria-label="On this page">
+      <div class="tools">
+        <input hidden type="search" placeholder="Find in guide" aria-label="Search this guide" aria-controls="topics">
+        <button type="button" aria-controls="topics" aria-expanded="true" hidden>Topics</button>
+      </div>
+      <div id="topics">
+        <div>
+          <strong>On this page</strong>
+          <a href="#overview">Overview</a>
+          <a href="#plan">Before copying</a>
+          <a href="#scope">What transfers</a>
+          <a href="#copy">Copy and verify</a>
+          <a href="#switch">Switch contexts</a>
+        </div>
+        <span class="search-hint" role="status"></span>
+      </div>
+    </nav>
+
+    <article>
+      <section id="overview">
+        <p class="kicker"><a href="index.html#guides">Windows guides</a> / Migration checklist</p>
+        <h1>Migrate from Docker Desktop to Wisp</h1>
+        <p class="lead">Use <code>wisp migrate --dry-run</code> to see what Wisp can copy from Docker Desktop. The default migration covers tagged images, named volumes and compatible settings. It leaves the Docker context selection to you.</p>
+        <aside><strong>Protect the source.</strong> Wisp is a development build. Test with disposable data first. Keep independent backups, test a restore and retain Docker Desktop and its data until you have verified the copy.</aside>
+      </section>
+
+      <section id="plan">
+        <h2>Prepare the two engines</h2>
+        <ol>
+          <li><a href="docs.html#start">Install Wisp</a> with the default context switch unchecked. Avoid upgrading Docker Desktop before copying as its storage backend may change.</li>
+          <li>Start Docker Desktop in Linux container mode. Record your active context and identify the source engine. Save your Compose files and environment configuration separately.</li>
+          <li>Stop applications writing to volumes. Take an application-level backup of databases. Check free space on the drive holding Wisp’s engine disk.</li>
+        </ol>
+        <pre><code>docker context ls
+wisp disk usage
+wisp migrate --dry-run</code></pre>
+        <p>Check the source, estimated size, selected items and skip reasons. Resolve missing data or unexpected name conflicts before confirming a real copy.</p>
+      </section>
+
+      <section id="scope">
+        <h2>What needs separate handling?</h2>
+        <dl>
+          <dt>Volumes and writable layers</dt>
+          <dd>Volumes in use are skipped by default. Check anonymous volumes associated with any containers you recreate. Save files kept inside writable container layers separately.</dd>
+          <dt>Compose and standalone containers</dt>
+          <dd>Recreate Compose projects from their files. Recreating standalone containers is opt-in. Review the <a href="docs.html#migrate">migration options and risks</a> before using <code>--containers</code>.</dd>
+          <dt>Credentials and networking</dt>
+          <dd>Check registry logins and credential helpers separately. Recreate custom networks, check published ports and expect to rebuild caches.</dd>
+        </dl>
+      </section>
+
+      <section id="copy">
+        <h2>Verify the copy before switching</h2>
+        <p>Run <code>wisp migrate</code> and read the plan again before confirming. Review each skipped or failed item. Avoid <code>--overwrite</code> unless you have backed up the target and intend to replace existing data.</p>
+        <pre><code>docker --context wisp images
+docker --context wisp volume ls
+docker --context wisp ps -a</code></pre>
+        <p>Compare image IDs as well as tags. Check that the copied volumes have the names your Compose files expect. Start one application at a time on Wisp, with the original stopped to avoid port conflicts. Verify actual records or files in the application. Matching volume names alone cannot confirm a successful copy.</p>
+      </section>
+
+      <section id="switch">
+        <h2>Choose your default engine</h2>
+        <p>Once verified, select Wisp for future commands. You can also keep using <code>--context wisp</code> per command.</p>
+        <pre><code>wisp context use wisp
+wisp context show
+wisp doctor</code></pre>
+        <p>Docker Desktop can reset the context on startup or exit. If a listing changes unexpectedly, check the context and shell overrides before recreating anything. To switch back, run <code>docker context use &lt;previous-name&gt;</code> with the original name you recorded.</p>
+        <p>See the <a href="https://github.com/arellak/Wisp/blob/main/docs/guide/switching-from-docker-desktop.md">full migration guide</a> for backups, retries and credentials.</p>
+      </section>
+
+      <nav class="guides" aria-label="More on Wisp">
+        <a href="docs.html">Full Wisp user guide</a>
+        <a href="index.html#guides">All Windows guides</a>
+      </nav>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap">
+      <span>Based on Wisp by arellak (<a href="https://github.com/arellak/Wisp">https://github.com/arellak/Wisp</a>)</span>
+      <a href="https://github.com/arellak/Wisp/blob/main/LICENSE">GPL-3.0-or-later</a>
+      <a href="https://github.com/arellak/Wisp/blob/main/NOTICE">Attribution</a>
+      <a href="https://github.com/arellak/Wisp/security/advisories/new">Report a vulnerability</a>
+    </div>
+  </footer>
+</body>
+</html>

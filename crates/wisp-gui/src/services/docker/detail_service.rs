@@ -41,7 +41,8 @@ pub enum DetailCommand {
         since: LogSince,
         stats: bool,
     },
-    /// Reads the log again from `since`, under a new session number.
+    /// Reads the log again from `since`; its lines carry the new log session number, the
+    /// inspect result and the stats keep the view's.
     Logs {
         session: u64,
         since: LogSince,
@@ -170,6 +171,7 @@ impl Default for DetailOptions {
 
 struct Session {
     number: u64,
+    log_number: u64,
     id: String,
     since: LogSince,
     stats_wanted: bool,
@@ -329,6 +331,7 @@ impl<A: DockerDetail> Service<A> {
                 info!(id, "opened the container detail");
                 let s = session.insert(Session {
                     number,
+                    log_number: number,
                     id,
                     since,
                     stats_wanted: stats,
@@ -354,7 +357,7 @@ impl<A: DockerDetail> Service<A> {
                 since,
             } => {
                 if let Some(s) = session.as_mut() {
-                    s.number = number;
+                    s.log_number = number;
                     s.since = since;
                     s.logs = None;
                     s.clear_pending();
@@ -363,7 +366,7 @@ impl<A: DockerDetail> Service<A> {
                     if running {
                         self.start_logs(s, false).await;
                     } else {
-                        self.send(DetailUpdate::EngineStopped { session: number });
+                        self.send(DetailUpdate::EngineStopped { session: s.number });
                     }
                 }
             }
@@ -442,7 +445,7 @@ impl<A: DockerDetail> Service<A> {
                         Ok(now) => Some(Timestamp::from_system(now - window)),
                         Err(error) => {
                             self.send(DetailUpdate::LogsEnded {
-                                session: s.number,
+                                session: s.log_number,
                                 error: Some(error_message(&error)),
                             });
                             return;
@@ -490,7 +493,7 @@ impl<A: DockerDetail> Service<A> {
                 s.logs = None;
                 self.end_log(s);
                 self.send(DetailUpdate::LogsEnded {
-                    session: s.number,
+                    session: s.log_number,
                     error: Some(error_message(&error)),
                 });
             }
@@ -498,7 +501,7 @@ impl<A: DockerDetail> Service<A> {
                 s.logs = None;
                 self.end_log(s);
                 self.send(DetailUpdate::LogsEnded {
-                    session: s.number,
+                    session: s.log_number,
                     error: None,
                 });
             }
@@ -551,7 +554,7 @@ impl<A: DockerDetail> Service<A> {
         }
         s.flush_at = None;
         self.send(DetailUpdate::Logs {
-            session: s.number,
+            session: s.log_number,
             lines: s.take_pending(),
             dropped: mem::take(&mut s.dropped),
             in_flight: self.in_flight.clone(),
