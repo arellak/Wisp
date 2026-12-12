@@ -31,8 +31,12 @@ Both the runner and the standalone relay use `dist` on x64 and `dist/arm64` on
 - Set `WISP_TEST_HOST_HTTP_PORT` to an already allowed test port for the additional
   [Windows host HTTP check](../../docs/config.md#hostdockerinternal). The fixture
   records the active mode from the guest's `wslinfo` even on an HTTP-only run.
-  If a matrix cell fails, the HTTP check still runs. The combined result fails
-  if either check reports an error.
+  Use `0` to let Windows choose a free port. An invalid port fails the HTTP check.
+
+The integration runner reports host aliases, published ports and the optional HTTP
+check independently. If the alias listing fails, the port probes still run. The HTTP
+check reads a fresh listing before binding its listener, even if a matrix cell failed.
+Any failed check fails the combined result.
 
 The runner creates a separate random directory and distro name per case. Each test
 signals completion in its scratch directory so an empty test filter cannot pass.
