@@ -38,6 +38,7 @@ pub enum CheckId {
     EnginePing,
     BindMounts,
     PublishedPorts,
+    HostGateway,
     Disk,
     DockerContext,
     DefaultPipe,
@@ -62,6 +63,7 @@ impl CheckId {
             Self::EnginePing => "Docker API ping",
             Self::BindMounts => "Windows bind mounts",
             Self::PublishedPorts => "Published ports",
+            Self::HostGateway => "Host gateway settings",
             Self::Disk => "Engine disk",
             Self::DockerContext => "docker context",
             Self::DefaultPipe => "docker_engine pipe",
@@ -137,9 +139,10 @@ pub fn evaluate(facts: &Facts) -> Vec<Check> {
     checks.push(docker_desktop(&facts.docker_desktop));
     checks.push(bind_mounts(facts));
     checks.push(published_ports(facts));
+    checks.push(host_gateway(facts));
     checks.push(disk(facts));
     checks.push(match &facts.wsl_settings {
-        Ok(values) => Check::ok(CheckId::WslSettings, values),
+        Ok(values) => Check::ok(CheckId::WslSettings, &values.summary),
         Err(error) => Check::skipped(
             CheckId::WslSettings,
             format!("Cannot read .wslconfig: {error}"),
@@ -173,6 +176,32 @@ fn disk(facts: &Facts) -> Check {
         );
     }
     Check::ok(id, summary)
+}
+
+fn host_gateway(facts: &Facts) -> Check {
+    let id = CheckId::HostGateway;
+    match facts.inject_host_names {
+        None => return Check::skipped(id, "cannot read Wisp config"),
+        Some(false) => {
+            return Check::skipped(id, "automatic host.docker.internal mappings are off");
+        }
+        Some(true) => {}
+    }
+    let Ok(settings) = &facts.wsl_settings else {
+        return Check::skipped(id, "cannot read the requested WSL network mode");
+    };
+    match settings.networking_mode.as_deref() {
+        Some("mirrored") if settings.host_address_loopback != Some(true) => {
+            Check::warn(id, "Mirrored networking requested without hostAddressLoopback. Containers may not reach Windows through host.docker.internal.")
+                .hint("Review the shared setting with `wisp config wsl hostAddressLoopback true`. This previews a change for all WSL distros. Check the Windows service binding and inbound firewall rule for its port.")
+        }
+        Some("mirrored") => Check::ok(id, "Mirrored networking and hostAddressLoopback requested. Reachability untested."),
+        Some("none") => Check::warn(id, "WSL networking is configured off.")
+            .hint("Review networkingMode before using host.docker.internal."),
+        Some("nat") | None => Check::ok(id, "Host mappings enabled. Windows reachability untested.")
+            .hint("In NAT mode the service must listen on the Windows host address and its firewall rule must allow the port from WSL. A loopback-only listener is unreachable."),
+        _ => Check::skipped(id, "no gateway check for the requested WSL networking mode"),
+    }
 }
 
 fn published_ports(facts: &Facts) -> Check {

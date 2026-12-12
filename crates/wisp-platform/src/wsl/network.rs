@@ -55,7 +55,7 @@ pub fn host_address_loopback() -> Option<bool> {
     parse_host_address_loopback(&fs::read_to_string(path).ok()?)
 }
 
-fn parse_host_address_loopback(text: &str) -> Option<bool> {
+pub(super) fn parse_host_address_loopback(text: &str) -> Option<bool> {
     let mut section = String::new();
     let mut found = None;
     for line in text.lines() {
