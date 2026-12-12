@@ -22,10 +22,7 @@ use windows::{
                 HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey,
                 RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
             },
-            Threading::{
-                CREATE_SUSPENDED, IsProcessorFeaturePresent, OpenThread, PF_VIRT_FIRMWARE_ENABLED,
-                ResumeThread, THREAD_SUSPEND_RESUME,
-            },
+            Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
     },
     core::{HSTRING, PCWSTR, PWSTR, w},
@@ -299,6 +296,8 @@ pub fn default_version() -> Option<u32> {
 /// hypervisor counts as available too.
 #[cfg(target_arch = "x86_64")]
 pub fn virtualization_available() -> Option<bool> {
+    use windows::Win32::System::Threading::{IsProcessorFeaturePresent, PF_VIRT_FIRMWARE_ENABLED};
+
     const HYPERVISOR_PRESENT: u32 = 1 << 31;
     let firmware = unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool();
     let hypervisor = std::arch::x86_64::__cpuid(1).ecx & HYPERVISOR_PRESENT != 0;
