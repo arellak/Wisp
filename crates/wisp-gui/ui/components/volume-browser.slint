@@ -1,0 +1,103 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme, StatusTone } from "../theme.slint";
+import { VolumeBrowserState, VolumeEntry, VolumeListing } from "../globals/volume-browser.slint";
+import { Button } from "button.slint";
+import { CodeBlock } from "code-block.slint";
+import { Notice } from "notice.slint";
+import { Spinner } from "spinner.slint";
+
+component EntryRow inherits HorizontalLayout {
+    in property <VolumeEntry> item;
+    height: Theme.control-height + Theme.space-s;
+    spacing: Theme.space-s;
+
+    Text {
+        text: root.item.name;
+        color: Theme.fg;
+        font-family: Theme.mono-family;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        text: root.item.info;
+        color: Theme.fg-muted;
+        vertical-alignment: center;
+    }
+    Text {
+        width: 52px;
+        text: root.item.mode;
+        font-family: Theme.mono-family;
+        color: Theme.fg-muted;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        width: 96px;
+        if root.item.action != "": Button {
+            text: root.item.action;
+            accessible-label: root.item.action + " " + root.item.name;
+            clicked => { VolumeBrowserState.visit(root.item.id); }
+        }
+    }
+}
+
+export component VolumeBrowser inherits Rectangle {
+    property <VolumeListing> listing: VolumeBrowserState.listing;
+    init => { VolumeBrowserState.browse(false); }
+
+    VerticalLayout {
+        spacing: Theme.space-s;
+        HorizontalLayout {
+            spacing: Theme.space-s;
+            Button {
+                text: "Up";
+                enabled: root.listing.path != "" && root.listing.path != "/";
+                clicked => { VolumeBrowserState.visit(root.listing.parent); }
+            }
+            Text {
+                text: root.listing.path;
+                color: Theme.fg;
+                font-family: Theme.mono-family;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Button {
+                text: "Refresh";
+                enabled: !VolumeBrowserState.busy;
+                clicked => { VolumeBrowserState.browse(true); }
+            }
+        }
+        if root.listing.note != "": Notice {
+            text: root.listing.note;
+            tone: root.listing.partial ? StatusTone.warning : StatusTone.info;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            if VolumeBrowserState.busy: Spinner {
+                label: "Reading a read-only snapshot…";
+            }
+            if VolumeBrowserState.error != "": Notice {
+                text: VolumeBrowserState.error;
+                tone: StatusTone.danger;
+            }
+            if root.listing.path != "" && !root.listing.text-file && root.listing.rows.length == 0: Text {
+                text: root.listing.partial ? "No entries in this part of the snapshot." : "This folder is empty.";
+                color: Theme.fg-muted;
+            }
+            if root.listing.rows.length > 0: ListView {
+                for row in root.listing.rows: EntryRow {
+                    item: row;
+                }
+            }
+            if root.listing.text-file: ScrollView {
+                CodeBlock {
+                    label: root.listing.path;
+                    text: root.listing.preview;
+                }
+            }
+        }
+    }
+}

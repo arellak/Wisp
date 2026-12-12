@@ -114,6 +114,22 @@ wisp disk usage
 
 shows the disk's size on the host, the free space of the drive, the use inside the engine, and images, containers, volumes and build cache.
 
+### How do I see the files in a volume?
+
+In **Volumes**, select a volume, open **Details**, then choose **Files**.
+Use **Open** to enter a folder and **Up** to go back. **Preview** shows
+small UTF-8 text files, which may contain secrets. Wisp keeps this read-only
+snapshot in memory. **Refresh** reads the volume again from the root.
+
+Wisp mounts the volume read-only in a temporary helper that never starts.
+It lists links and special files without following or opening them. Changes
+made by running containers during the scan can affect what you see.
+
+The browser marks partial listings when it reaches 128 MiB of archive data,
+4,096 entries or 1 MiB of path names. It reports skipped names separately.
+Previews are limited to 8 KiB per file and 512 KiB in total. For a separate
+read-only copy, use **Open in Explorer** in the same dialog.
+
 ### How do I get disk space back?
 
 First delete what you do not need inside the engine, for example with `docker image prune` or `docker builder prune`. Then:

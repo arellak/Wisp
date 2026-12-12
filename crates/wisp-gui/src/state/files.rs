@@ -1,3 +1,5 @@
+mod volume_browser;
+
 use std::{path::PathBuf, sync::Arc};
 
 use slint::{
@@ -27,6 +29,12 @@ pub(crate) enum Job {
     Volume {
         app: slint::Weak<AppWindow>,
         name: String,
+    },
+    BrowseVolume {
+        app: slint::Weak<AppWindow>,
+        name: String,
+        session: i32,
+        ticket: std::sync::Weak<()>,
     },
     Container {
         app: slint::Weak<AppWindow>,
@@ -101,6 +109,7 @@ pub(crate) fn bind(app: &AppWindow, directory: PathBuf) -> UnboundedReceiver<Job
             );
         }
     });
+    volume_browser::bind(app, sender.clone());
     let state = app.global::<FileState>();
     let (weak, send) = (app.as_weak(), sender.clone());
     state.on_explore(move || {
@@ -218,6 +227,15 @@ pub(crate) async fn run(
                     .await
                     .and_then(|view| open_snapshot(view, &snapshot));
                 let _ = app.upgrade_in_event_loop(move |app| show_volume_result(&app, result));
+                continue;
+            }
+            Job::BrowseVolume {
+                app,
+                name,
+                session,
+                ticket,
+            } => {
+                volume_browser::run(&api, app, name, session, ticket).await;
                 continue;
             }
             Job::Container {

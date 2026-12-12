@@ -280,7 +280,7 @@ fn volumes_and_networks_pages() {
     let detail = volumes.get_detail();
     assert!(!detail.loading && detail.error.is_empty());
     let tabs: Vec<SharedString> = detail.tabs.iter().collect();
-    assert_eq!(tabs, ["Overview", "Containers (2)", "Labels (1)"]);
+    assert_eq!(tabs, ["Overview", "Containers (2)", "Labels (1)", "Files"]);
     let users = detail.sections.row_data(1).unwrap().items;
     assert_eq!(users.row_data(0).unwrap().key, "svc-0");
     shot("volumes-details");

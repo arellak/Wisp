@@ -1,0 +1,28 @@
+export struct VolumeEntry {
+    id: int,
+    name: string,
+    mode: string,
+    info: string,
+    action: string,
+}
+
+export struct VolumeListing {
+    path: string,
+    parent: int,
+    rows: [VolumeEntry],
+    preview: string,
+    text-file: bool,
+    note: string,
+    partial: bool,
+}
+
+export global VolumeBrowserState {
+    in property <string> volume;
+    in property <int> session;
+    in property <bool> busy;
+    in property <string> error;
+    in property <VolumeListing> listing;
+    callback browse(refresh: bool);
+    callback visit(index: int);
+    callback reset();
+}
