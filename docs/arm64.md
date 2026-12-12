@@ -16,6 +16,12 @@ cargo xtask package --arch arm64 -j 2
 
 Update [CLI pins](../cli/arm64.toml) and [distro pins](../distro/arm64.toml) together with the corresponding versions.toml. Docker and Alpine publish SHA256 files alongside their archives. For Compose, Buildx and wincred use the SHA256 digest of the Windows ARM64 asset on each GitHub release. The package versions and license metadata remain shared.
 
+## Checks from an x64 host
+
+Run `cargo test -p xtask arm64_archive_machines -- --ignored --nocapture` to check the pinned Linux archives. The test verifies their SHA256 digests, then reads the ELF headers in the archives without extracting or running the programs.
+
+On 2026-12-12 the x64 Windows trial passed both the CLI fetch and the archive test. The four Windows PE files were ARM64 (Docker CLI 29.10.2, Compose 5.8.1, Buildx 0.39.1 and wincred 0.9.14). Alpine 3.25.0 BusyBox and all eight selected Moby 29.10.2 binaries were little-endian AArch64 ELF64. The trial did not build the agent, install an MSI or boot an ARM64 distro.
+
 ## Hardware acceptance still required
 
 1. Record Windows and WSL versions and the MSI checksum. Check that the isolated agent run, ICE validation, decompile checks and administrative extraction pass.
