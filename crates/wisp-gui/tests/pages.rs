@@ -413,6 +413,7 @@ fn containers_and_images_pages_with_data() {
     assert!(flow.invoke_preview("nginx".into()).valid);
     assert!(app.invoke_check_tag("me/app:1".into()).is_empty());
     let preview = app.invoke_preview_run(RunForm {
+        gpu: "".into(),
         image: "nginx:1.27".into(),
         name: "web".into(),
         ports: "8080:80".into(),

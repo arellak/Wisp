@@ -1,7 +1,8 @@
-use crate::services::docker::control::{PortProtocol, PortSpec, RestartPolicy, RunSpec};
+use crate::services::docker::control::{NvidiaGpu, PortProtocol, PortSpec, RestartPolicy, RunSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunForm {
+    pub gpu: String,
     pub image: String,
     pub name: String,
     /// One `-p` value per line or comma.
@@ -15,6 +16,8 @@ pub struct RunForm {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunFormError {
+    #[error("Enter all or one NVIDIA GPU index, such as 0. Leave blank for CPU only.")]
+    Gpu,
     #[error("Choose an image to run")]
     NoImage,
     #[error("Invalid name {0:?}: use letters, digits, _ . and -, at least two characters")]
@@ -62,6 +65,14 @@ pub fn parse(form: &RunForm) -> Result<RunSpec, RunFormError> {
         }
     }
     Ok(RunSpec {
+        gpu: match form.gpu.trim() {
+            "" => None,
+            "all" => Some(NvidiaGpu::All),
+            s if s.bytes().all(|c| c.is_ascii_digit()) => {
+                Some(NvidiaGpu::Index(s.parse().map_err(|_| RunFormError::Gpu)?))
+            }
+            _ => return Err(RunFormError::Gpu),
+        },
         image: image.to_owned(),
         name,
         ports,
@@ -227,6 +238,18 @@ pub fn command(spec: &RunSpec) -> String {
     if spec.restart != RestartPolicy::No {
         args.extend(["--restart".to_owned(), spec.restart.as_str().to_owned()]);
     }
+    if let Some(gpu) = spec.gpu {
+        let devices = match gpu {
+            NvidiaGpu::All => "all".into(),
+            NvidiaGpu::Index(i) => format!("device={i}"),
+        };
+        args.extend([
+            "--runtime".into(),
+            "nvidia".into(),
+            "--gpus".into(),
+            devices,
+        ]);
+    }
     args.push(quote(&spec.image));
     args.join(" ")
 }
@@ -239,6 +262,28 @@ mod tests {
         RunForm {
             image: "nginx:1.27".to_owned(),
             ..RunForm::default()
+        }
+    }
+
+    #[test]
+    fn gpu_selection_is_opt_in_and_visible_in_the_preview() {
+        let selected = |s: &str| {
+            parse(&RunForm {
+                gpu: s.into(),
+                ..form()
+            })
+        };
+        assert_eq!(selected("").unwrap().gpu, None);
+        assert_eq!(
+            command(&selected("all").unwrap()),
+            "docker run -d --runtime nvidia --gpus all nginx:1.27"
+        );
+        assert_eq!(
+            command(&selected(" 0 ").unwrap()),
+            "docker run -d --runtime nvidia --gpus device=0 nginx:1.27"
+        );
+        for bad in ["-1", "0,1", "4294967296", "--privileged", "a"] {
+            assert_eq!(selected(bad), Err(RunFormError::Gpu));
         }
     }
 

@@ -255,6 +255,7 @@ async fn actions_against_a_real_engine() {
 
             // Run dialog: the GUI's container and the CLI's container from the shown command.
             let form = RunForm {
+                gpu: String::new(),
                 image: IMAGE.to_owned(),
                 name: "wisp-gui-run-a".to_owned(),
                 ports: "80\n127.0.0.1::81/udp".to_owned(),
