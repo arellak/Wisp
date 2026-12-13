@@ -162,6 +162,27 @@ helper. It refuses to replace an existing login and uses a temporary Docker conf
    the test distro, and remove the temporary home. If the test was interrupted,
    check the temporary wincred entry for that exact address.
 
+### Scripted fixture
+
+`tests/integration/engine_fixture.py` automates steps 1 to 3 and 5. Build first with
+`cargo build -p wispd -p wisp-cli` and `cargo xtask build-distro`. Then pass each test
+command as an argument:
+
+```text
+python -I tests/integration/engine_fixture.py ^
+  "cargo test -j 1 -p wisp-gui --lib gui_login_allows_private_cli_pull_until_logout -- --ignored --test-threads=1" ^
+  "cargo test -j 1 -p wisp-gui --test volume_archive live_clone_and_empty_against_a_disposable_engine -- --ignored" ^
+  "cargo test -j 1 -p wisp-gui --lib live_builders_history_and_trace_against_a_disposable_engine -- --ignored"
+```
+
+The fixture uses a throwaway online engine to pull `registry:2.8.3`, `busybox:1.37` and
+`httpd:2.4-alpine`, the last only for the htpasswd line, then unregisters it. It then
+starts the isolated engine and loads the images. Each command gets `WISP_TEST_ENGINE_PIPE`,
+the registry variables, `WISP_TEST_DIST` and a temporary `BUILDX_CONFIG`. The volume test
+(GH-226) imports, clones and empties volumes, and checks the in-use refusal. The Buildx test
+(GH-229) lists builders, builds offline and exports the trace. At the end, the fixture checks
+the daemon log for the fixture secret and unregisters both distros.
+
 ## Move a stopped engine and upgrade it
 
 Build the current CLI with `cargo build -p wisp-cli`. Set `WISP_TEST_MOVE_CLI` to

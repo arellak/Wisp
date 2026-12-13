@@ -66,10 +66,14 @@ struct State {
     volumes: Vec<FakeVolume>,
     containers: Vec<FakeContainer>,
     next: u64,
+    frozen_clock: bool,
 }
 
 impl State {
     fn tick(&mut self) -> u64 {
+        if self.frozen_clock {
+            return self.next;
+        }
         self.next += 1;
         self.next
     }
@@ -787,6 +791,26 @@ async fn emptying_recreates_an_unused_local_volume_with_its_labels() {
     });
 }
 
+/// The engine's CreatedAt has whole seconds, so a volume emptied right after its creation
+/// comes back with the same timestamp. Found by the live run against a disposable engine.
+#[tokio::test]
+async fn emptying_works_within_the_volume_s_first_second() {
+    let engine = FakeEngine::start(State {
+        volumes: vec![data_volume()],
+        frozen_clock: true,
+        ..State::default()
+    })
+    .await;
+    let seen = created(&engine, "data");
+    engine.archive().empty_volume("data", &seen).await.unwrap();
+    engine.with(|state| {
+        let data = state.volume_mut("data").unwrap();
+        assert_eq!(data.tar, EMPTY_TAR);
+        assert_eq!(data.generation, 0);
+    });
+    assert_eq!(created(&engine, "data"), seen);
+}
+
 #[tokio::test]
 async fn emptying_refuses_a_volume_in_use_changed_or_with_driver_options() {
     let engine = FakeEngine::start(State {
@@ -822,4 +846,140 @@ async fn emptying_refuses_a_volume_in_use_changed_or_with_driver_options() {
         assert_eq!(state.volume_mut("data").unwrap().tar, data_volume().tar);
         assert_eq!(state.volumes.len(), 1);
     });
+}
+
+fn live_tar(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(data.len() as u64);
+    header.set_mode(0o644);
+    out.append_data(&mut header, name, data).unwrap();
+    out.into_inner().unwrap()
+}
+
+fn live_names(path: &std::path::Path) -> Vec<String> {
+    let mut archive = tar::Archive::new(std::fs::File::open(path).unwrap());
+    archive
+        .entries()
+        .unwrap()
+        .map(|entry| entry.unwrap().path().unwrap().display().to_string())
+        .filter(|name| name != "./" && name != ".")
+        .collect()
+}
+
+/// GH-226 against a real engine: `WISP_TEST_ENGINE_PIPE` names a disposable test engine's pipe
+/// that holds `busybox:1.37`; see tests/integration/README.md.
+#[tokio::test]
+#[ignore = "requires a disposable Wisp engine"]
+async fn live_clone_and_empty_against_a_disposable_engine() {
+    let pipe = std::env::var("WISP_TEST_ENGINE_PIPE").unwrap();
+    assert!(pipe.starts_with("wisp-test-"));
+    let docker =
+        Docker::connect_with_named_pipe(&format!(r"\\.\pipe\{pipe}"), 120, API_DEFAULT_VERSION)
+            .unwrap();
+    let archive = VolumeArchive::new(docker.clone());
+    let temp = tempfile::tempdir().unwrap();
+    let (source, copy) = ("wisp-test-live-source", "wisp-test-live-copy");
+    let seed = temp.path().join("seed.tar");
+    std::fs::write(&seed, live_tar("note.txt", b"hello")).unwrap();
+    archive.import(source, &seed).await.unwrap();
+    docker
+        .create_volume(bollard::models::VolumeCreateRequest {
+            name: Some("wisp-test-live-labelled".to_owned()),
+            labels: Some([("com.docker.compose.project".to_owned(), "shop".to_owned())].into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    archive
+        .import("wisp-test-live-labelled", &seed)
+        .await
+        .unwrap();
+
+    archive.clone_volume(source, copy).await.unwrap();
+    let cloned = temp.path().join("copy.tar");
+    archive.export(copy, &cloned, false).await.unwrap();
+    assert!(
+        live_names(&cloned)
+            .iter()
+            .any(|name| name.ends_with("note.txt")),
+    );
+
+    let holder = docker
+        .create_container(
+            Some(bollard::query_parameters::CreateContainerOptions {
+                name: Some("wisp-test-live-holder".to_owned()),
+                platform: String::new(),
+            }),
+            bollard::models::ContainerCreateBody {
+                image: Some("busybox:1.37".to_owned()),
+                cmd: Some(vec!["true".to_owned()]),
+                host_config: Some(bollard::models::HostConfig {
+                    binds: Some(vec![format!("{copy}:/data")]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let seen = docker
+        .inspect_volume(copy)
+        .await
+        .unwrap()
+        .created_at
+        .unwrap_or_default();
+    assert!(matches!(
+        archive.empty_volume(copy, &seen).await,
+        Err(wisp_gui::services::docker::api::ApiError::VolumeInUse),
+    ));
+    docker
+        .remove_container(
+            &holder.id,
+            None::<bollard::query_parameters::RemoveContainerOptions>,
+        )
+        .await
+        .unwrap();
+    archive.empty_volume(copy, &seen).await.unwrap();
+    let emptied = temp.path().join("emptied.tar");
+    archive.export(copy, &emptied, false).await.unwrap();
+    assert!(
+        live_names(&emptied).is_empty(),
+        "{:?}",
+        live_names(&emptied),
+    );
+
+    let labelled = docker
+        .inspect_volume("wisp-test-live-labelled")
+        .await
+        .unwrap();
+    archive
+        .empty_volume(
+            "wisp-test-live-labelled",
+            labelled.created_at.as_deref().unwrap_or_default(),
+        )
+        .await
+        .unwrap();
+    let after = docker
+        .inspect_volume("wisp-test-live-labelled")
+        .await
+        .unwrap();
+    assert_eq!(after.labels["com.docker.compose.project"], "shop");
+    let source_copy = temp.path().join("source.tar");
+    archive.export(source, &source_copy, false).await.unwrap();
+    assert!(
+        live_names(&source_copy)
+            .iter()
+            .any(|name| name.ends_with("note.txt")),
+    );
+
+    for volume in [source, copy, "wisp-test-live-labelled"] {
+        docker
+            .remove_volume(
+                volume,
+                None::<bollard::query_parameters::RemoveVolumeOptions>,
+            )
+            .await
+            .unwrap();
+    }
 }

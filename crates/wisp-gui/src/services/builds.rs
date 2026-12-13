@@ -450,4 +450,67 @@ mod tests {
         assert_eq!(bx.usage().await.unwrap(), "Total: 5MB");
         assert!(bx.prune().await.is_err());
     }
+
+    /// GH-229 against a real engine: `WISP_TEST_ENGINE_PIPE` names a disposable test engine with
+    /// `busybox:1.37`, `BUILDX_CONFIG` a temporary folder and `WISP_TEST_DIST` the CLI bundle.
+    #[tokio::test]
+    #[ignore = "requires a disposable Wisp engine"]
+    async fn live_builders_history_and_trace_against_a_disposable_engine() {
+        let pipe = std::env::var("WISP_TEST_ENGINE_PIPE").unwrap();
+        assert!(pipe.starts_with("wisp-test-"));
+        let config = PathBuf::from(std::env::var_os("BUILDX_CONFIG").unwrap());
+        assert!(config.starts_with(std::env::temp_dir()));
+        let dist = PathBuf::from(std::env::var_os("WISP_TEST_DIST").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::under(temp.path().join("home"), dist);
+        let buildx = Buildx::new(&paths, &pipe, crate::services::compose::TokioRunner);
+
+        let listed = buildx.builders().await.unwrap();
+        assert!(
+            listed
+                .iter()
+                .any(|b| b.name == "default" && b.detail.starts_with("docker")),
+            "{listed:?}",
+        );
+
+        let context = temp.path().join("context");
+        std::fs::create_dir(&context).unwrap();
+        std::fs::write(
+            context.join("Dockerfile"),
+            "FROM busybox:1.37\nRUN echo wisp-live-step\n",
+        )
+        .unwrap();
+        let built = std::process::Command::new(&buildx.program)
+            .args([
+                "--builder",
+                "default",
+                "build",
+                "--progress=plain",
+                "--no-cache",
+            ])
+            .args(["-t", "wisp-test-live-build:1"])
+            .arg(&context)
+            .env("DOCKER_HOST", &buildx.host)
+            .env_remove("DOCKER_CONTEXT")
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr),
+        );
+
+        let history = buildx.history().await.unwrap();
+        let record = history.first().expect("a build record");
+        let (summary, log) = buildx.details(&record.id).await.unwrap();
+        assert!(!summary.is_empty());
+        assert!(log.contains("wisp-live-step"), "{log}");
+        let trace = temp.path().join("trace.json");
+        buildx
+            .export_trace(&record.id, trace.clone())
+            .await
+            .unwrap();
+        validate_trace(&std::fs::read_to_string(&trace).unwrap()).unwrap();
+        assert!(read_build_file(&trace).is_ok());
+    }
 }

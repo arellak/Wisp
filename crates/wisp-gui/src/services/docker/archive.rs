@@ -246,7 +246,8 @@ impl VolumeArchive {
                 ..Default::default()
             })
             .await?;
-        if recreated.labels != before.labels || recreated.created_at == before.created_at {
+        // CreatedAt has whole seconds only, so a volume emptied within its first second keeps it.
+        if recreated.labels != before.labels {
             return Err(ApiError::VolumeConflict);
         }
         info!(volume = name, "emptied a volume");
