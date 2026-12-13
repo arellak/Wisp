@@ -667,6 +667,77 @@ const PING_ANSWER: &[u8] =
     b"HTTP/1.1 200 OK\r\nApi-Version: 1.52\r\nOstype: linux\r\nContent-Length: 2\r\n\r\nOK";
 
 #[tokio::test]
+async fn cached_ping_closes_without_waking_the_engine() {
+    let (upstream, relay) = lazy_relay();
+    relay
+        .pings
+        .remember(&http::parse_response(PING_ANSWER).unwrap());
+    let before = relay.activity().usage();
+    for (request, body) in [
+        (
+            "HEAD /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n",
+            "",
+        ),
+        (
+            "GET /v1.52/_ping HTTP/1.1\r\nHost: docker\r\ncOnNeCtIoN: keep-alive, ClOsE\r\n\r\n",
+            "OK",
+        ),
+        (
+            "GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n\
+             GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n",
+            "OK",
+        ),
+        ("GET /_ping HTTP/1.0\r\n\r\n", "OK"),
+        (
+            "HEAD /_ping HTTP/1.0\r\nConnection: close, keep-alive\r\n\r\n",
+            "",
+        ),
+    ] {
+        let mut client = upstream.client(&relay);
+        client.write_all(request.as_bytes()).await.unwrap();
+        // Keep the write side open. The cached reply must end the session itself.
+        let response = String::from_utf8(read_to_end(&mut client).await).unwrap();
+        let (head, received) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(head.lines().any(|line| line == "Connection: close"));
+        assert!(head.contains("Api-Version: 1.52"));
+        assert_eq!(received, body);
+        assert_eq!(upstream.connects(), 0);
+        assert_eq!(relay.activity().usage(), before);
+    }
+}
+
+#[tokio::test]
+async fn cached_ping_preserves_persistent_connections() {
+    let (upstream, relay) = lazy_relay();
+    relay
+        .pings
+        .remember(&http::parse_response(PING_ANSWER).unwrap());
+    for (version, tokens) in [("1.0", "KeEp-AlIvE"), ("1.1", "x-close, keep-alive")] {
+        let mut client = upstream.client(&relay);
+        let request =
+            format!("GET /_ping HTTP/{version}\r\nHost: docker\r\nConnection: {tokens}\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let (head, body) = read_message(&mut client).await;
+        let head = String::from_utf8(head).unwrap();
+        assert_eq!(body, b"OK");
+        assert!(!head.contains("Connection: close"));
+        if version == "1.0" {
+            assert!(head.contains("Connection: keep-alive"));
+        }
+        client
+            .write_all(b"HEAD /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let response = String::from_utf8(read_to_end(&mut client).await).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("Connection: close\r\n"));
+        assert!(response.ends_with("\r\n\r\n"));
+        assert_eq!(upstream.connects(), 0);
+    }
+}
+
+#[tokio::test]
 async fn a_stopped_engine_answers_pings_like_dockerd_did_without_starting() {
     let (upstream, relay) = lazy_relay();
     let activity = relay.activity();
