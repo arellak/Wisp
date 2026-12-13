@@ -1,0 +1,8 @@
+.legal { max-width: 760px; padding-block: clamp(42px, 7vw, 92px); font-size: 17px; overflow-wrap: anywhere }
+.legal h1, .legal #datenschutz { font-size: clamp(36px, 6vw, 68px); margin: 14px 0 24px }
+.legal h2, .legal h3 { font-size: clamp(24px, 3vw, 30px); margin: 36px 0 12px }
+.legal p:not(.kicker), .legal address { font-style: normal; color: var(--muted); line-height: 1.7; margin-top: 12px }
+.legal a { text-decoration: underline; text-underline-offset: .2em }
+.legal code { font-size: .92em }
+.legal #de, .legal p.related { border-top: 1px solid var(--line); margin-top: 52px; padding-top: 36px }
+.legal:lang(de), .legal #de { hyphens: auto }

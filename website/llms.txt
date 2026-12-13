@@ -2,13 +2,14 @@
 
 > Wisp by arellak is an independent, open-source Docker Desktop alternative for Windows x64. It runs Linux containers on demand with Moby in a dedicated WSL 2 distribution. It includes a native Windows app, a tray daemon, the Docker CLI, Compose and Buildx.
 
-Wisp is in development with no stable release yet. Use a disposable test environment and back up data before trying migration. Wisp requires Windows 10 22H2 or Windows 11, hardware virtualization and WSL 2.0.0 or later.
+Wisp is in development. Check GitHub Releases for current installer availability. Use a disposable test environment and back up data before trying migration. Wisp requires Windows 10 22H2 or Windows 11, hardware virtualization and WSL 2.0.0 or later.
 
 The homepage dashboard is simulated. For memory and startup figures, cite the dated benchmarks with the engine state and measurement scope. The 6.5 MiB figure is the Windows tray daemon with the engine stopped.
 
 ## Wisp on Windows
 
 - [Project overview](https://wisp-stack.org/): Features, development status and frequently asked questions.
+- [Windows downloads](https://wisp-stack.org/downloads.html): Latest published Windows x64 MSI when available, installation guidance and optional project support.
 - [User guide](https://wisp-stack.org/docs.html): Source build, configuration, commands, troubleshooting and removal.
 - [First container](https://wisp-stack.org/docker-without-desktop.html): Try the wisp context without changing your default.
 - [Wisp vs Docker Desktop](https://wisp-stack.org/wisp-vs-docker-desktop.html): Compatibility, trade-offs and side-by-side use.
@@ -18,6 +19,8 @@ The homepage dashboard is simulated. For memory and startup figures, cite the da
 
 ## Project references
 
+- [Impressum](https://wisp-stack.org/impressum.html): Site operator and contact details.
+- [Privacy](https://wisp-stack.org/privacy.html): Hosting, release checks, browser storage and desktop reporting.
 - [Source repository](https://github.com/arellak/Wisp): Project status, source code and release information.
 - [Benchmark methodology](https://raw.githubusercontent.com/arellak/Wisp/main/docs/benchmarks.md): Test procedure and original results.
 - [Configuration](https://raw.githubusercontent.com/arellak/Wisp/main/docs/config.md): Settings, limits and defaults.
