@@ -227,11 +227,15 @@ impl<B: Backend> Supervisor<B> {
             info!("engine image installed");
             return Ok(Installed::Fresh);
         }
-        let Some(bundled) = self.backend.bundled_release().await? else {
+        let (bundled, current) = tokio::join!(
+            self.backend.bundled_release(),
+            self.backend.installed_release(),
+        );
+        let Some(bundled) = bundled? else {
             warn!("no engine image is bundled, keeping the installed one");
             return Ok(Installed::Unverified);
         };
-        let current = self.backend.installed_release().await?;
+        let current = current?;
         if current.as_ref() == Some(&bundled) {
             return Ok(Installed::Current(bundled));
         }
@@ -254,16 +258,45 @@ impl<B: Backend> Supervisor<B> {
         }
     }
 
+    /// Checks WSL while the installed release is read, which boots the VM (GH-291). A failed
+    /// preflight wins over the install check's result, and nothing is installed or upgraded
+    /// before the preflight passed.
+    async fn prepare(&self) -> Result<(), HostError> {
+        let preflight = async {
+            if !self.preflight_passed.load(Ordering::Relaxed) {
+                self.backend.preflight().await?;
+            }
+            Ok::<_, HostError>(())
+        };
+        let probe = async {
+            if self.verified.load(Ordering::Relaxed) || !self.backend.is_installed().await? {
+                return Ok(None);
+            }
+            let (bundled, current) = tokio::join!(
+                self.backend.bundled_release(),
+                self.backend.installed_release(),
+            );
+            Ok::<_, HostError>(Some((bundled?, current?)))
+        };
+        let (preflight, probe) = tokio::join!(preflight, probe);
+        preflight?;
+        self.preflight_passed.store(true, Ordering::Relaxed);
+        if self.verified.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match probe? {
+            Some((Some(bundled), Some(current))) if bundled == current => {}
+            _ => {
+                self.ensure_installed().await?;
+            }
+        }
+        self.verified.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     async fn launch(&self) -> Result<RunningEngine, HostError> {
         let mut phases = StartPhases::begin();
-        if !self.preflight_passed.load(Ordering::Relaxed) {
-            self.backend.preflight().await?;
-            self.preflight_passed.store(true, Ordering::Relaxed);
-        }
-        if !self.verified.load(Ordering::Relaxed) {
-            self.ensure_installed().await?;
-            self.verified.store(true, Ordering::Relaxed);
-        }
+        self.prepare().await?;
         if self.guest_dirty.load(Ordering::Relaxed) {
             self.halt().await?;
         }
@@ -537,6 +570,8 @@ mod tests {
         bundled: Option<Release>,
         in_guest: Option<Release>,
         upgrade_applies: bool,
+        checks: Duration,
+        boot: Duration,
         launch: Step,
         handshake: Step,
         ready: Step,
@@ -555,6 +590,8 @@ mod tests {
                 bundled: Some(release("0.1.0")),
                 in_guest: Some(release("0.1.0")),
                 upgrade_applies: true,
+                checks: Duration::ZERO,
+                boot: Duration::ZERO,
                 launch: Step::Ok,
                 handshake: Step::Ok,
                 ready: Step::Ok,
@@ -656,6 +693,8 @@ mod tests {
 
         async fn preflight(&self) -> Result<(), HostError> {
             self.call("preflight");
+            let checks = self.script().checks;
+            tokio::time::sleep(checks).await;
             if self.script().wsl_missing {
                 return Err(WslError::NotInstalled.into());
             }
@@ -679,10 +718,14 @@ mod tests {
         }
 
         async fn bundled_release(&self) -> Result<Option<Release>, HostError> {
+            let checks = self.script().checks;
+            tokio::time::sleep(checks).await;
             Ok(self.script().bundled.clone())
         }
 
         async fn installed_release(&self) -> Result<Option<Release>, HostError> {
+            let boot = self.script().boot;
+            tokio::time::sleep(boot).await;
             Ok(self.script().in_guest.clone())
         }
 
@@ -805,6 +848,35 @@ mod tests {
             assert!(supervisor(&fake).erase(true).await.is_err());
             assert!(!fake.calls().contains(&"remove"));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wsl_checks_run_while_the_vm_boots() {
+        let fake = Fake::with(|s| {
+            s.checks = Duration::from_millis(300);
+            s.boot = Duration::from_secs(4);
+        });
+        let supervisor = supervisor(&fake);
+        let began = Instant::now();
+        supervisor.start().await.unwrap();
+        assert!(
+            began.elapsed() < Duration::from_millis(4100),
+            "GH-291: preflight and the bundle read overlap the release read, took {:?}",
+            began.elapsed(),
+        );
+        assert_eq!(fake.calls(), ["preflight", "launch", "handshake", "ready"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_preflight_installs_nothing_while_the_check_ran() {
+        let fake = Fake::with(|s| {
+            s.wsl_missing = true;
+            s.installed = false;
+            s.checks = Duration::from_millis(300);
+        });
+        let supervisor = supervisor(&fake);
+        assert!(supervisor.start().await.is_err());
+        assert_eq!(fake.calls(), ["preflight"]);
     }
 
     #[tokio::test(start_paused = true)]

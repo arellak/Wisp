@@ -173,6 +173,9 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
     }
 
     async fn is_installed(&self) -> Result<bool, HostError> {
+        if lxss::ensure_managed(&self.config.distro, &self.config.install_dir).is_ok() {
+            return Ok(true);
+        }
         if !cli::is_registered(&self.config.distro).await? {
             return Ok(false);
         }
