@@ -17,11 +17,15 @@ const PREVIEW_BUDGET: u64 = 512 << 10;
 
 impl VolumeArchive {
     pub async fn contents(&self, volume: &str) -> io::Result<Contents> {
-        self.docker
+        let before = self
+            .docker
             .inspect_volume(volume)
             .await
             .map_err(io::Error::other)?;
-        let helper = self.helper(volume, true).await.map_err(io::Error::other)?;
+        let helper = self
+            .verified_helper(volume, &before, true)
+            .await
+            .map_err(io::Error::other)?;
         let id = helper.container.clone();
         let docker = self.docker.clone();
         let result = tokio::task::spawn_blocking(move || {

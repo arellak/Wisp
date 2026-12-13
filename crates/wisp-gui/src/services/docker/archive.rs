@@ -114,6 +114,35 @@ impl VolumeArchive {
         Self { docker }
     }
 
+    /// Docker resolves a volume by name when it creates the helper. Compare
+    /// creation metadata again while the helper holds the mount, before transferring data.
+    async fn verified_helper(
+        &self,
+        name: &str,
+        before: &bollard::models::Volume,
+        read_only: bool,
+    ) -> Result<Helper, ApiError> {
+        if before.name != name {
+            return Err(ApiError::VolumeChanged);
+        }
+        let helper = self.helper(name, read_only).await?;
+        let error = match self.docker.inspect_volume(name).await {
+            Ok(after)
+                if after.name == name
+                    && after.created_at == before.created_at
+                    && after.driver == before.driver
+                    && after.labels == before.labels
+                    && after.options == before.options =>
+            {
+                return Ok(helper);
+            }
+            Ok(_) => ApiError::VolumeChanged,
+            Err(error) => error.into(),
+        };
+        self.release(helper).await;
+        Err(error)
+    }
+
     /// Docker's volume create can return an existing volume. Use the unique
     /// read-only helper ID as a receipt and check it again after pinning the
     /// destination with the second helper, before sending any bytes.
@@ -121,8 +150,8 @@ impl VolumeArchive {
         if source == target || target.is_empty() {
             return Err(ApiError::VolumeConflict);
         }
-        self.docker.inspect_volume(source).await?;
-        let reader = self.helper(source, true).await?;
+        let before = self.docker.inspect_volume(source).await?;
+        let reader = self.verified_helper(source, &before, true).await?;
         let result = self.copy_to_new(&reader.container, target).await;
         self.release(reader).await;
         result
@@ -208,7 +237,8 @@ impl VolumeArchive {
         let details = self.docker.inspect_volume(volume).await?;
         let created = details
             .created_at
-            .map(|t| t.to_string())
+            .as_ref()
+            .map(ToString::to_string)
             .unwrap_or_default();
         if limit.is_some() && (created.is_empty() || expected_created.is_some_and(|s| s != created))
         {
@@ -216,7 +246,7 @@ impl VolumeArchive {
                 "volume identity changed or unavailable",
             )));
         }
-        let helper = self.helper(volume, true).await?;
+        let helper = self.verified_helper(volume, &details, true).await?;
         let result = self.download(&helper.container, path, replace, limit).await;
         self.release(helper).await;
         let (size, digest) = result?;
@@ -232,12 +262,13 @@ impl VolumeArchive {
         volume: &str,
     ) -> std::io::Result<super::files::explorer::Snapshot> {
         use super::files::{Action, Files, Response};
-        self.docker
+        let before = self
+            .docker
             .inspect_volume(volume)
             .await
             .map_err(std::io::Error::other)?;
         let helper = self
-            .helper(volume, true)
+            .verified_helper(volume, &before, true)
             .await
             .map_err(std::io::Error::other)?;
         let result = Files::default()
@@ -259,21 +290,31 @@ impl VolumeArchive {
         let file = tokio::fs::File::open(path)
             .await
             .map_err(file_error("open", path))?;
-        match self.docker.inspect_volume(volume).await {
-            Ok(_) => {}
+        let before = match self.docker.inspect_volume(volume).await {
+            Ok(existing) => existing,
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => {
-                self.docker
+                // Docker also returns success if another request created this name first.
+                use std::hash::{BuildHasher, RandomState};
+                const LABEL: &str = "dev.wisp.restore-id";
+                let marker = format!("{:016x}", RandomState::new().hash_one(volume));
+                let created = self
+                    .docker
                     .create_volume(bollard::models::VolumeCreateRequest {
                         name: Some(volume.to_owned()),
+                        labels: Some([(LABEL.to_owned(), marker.clone())].into()),
                         ..Default::default()
                     })
                     .await?;
+                if created.labels.get(LABEL) != Some(&marker) {
+                    return Err(ApiError::VolumeConflict);
+                }
+                created
             }
             Err(error) => return Err(error.into()),
-        }
-        let helper = self.helper(volume, false).await?;
+        };
+        let helper = self.verified_helper(volume, &before, false).await?;
         let result = self.upload(&helper.container, file).await;
         self.release(helper).await;
         let bytes = result?;

@@ -24,3 +24,10 @@ Files use the name `wisp-volume-<volume>-<Unix time>.tar`. Wisp never replaces a
 1. In **Volumes → Import**, select a completed `.tar` archive and enter a new, unused volume name.
 2. Import and verify the restored data before changing application mounts. Importing into a populated volume can overwrite files.
 3. Point the application at the restored volume only after verification. Keep the original volume until recovery is complete.
+
+Wisp checks the volume metadata again after mounting it for backup or
+restore. When creating a restore destination, Wisp adds a per-request
+`dev.wisp.restore-id` label. If another client creates the volume first,
+Wisp stops before uploading data. Choose a fresh name after a conflict.
+If the volume already exists when you start the import, files with matching
+paths can still be overwritten.

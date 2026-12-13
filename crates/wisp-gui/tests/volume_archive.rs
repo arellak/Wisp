@@ -31,6 +31,7 @@ struct FakeImage {
 struct FakeVolume {
     name: String,
     anonymous: bool,
+    labels: BTreeMap<String, String>,
     tar: Vec<u8>,
 }
 
@@ -42,8 +43,21 @@ struct FakeContainer {
 }
 
 #[derive(Debug, Default)]
+enum MountedInspect {
+    #[default]
+    Original,
+    Replaced,
+    Unavailable,
+}
+
+#[derive(Debug, Default)]
 struct State {
     fail_archive: bool,
+    mounted_inspect: MountedInspect,
+    mounted_inspections: usize,
+    competing_create: Option<FakeVolume>,
+    archive_reads: usize,
+    archive_writes: usize,
     mount_read_only: Vec<bool>,
     images: Vec<FakeImage>,
     volumes: Vec<FakeVolume>,
@@ -144,13 +158,13 @@ fn not_found(what: &str) -> Response<Full<Bytes>> {
     )
 }
 
-fn volume_json(name: &str) -> Value {
+fn volume_json(volume: &FakeVolume) -> Value {
     json!({
-        "Name": name,
+        "Name": volume.name,
         "Driver": "local",
         "Mountpoint": "",
         "CreatedAt": "2026-10-15T12:00:00Z",
-        "Labels": {},
+        "Labels": volume.labels,
         "Scope": "local",
         "Options": {},
     })
@@ -238,19 +252,42 @@ fn route(
             state.images.retain(|image| image.id != *id);
             reply(StatusCode::OK, &json!([{"Deleted": id}]))
         }
-        (Method::GET, ["volumes", name]) => match state.volume_mut(name) {
-            Some(volume) => reply(StatusCode::OK, &volume_json(&volume.name)),
-            None => not_found("volume"),
-        },
+        (Method::GET, ["volumes", name]) => {
+            let Some(volume) = state.volume_mut(name) else {
+                return not_found("volume");
+            };
+            let mut details = volume_json(volume);
+            if state.containers.iter().any(|c| c.volume == *name) {
+                state.mounted_inspections += 1;
+                match state.mounted_inspect {
+                    MountedInspect::Original => {}
+                    MountedInspect::Replaced => {
+                        details["CreatedAt"] = json!("2026-10-16T12:00:00Z")
+                    }
+                    MountedInspect::Unavailable => return not_found("volume"),
+                }
+            }
+            reply(StatusCode::OK, &details)
+        }
         (Method::POST, ["volumes", "create"]) => {
             let request: Value = serde_json::from_slice(body).unwrap();
             let name = request["Name"].as_str().unwrap().to_owned();
-            state.volumes.push(FakeVolume {
-                name: name.clone(),
+            if let Some(competing) = state.competing_create.take() {
+                state.volumes.push(competing);
+            }
+            // Docker returns an existing volume with its original labels.
+            if let Some(existing) = state.volume_mut(&name) {
+                return reply(StatusCode::CREATED, &volume_json(existing));
+            }
+            let volume = FakeVolume {
+                name,
                 anonymous: false,
+                labels: serde_json::from_value(request["Labels"].clone()).unwrap_or_default(),
                 tar: EMPTY_TAR.to_vec(),
-            });
-            reply(StatusCode::CREATED, &volume_json(&name))
+            };
+            let response = reply(StatusCode::CREATED, &volume_json(&volume));
+            state.volumes.push(volume);
+            response
         }
         (Method::POST, ["containers", "create"]) => create_container(state, body),
         (Method::DELETE, ["containers", id]) => {
@@ -270,6 +307,7 @@ fn route(
             &json!({"message": "the archive broke off"}),
         ),
         (Method::GET, ["containers", id, "archive"]) => {
+            state.archive_reads += 1;
             let Some(container) = state.containers.iter().find(|c| c.id == *id).cloned() else {
                 return not_found("container");
             };
@@ -277,6 +315,7 @@ fn route(
             raw(StatusCode::OK, tar)
         }
         (Method::PUT, ["containers", id, "archive"]) => {
+            state.archive_writes += 1;
             let Some(container) = state.containers.iter().find(|c| c.id == *id).cloned() else {
                 return not_found("container");
             };
@@ -318,6 +357,7 @@ fn create_container(state: &mut State, body: &Bytes) -> Response<Full<Bytes>> {
         state.volumes.push(FakeVolume {
             name: name.clone(),
             anonymous: true,
+            labels: BTreeMap::new(),
             tar: EMPTY_TAR.to_vec(),
         });
         anonymous.push(name);
@@ -337,6 +377,7 @@ fn data_volume() -> FakeVolume {
     FakeVolume {
         name: "data".to_owned(),
         anonymous: false,
+        labels: BTreeMap::new(),
         tar,
     }
 }
@@ -382,6 +423,141 @@ async fn tc1_a_helper_image_with_volumes_leaves_no_anonymous_volume() {
         assert_eq!(state.anonymous_volumes(), Vec::<String>::new());
         let names: Vec<&str> = state.volumes.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(names, ["data", "copy"]);
+    });
+}
+
+#[tokio::test]
+async fn readers_stop_before_copying_when_the_mounted_volume_changes_or_inspection_fails() {
+    for mounted_inspect in [MountedInspect::Replaced, MountedInspect::Unavailable] {
+        let engine = FakeEngine::start(State {
+            mounted_inspect,
+            volumes: vec![data_volume()],
+            ..State::default()
+        })
+        .await;
+        let folder = tempfile::tempdir().unwrap();
+        let archive = engine.archive();
+        assert!(archive.clone_volume("data", "copy").await.is_err());
+        assert!(
+            archive
+                .backup("data", &folder.path().join("backup.tar"), 2048, None)
+                .await
+                .is_err(),
+        );
+        assert!(
+            archive
+                .export("data", &folder.path().join("export.tar"), false)
+                .await
+                .is_err(),
+        );
+        assert!(archive.contents("data").await.is_err());
+        assert!(archive.snapshot("data").await.is_err());
+        assert!(folder_entries(folder.path()).is_empty());
+        engine.with(|state| {
+            assert_eq!(state.mount_read_only, [true; 5]);
+            assert_eq!(state.mounted_inspections, 5);
+            assert_eq!(state.archive_reads, 0);
+            assert!(state.images.is_empty() && state.containers.is_empty());
+            assert_eq!(state.volumes.len(), 1, "no clone target was created");
+            assert_eq!(state.volumes[0].name, "data");
+            assert_eq!(state.volumes[0].tar, data_volume().tar);
+        });
+    }
+}
+
+#[tokio::test]
+async fn clone_is_independent_and_a_second_clone_cannot_overwrite_it() {
+    let engine = FakeEngine::start(State {
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    let archive = engine.archive();
+    assert_eq!(archive.clone_volume("data", "copy").await.unwrap(), 2048);
+    engine.with(|state| {
+        assert_eq!(state.volume_mut("copy").unwrap().tar, data_volume().tar);
+        assert!(state.images.is_empty() && state.containers.is_empty());
+        state.volume_mut("data").unwrap().tar = EMPTY_TAR.to_vec();
+    });
+    assert!(archive.clone_volume("data", "copy").await.is_err());
+    engine.with(|state| {
+        assert_eq!(state.volumes.len(), 2);
+        assert_eq!(state.volume_mut("data").unwrap().tar, EMPTY_TAR);
+        assert_eq!(state.volume_mut("copy").unwrap().tar, data_volume().tar);
+        assert_eq!(state.mount_read_only, [true, false, true]);
+        assert_eq!(state.archive_reads, 1);
+        assert!(state.images.is_empty() && state.containers.is_empty());
+    });
+}
+
+#[tokio::test]
+async fn restore_stops_when_the_mounted_target_changes_or_inspection_fails() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("restore.tar");
+    std::fs::write(&file, EMPTY_TAR).unwrap();
+    for mounted_inspect in [MountedInspect::Replaced, MountedInspect::Unavailable] {
+        let engine = FakeEngine::start(State {
+            mounted_inspect,
+            volumes: vec![data_volume()],
+            ..State::default()
+        })
+        .await;
+        assert!(engine.archive().import("data", &file).await.is_err());
+        engine.with(|state| {
+            assert_eq!(state.mount_read_only, [false]);
+            assert_eq!(state.mounted_inspections, 1);
+            assert_eq!(state.archive_writes, 0);
+            assert_eq!(state.volume_mut("data").unwrap().tar, data_volume().tar);
+            assert!(state.images.is_empty() && state.containers.is_empty());
+        });
+    }
+}
+
+#[tokio::test]
+async fn restore_never_mounts_a_target_created_first_by_another_client() {
+    let engine = FakeEngine::start(State {
+        competing_create: Some(data_volume()),
+        ..State::default()
+    })
+    .await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("restore.tar");
+    std::fs::write(&file, EMPTY_TAR).unwrap();
+    assert!(engine.archive().import("data", &file).await.is_err());
+    engine.with(|state| {
+        assert!(state.competing_create.is_none());
+        assert!(state.mount_read_only.is_empty());
+        assert_eq!(state.archive_writes, 0);
+        assert_eq!(state.volume_mut("data").unwrap().tar, data_volume().tar);
+        assert!(state.images.is_empty() && state.containers.is_empty());
+    });
+}
+
+#[tokio::test]
+async fn restore_writes_to_a_stable_target_and_marks_each_new_target_individually() {
+    let engine = FakeEngine::start(State {
+        volumes: vec![data_volume()],
+        ..State::default()
+    })
+    .await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("restore.tar");
+    let restored = [0u8; 1536];
+    std::fs::write(&file, restored).unwrap();
+    let archive = engine.archive();
+    for name in ["data", "first", "second"] {
+        assert_eq!(archive.import(name, &file).await.unwrap(), 1536);
+    }
+    engine.with(|state| {
+        assert_eq!(state.mount_read_only, [false; 3]);
+        assert_eq!(state.archive_writes, 3);
+        assert_eq!(state.volumes.len(), 3);
+        assert!(state.volumes.iter().all(|v| v.tar == restored));
+        let first = &state.volumes[1].labels["dev.wisp.restore-id"];
+        let second = &state.volumes[2].labels["dev.wisp.restore-id"];
+        assert!(!first.is_empty() && !second.is_empty());
+        assert_ne!(first, second);
+        assert!(state.images.is_empty() && state.containers.is_empty());
     });
 }
 
