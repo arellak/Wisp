@@ -38,7 +38,7 @@ fn buildkit_health_errors_identify_the_session_without_logging_private_fields() 
     assert_eq!(
         log_level(&line),
         LogLevel::Debug,
-        "GH-290: logged after every build"
+        "GH-290: logged after every build",
     );
     line.source = LogSource::Containerd;
     assert_eq!(log_level(&line), LogLevel::Error);
