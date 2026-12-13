@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tracing::{debug, info, warn};
 use wisp_engine::relay::http::{self, Framing, HttpError};
-use wisp_platform::{EngineHost, engine::TransportError};
+use wisp_platform::{
+    EngineHost,
+    engine::{EngineStream, Transport, TransportError},
+};
 
 use crate::idle::ContainerSource;
 
@@ -51,7 +54,7 @@ pub enum ContainerError {
 }
 
 #[derive(Deserialize)]
-struct Listed {
+pub struct Listed {
     #[serde(rename = "Id")]
     id: String,
     #[serde(rename = "Names", default)]
@@ -66,7 +69,7 @@ pub struct RunningContainer {
     pub id: String,
 }
 
-fn running(list: &[Listed]) -> Vec<RunningContainer> {
+pub fn running(list: &[Listed]) -> Vec<RunningContainer> {
     let mut result: Vec<_> = list
         .iter()
         .filter(|c| {
@@ -163,7 +166,7 @@ struct PolicyCache {
 pub struct DockerContainers<H> {
     engine: Arc<H>,
     restart_policies: Mutex<PolicyCache>,
-    running: tokio::sync::watch::Sender<Vec<RunningContainer>>,
+    pub running: tokio::sync::watch::Sender<Vec<RunningContainer>>,
     pub count: tokio::sync::watch::Sender<Option<usize>>,
     clock: fn() -> u64,
 }
@@ -270,6 +273,32 @@ impl<H: EngineHost> ContainerSource for DockerContainers<H> {
 }
 
 /// One `GET` on its own connection.
+/// A streaming `GET` of dockerd's events, after its response head.
+pub async fn open_events(
+    transport: &dyn Transport,
+    path: &str,
+) -> Result<BufReader<EngineStream>, ContainerError> {
+    let stream = transport.connect().await?;
+    let mut stream = BufReader::new(stream);
+    let request = format!("GET {path} HTTP/1.1\r\nHost: docker\r\n\r\n");
+    stream
+        .get_mut()
+        .write_all(request.as_bytes())
+        .await
+        .map_err(http::HttpError::from)?;
+    let head = http::read_head(&mut stream)
+        .await?
+        .ok_or(http::HttpError::UnexpectedEof)?;
+    let response = http::parse_response(&head)?;
+    if response.status != 200 {
+        return Err(ContainerError::Status {
+            path: "/events".to_owned(),
+            status: response.status,
+        });
+    }
+    Ok(stream)
+}
+
 pub async fn get_json<S, T>(stream: S, path: &str) -> Result<T, ContainerError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,

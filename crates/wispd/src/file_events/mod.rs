@@ -20,7 +20,7 @@ use std::{
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, BufReader},
     sync::{mpsc, watch},
     time::{Instant, sleep_until, timeout},
 };
@@ -29,14 +29,13 @@ use wisp_agent_proto::{
     ChangedPaths, FILE_EVENTS_VERSION, MountSources, Reply as AgentReply, Request,
 };
 use wisp_core::{Config, EngineState, config::FileEvents};
-use wisp_engine::relay::http;
 use wisp_platform::{
     EngineHost,
     engine::{AgentControl, EngineStream, Transport},
     wsl::SharedHostPaths,
 };
 
-use crate::containers::{ContainerError, get_json};
+use crate::containers::{get_json, open_events};
 use batch::{Batch, Change, Roots, file_state};
 pub use gate::BindGate;
 use gate::Hold;
@@ -144,7 +143,7 @@ impl<H: EngineHost> FileEventBridge<H> {
                 }
                 () = at(reconnect_at) => {
                     reconnect_at = None;
-                    match timeout(EVENTS_TIMEOUT, open_events(&*session.transport)).await {
+                    match timeout(EVENTS_TIMEOUT, open_events(&*session.transport, EVENTS_PATH)).await {
                         Ok(Ok(stream)) => {
                             events = Some(stream);
                             relist_at = Some(Instant::now());
@@ -216,28 +215,6 @@ async fn read_some(
         Some(stream) => stream.read(buf).await,
         None => std::future::pending().await,
     }
-}
-
-async fn open_events(transport: &dyn Transport) -> Result<BufReader<EngineStream>, ContainerError> {
-    let stream = transport.connect().await?;
-    let mut stream = BufReader::new(stream);
-    let request = format!("GET {EVENTS_PATH} HTTP/1.1\r\nHost: docker\r\n\r\n");
-    stream
-        .get_mut()
-        .write_all(request.as_bytes())
-        .await
-        .map_err(http::HttpError::from)?;
-    let head = http::read_head(&mut stream)
-        .await?
-        .ok_or(http::HttpError::UnexpectedEof)?;
-    let response = http::parse_response(&head)?;
-    if response.status != 200 {
-        return Err(ContainerError::Status {
-            path: "/events".to_owned(),
-            status: response.status,
-        });
-    }
-    Ok(stream)
 }
 
 struct Session {

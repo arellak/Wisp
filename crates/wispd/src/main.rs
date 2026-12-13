@@ -14,6 +14,7 @@ mod idle;
 mod metrics;
 mod reclaim;
 mod resources;
+mod running;
 mod telemetry;
 mod tray;
 mod udp;
@@ -524,6 +525,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let containers = DockerContainers::new(engine.clone());
     let counts = containers.count.clone();
     let running = containers.subscribe();
+    let follower = tokio::spawn(
+        running::RunningFollower::new(engine.clone(), containers.running.clone()).run(),
+    );
     let shutdown = Arc::new(Notify::new());
     let updates = UpdateService::new(
         Parts {
@@ -692,6 +696,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     resources.abort();
     metrics.abort();
     upkeep.abort();
+    follower.abort();
     update_task.abort();
     daemon_sync.abort();
     publisher.abort();
