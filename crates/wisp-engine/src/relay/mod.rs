@@ -225,11 +225,14 @@ impl<U: Upstream> Relay<U> {
     {
         loop {
             self.activity.settled().await;
-            let Some(answer) = self.answer_ping(&head) else {
+            let Some((answer, connection)) = self.answer_ping(&head) else {
                 break;
             };
             if client_write.write_all(&answer).await.is_err() || client_write.flush().await.is_err()
             {
+                return None;
+            }
+            if connection == http::Connection::Close {
                 return None;
             }
             head = match http::read_head(client_read).await {
@@ -341,15 +344,19 @@ impl<U: Upstream> Relay<U> {
     /// While the engine is stopped, a ping gets dockerd's last answer instead of starting it,
     /// so IDEs that poll `/_ping` neither start the engine nor keep it running (#36). The next
     /// real request on the connection starts the engine.
-    fn answer_ping(&self, head: &[u8]) -> Option<Vec<u8>> {
+    fn answer_ping(&self, head: &[u8]) -> Option<(Vec<u8>, http::Connection)> {
         if self.upstream.availability() != Availability::OnDemand {
             return None;
         }
-        let request = http::parse_request(head).ok()?;
+        let (request, version) = http::parse_request_with_version(head).ok()?;
         if !is_ping(&request.method, &request.target) || request.framing().ok()? != Framing::Empty {
             return None;
         }
-        self.pings.answer(request.is_head())
+        let connection = request.connection(version);
+        let answer = self
+            .pings
+            .answer_with_connection(request.is_head(), connection)?;
+        Some((answer, connection))
     }
 }
 

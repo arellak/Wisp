@@ -1,6 +1,6 @@
 use std::sync::{Mutex, PoisonError};
 
-use super::http::{Header, ResponseHead};
+use super::http::{Connection, Header, ResponseHead};
 
 /// Headers the answer sets itself, or that only describe one response.
 const PER_RESPONSE: [&str; 6] = [
@@ -33,12 +33,25 @@ impl PingCache {
 
     /// The answer dockerd would give, or `None` before the first real ping.
     pub fn answer(&self, head_request: bool) -> Option<Vec<u8>> {
+        self.answer_with_connection(head_request, Connection::Implicit)
+    }
+
+    pub(super) fn answer_with_connection(
+        &self,
+        head_request: bool,
+        connection: Connection,
+    ) -> Option<Vec<u8>> {
         let cached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let headers = cached.as_ref()?;
         let body: &[u8] = if head_request { b"" } else { b"OK" };
         let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
         for header in headers {
             response.extend_from_slice(format!("{}: {}\r\n", header.name, header.value).as_bytes());
+        }
+        match connection {
+            Connection::Implicit => {}
+            Connection::KeepAlive => response.extend_from_slice(b"Connection: keep-alive\r\n"),
+            Connection::Close => response.extend_from_slice(b"Connection: close\r\n"),
         }
         response.extend_from_slice(
             format!(

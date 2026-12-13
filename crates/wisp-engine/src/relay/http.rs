@@ -119,6 +119,10 @@ fn parse_headers<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Vec<Header>
 }
 
 pub fn parse_request(head: &[u8]) -> Result<RequestHead, HttpError> {
+    parse_request_with_version(head).map(|(request, _)| request)
+}
+
+pub(super) fn parse_request_with_version(head: &[u8]) -> Result<(RequestHead, &str), HttpError> {
     let mut lines = lines(head)?;
     let line = lines.next().ok_or(HttpError::Malformed("empty request"))?;
     let mut parts = line.split(' ');
@@ -130,11 +134,12 @@ pub fn parse_request(head: &[u8]) -> Result<RequestHead, HttpError> {
     if method.is_empty() || target.is_empty() || !version.starts_with("HTTP/1.") {
         return Err(HttpError::Malformed("invalid request line"));
     }
-    Ok(RequestHead {
+    let request = RequestHead {
         method: method.to_owned(),
         target: target.to_owned(),
         headers: parse_headers(lines)?,
-    })
+    };
+    Ok((request, version))
 }
 
 pub fn parse_response(head: &[u8]) -> Result<ResponseHead, HttpError> {
@@ -187,7 +192,30 @@ fn last_transfer_coding(headers: &[Header]) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Connection {
+    Implicit,
+    KeepAlive,
+    Close,
+}
+
 impl RequestHead {
+    pub(super) fn connection(&self, version: &str) -> Connection {
+        let mut keep_alive = false;
+        for token in values(&self.headers, "connection").flat_map(|value| value.split(',')) {
+            let token = token.trim();
+            if token.eq_ignore_ascii_case("close") {
+                return Connection::Close;
+            }
+            keep_alive |= token.eq_ignore_ascii_case("keep-alive");
+        }
+        match (version, keep_alive) {
+            ("HTTP/1.0", true) => Connection::KeepAlive,
+            ("HTTP/1.0", false) => Connection::Close,
+            _ => Connection::Implicit,
+        }
+    }
+
     pub fn framing(&self) -> Result<Framing, HttpError> {
         match last_transfer_coding(&self.headers).as_deref() {
             Some("chunked") => return Ok(Framing::Chunked),
