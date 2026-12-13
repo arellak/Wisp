@@ -112,6 +112,7 @@ pub fn check(frame: &Frame, what: &str, snapshots: Option<&Path>) {
 
 pub fn context() -> StoreContext {
     StoreContext {
+        docker_pipe: "wisp-test-gui-smoke".to_owned(),
         endpoint: r"\\.\pipe\wisp-test-gui-smoke".to_owned(),
         config_file: "config.toml".into(),
         logs_dir: "logs".into(),

@@ -1,8 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::print_stderr)]
 
-//! Executed against a real engine (GH-48, GH-50). Needs a running Wisp engine on a test pipe and
+//! GPU tests use an isolated fake engine. The ignored test (GH-48, GH-50)
+//! needs a running Wisp engine on a test pipe and
 //! a docker CLI: `WISP_GUI_TEST_PIPE=<pipe> WISP_GUI_TEST_DOCKER=<docker.exe> cargo test -p
 //! wisp-gui --test engine_actions -- --ignored --nocapture`.
+
+#[cfg(windows)]
+#[path = "engine_actions/gpu.rs"]
+mod gpu;
 
 use std::{
     collections::BTreeMap,
@@ -264,7 +269,7 @@ async fn actions_against_a_real_engine() {
                 restart: RestartPolicy::OnFailure,
             };
             let spec = run_form::parse(&form).unwrap();
-            let command = run_form::command(&spec);
+            let command = run_form::command(&spec, &env.pipe);
             eprintln!("Run dialog command: {command}");
             h.requests.send(Request::Run(Box::new(spec))).unwrap();
             h.until("the run", |h| !h.actions.is_empty()).await;
@@ -279,9 +284,12 @@ async fn actions_against_a_real_engine() {
             ];
             assert_eq!(
                 command,
-                "docker run -d --name wisp-gui-run-a -p 80 -p 127.0.0.1::81/udp -e MODE=test \
-                 -e \"GREETING=hello world\" -v wisp-gui-test-data:/data -v /cache \
-                 --restart on-failure busybox:1.36",
+                format!(
+                    "docker --host npipe:////./pipe/{} run -d --name wisp-gui-run-a -p 80 -p 127.0.0.1::81/udp -e MODE=test \
+                     -e 'GREETING=hello world' -v wisp-gui-test-data:/data -v /cache \
+                     --restart on-failure busybox:1.36",
+                    env.pipe,
+                ),
                 "the CLI container below runs the command the dialog shows",
             );
             let (ok, output) = env.docker(&cli_args);

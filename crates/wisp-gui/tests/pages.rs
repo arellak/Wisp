@@ -482,7 +482,7 @@ fn containers_and_images_pages_with_data() {
     });
     assert_eq!(
         preview.command,
-        "docker run -d --name web -p 8080:80 --restart unless-stopped nginx:1.27",
+        "docker --host npipe:////./pipe/wisp-test-gui-smoke run -d --name web -p 8080:80 --restart unless-stopped nginx:1.27",
     );
     app.global::<ui::PullFlow>().invoke_start("alpine".into());
     app.invoke_prune_images(ui::PruneScope::Unused);

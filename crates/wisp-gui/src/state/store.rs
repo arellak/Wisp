@@ -27,6 +27,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreContext {
     pub endpoint: String,
+    pub docker_pipe: String,
     pub config_file: PathBuf,
     pub logs_dir: PathBuf,
     /// Where "Save" puts a container's log.
@@ -78,7 +79,7 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     ))));
     dashboard::bind(app, config, requests);
     bind_resources(app, &Resources::default());
-    bindings::bind_lists(app);
+    bindings::bind_lists(app, context.docker_pipe.clone());
     bindings::bind_actions(app, requests);
     pull::flow::bind(app, requests);
     volumes::bind(app, requests, context.downloads_dir.clone());

@@ -8,7 +8,8 @@ and [Docker GPU access](https://docs.docker.com/engine/containers/gpu/).
 
 In **Images → Run**, leave **NVIDIA GPU** blank for the usual behavior, enter
 `all` to share all available GPUs or enter one device index such as `0`.
-Check the command preview before running a trusted image.
+Check the command preview before running a trusted image. Its `--host` option
+targets the same Wisp pipe as the app, even with another Docker context selected.
 
 Wisp only queries the runtime when you request a GPU. It stops before creating
 the container if the Linux engine lacks the named runtime. The runtime list
