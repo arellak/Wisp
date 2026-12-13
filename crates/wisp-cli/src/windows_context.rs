@@ -1,6 +1,7 @@
 //! A separately administered Windows engine has no WSL lifecycle or relay.
 use crate::{docker_api, output::print};
 use anyhow::{Context, ensure};
+use std::path::Path;
 use wisp_engine::context;
 
 fn dedicated_pipe(pipe: &str, linux: &str) -> bool {
@@ -33,21 +34,34 @@ fn windows_engine(os: Option<&str>, api: Option<&str>) -> bool {
         })
 }
 
-pub async fn run(linux: &str, pipe: &str, save: bool) -> anyhow::Result<()> {
+async fn verify(linux: &str, pipe: &str, save_to: Option<&Path>) -> anyhow::Result<()> {
     ensure!(cfg!(windows), "Windows engine access needs a Windows host.");
     ensure!(
         dedicated_pipe(pipe, linux),
         "Choose a dedicated local Windows engine pipe name. Wisp and Docker Desktop pipes are reserved.",
     );
-    let response = docker_api::ping(pipe).await.context(
+    let stream = docker_api::open(pipe).await.context(
         "Cannot verify this engine. Check the Windows service and your pipe permissions.",
     )?;
+    let response = docker_api::get(stream, "/_ping").await.map_err(|_| {
+        anyhow::anyhow!("The Windows engine did not answer the Docker ping successfully.")
+    })?;
     ensure!(
-        windows_engine(response.os_type.as_deref(), response.api_version.as_deref()),
+        response.head.status == 200
+            && response.body == b"OK"
+            && windows_engine(response.header("OSType"), response.header("Api-Version")),
         "This endpoint did not identify itself as a Windows Docker engine. No context was saved.",
     );
+    if let Some(dir) = save_to {
+        context::register_windows_context(dir, pipe)?;
+    }
+    Ok(())
+}
+
+pub async fn run(linux: &str, pipe: &str, save: bool) -> anyhow::Result<()> {
+    let dir = save.then(context::docker_config_dir).transpose()?;
+    verify(linux, pipe, dir.as_deref()).await?;
     if save {
-        context::register_windows_context(&context::docker_config_dir()?, pipe)?;
         print(
             "Verified Windows engine. Use docker --context wisp-windows ps. The active context is unchanged.\n",
         );
@@ -87,5 +101,69 @@ mod tests {
         assert!(!windows_engine(None, Some("1.52")));
         assert!(!windows_engine(Some("windows"), None));
         assert!(!windows_engine(Some("windows"), Some("1.")));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn only_a_complete_windows_ping_can_register_the_external_context() {
+        use std::{fs, time::Duration};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        use wisp_ipc::docker_pipe::DockerPipeListener;
+
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path();
+        let config = dir.join("config.json");
+        let selection = br#"{"currentContext":"wisp","other":true}"#;
+        fs::write(&config, selection).unwrap();
+        context::ensure_wisp_context(dir).unwrap();
+        let linux = context::meta_path(dir, "wisp");
+        let before = fs::read(&linux).unwrap();
+        let windows = context::meta_path(dir, "wisp-windows");
+        let name = format!("wisp-test-windows-{}", std::process::id());
+        let mut listener = DockerPipeListener::bind(&name).unwrap();
+        for (status, os, body, save, expected) in [
+            ("204 No Content", "windows", "", true, false),
+            ("200 OK", "windows", "invalid", true, false),
+            ("503 Unavailable", "windows", "private details", true, false),
+            ("200 OK", "linux", "OK", true, false),
+            ("200 OK", "windows", "OK", false, true),
+            ("200 OK", "windows", "OK", true, true),
+        ] {
+            let server = async {
+                let mut stream = BufReader::new(listener.accept().await.unwrap());
+                let request = wisp_engine::relay::http::read_head(&mut stream)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(request.starts_with(b"GET /_ping HTTP/1.1\r\n"));
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nOSType: {os}\r\nApi-Version: 1.52\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len(),
+                );
+                stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                // Keep the Windows pipe alive until the client consumes its reply.
+                stream
+            };
+            let (result, _server) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(verify("wisp_engine", &name, save.then_some(dir)), server)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_ok(), expected, "{result:?}");
+            assert!(!format!("{result:?}").contains("private details"));
+            assert_eq!(windows.exists(), expected && save);
+            assert_eq!(fs::read(&linux).unwrap(), before);
+            assert_eq!(fs::read(&config).unwrap(), selection);
+        }
+        let saved = fs::read(&windows).unwrap();
+        let meta: context::ContextMeta = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(
+            meta.docker_host().unwrap(),
+            format!("npipe:////./pipe/{name}"),
+        );
+        drop(listener);
+        assert!(verify("wisp_engine", &name, Some(dir)).await.is_err());
+        assert_eq!(fs::read(windows).unwrap(), saved);
+        assert_eq!(fs::read(config).unwrap(), selection);
     }
 }

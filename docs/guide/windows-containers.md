@@ -6,9 +6,9 @@ host. Wisp does not install a service, enable Windows features or change
 permissions. The administrator manages Windows image compatibility, isolation
 mode and updates. See the [Windows engine study](../research/windows-containers.md).
 
-Replace `team_win` with the pipe name alone. The first command checks the
-engine's reported OS and Docker API version. This check cannot authenticate
-the service owner. Use only a pipe you trust.
+Replace `team_win` with the pipe name alone. Both commands check for a
+successful Docker ping with an `OK` body, Windows OS and Docker API version.
+This check cannot authenticate the service owner. Use only a pipe you trust.
 
 ```powershell
 wisp context windows --pipe team_win
