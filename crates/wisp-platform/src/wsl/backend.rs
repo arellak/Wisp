@@ -63,6 +63,7 @@ pub struct WslBackend<C> {
     config: WslBackendConfig,
     connector: C,
     image: OnceCell<Option<Image>>,
+    release: OnceCell<Option<Release>>,
 }
 
 impl<C: AgentConnector> WslBackend<C> {
@@ -71,6 +72,7 @@ impl<C: AgentConnector> WslBackend<C> {
             config,
             connector,
             image: OnceCell::new(),
+            release: OnceCell::new(),
         }
     }
 
@@ -179,7 +181,24 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
     }
 
     async fn bundled_release(&self) -> Result<Option<Release>, HostError> {
-        Ok(self.image().await?.and_then(Image::release))
+        let path = self.config.bundle.clone();
+        let release = self
+            .release
+            .get_or_try_init(|| async move {
+                if !path.is_file() {
+                    return Ok(None);
+                }
+                let read = path.clone();
+                tokio::task::spawn_blocking(move || bundle::peek_release(&read))
+                    .await
+                    .map_err(|e| HostError::BundleUnreadable {
+                        path: path.clone(),
+                        source: std::io::Error::other(e),
+                    })?
+                    .map_err(|source| HostError::BundleUnreadable { path, source })
+            })
+            .await?;
+        Ok(release.clone())
     }
 
     async fn installed_release(&self) -> Result<Option<Release>, HostError> {

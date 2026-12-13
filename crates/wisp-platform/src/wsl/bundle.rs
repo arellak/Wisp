@@ -108,7 +108,23 @@ pub fn read_image(tarball: &Path) -> io::Result<Image> {
     Ok(image)
 }
 
-/// Reads `/etc/wisp-release` out of a distro tarball.
+/// Reads only up to `/etc/wisp-release`. The tarball is sorted by path, so this skips the
+/// large `/usr` tree that a full read decompresses on every daemon start (GH-289).
+pub fn peek_release(tarball: &Path) -> io::Result<Option<Release>> {
+    let file = File::open(tarball)?;
+    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(file)));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if guest_path(&entry.path()?.to_string_lossy()).as_deref() == Some(RELEASE_PATH) {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            return Ok(Release::parse(&text));
+        }
+    }
+    Ok(None)
+}
+
+/// Reads `/etc/wisp-release` out of a distro tarball, and checks that the whole tarball reads.
 pub fn read_release(tarball: &Path) -> io::Result<Option<Release>> {
     read_image(tarball).map(|image| image.release())
 }
@@ -151,6 +167,38 @@ mod tests {
         );
         let release = read_release(&path).unwrap().unwrap();
         assert_eq!(release.to_string(), "0.2.0 (abc)");
+        assert_eq!(peek_release(&path).unwrap(), Some(release));
+    }
+
+    #[test]
+    fn peeking_stops_at_the_release_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tarball(
+            dir.path(),
+            &[
+                (
+                    "./etc/wisp-release",
+                    "WISP_DISTRO_VERSION=0.2.0
+BUILD_COMMIT=abc
+",
+                ),
+                ("./usr/bin/dockerd", "elf"),
+            ],
+        );
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len() - 20);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(read_release(&path).is_err(), "a full read sees the damage");
+        assert_eq!(
+            peek_release(&path).unwrap().unwrap().to_string(),
+            "0.2.0 (abc)",
+        );
+        assert_eq!(
+            peek_release(&dir.path().join("none.tar.gz"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+        );
     }
 
     #[test]
