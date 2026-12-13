@@ -1,6 +1,11 @@
 # ADR-017 — Opt-in containerd image store
 
-Proposed for [#230](https://github.com/arellak/Wisp/issues/230). [ADR-010](010-distro-image.md) remains in force until this proposal is accepted.
+- Status: Deferred (2026-12-13)
+- Issue: [#230](https://github.com/arellak/Wisp/issues/230)
+
+[ADR-010](010-distro-image.md) remains in force. The owner chose to keep the classic store and
+not pursue this now: a stable core comes first, and the migration and rollback work below is large
+and puts existing images and containers at risk. Revisit only with the evidence listed at the end.
 
 ## Context
 

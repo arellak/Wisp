@@ -20,4 +20,4 @@ ADRs are binding. If an issue contradicts an ADR, ask in the issue before coding
 | ADR-014 | HCS access broker service (reserved, not yet written) | #79 |
 | [ADR-015](015-implementation-language.md) | Implementation language: Rust, Go only for the HCS helper | #102 |
 | [ADR-016](016-macos-backend.md) | macOS engine backend (proposed) | #70 |
-| [ADR-017](017-containerd-image-store.md) | Opt-in containerd image store (proposed) | #230 |
+| [ADR-017](017-containerd-image-store.md) | Opt-in containerd image store (deferred) | #230 |
