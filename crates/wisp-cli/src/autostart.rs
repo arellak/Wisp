@@ -114,12 +114,32 @@ fn daemon_next_to(dir: &Path) -> PathBuf {
     dir.join(DAEMON_EXE)
 }
 
-fn entry() -> anyhow::Result<Autostart<UserRunKey>> {
+fn checked_name(
+    instance: &wisp_ipc::InstanceArgs,
+    custom_paths: bool,
+    name: RunValueName,
+) -> anyhow::Result<RunValueName> {
+    anyhow::ensure!(
+        name.is_test() || (!custom_paths && *instance == wisp_ipc::InstanceArgs::default()),
+        "An isolated instance requires an explicit WISP_AUTOSTART_NAME beginning with WispTest-.",
+    );
+    Ok(name)
+}
+
+pub(crate) fn run_value(session: &Session) -> anyhow::Result<RunValueName> {
+    checked_name(
+        &session.instance(),
+        std::env::var_os("WISP_HOME").is_some() || std::env::var_os("WISP_DISTRO_BUNDLE").is_some(),
+        RunValueName::from_env()?,
+    )
+}
+
+fn entry(session: &Session) -> anyhow::Result<Autostart<UserRunKey>> {
     let exe = std::env::current_exe().context("cannot locate wisp")?;
     let dir = exe.parent().context("cannot locate wisp's folder")?;
     Ok(Autostart::new(
         UserRunKey,
-        RunValueName::from_env()?,
+        run_value(session)?,
         daemon_next_to(dir),
     ))
 }
@@ -154,21 +174,21 @@ fn show(report: &Report, json: bool) -> anyhow::Result<()> {
 }
 
 pub async fn on(session: &Session, json: bool) -> anyhow::Result<()> {
-    let entry = entry()?;
+    let entry = entry(session)?;
     let status = entry.enable()?;
     let setting = store(session, true).await?;
     show(&report(&entry, status, setting), json)
 }
 
 pub async fn off(session: &Session, json: bool) -> anyhow::Result<()> {
-    let entry = entry()?;
+    let entry = entry(session)?;
     entry.disable()?;
     let setting = store(session, false).await?;
     show(&report(&entry, entry.status()?, setting), json)
 }
 
 pub async fn status(session: &Session, json: bool) -> anyhow::Result<()> {
-    let entry = entry()?;
+    let entry = entry(session)?;
     let setting = config::load(session).await?.general.start_at_login;
     show(&report(&entry, entry.status()?, setting), json)
 }
@@ -178,6 +198,37 @@ mod tests {
     use wisp_platform::autostart::{MemoryRunKey, Registered};
 
     use super::*;
+
+    #[test]
+    fn isolated_cli_sessions_require_an_explicit_test_value() {
+        use wisp_ipc::InstanceArgs;
+        let regular = RunValueName::default();
+        let test = RunValueName::new("WispTest-cli").unwrap();
+        let normal = InstanceArgs::default();
+        assert_eq!(
+            checked_name(&normal, false, regular.clone()).unwrap(),
+            regular,
+        );
+        assert!(checked_name(&normal, true, regular.clone()).is_err());
+        assert_eq!(checked_name(&normal, true, test.clone()).unwrap(), test);
+        for instance in [
+            InstanceArgs {
+                endpoint: Some("test".into()),
+                ..Default::default()
+            },
+            InstanceArgs {
+                docker_pipe: Some("test".into()),
+                ..Default::default()
+            },
+            InstanceArgs {
+                distro: Some("wisp-test-cli".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(checked_name(&instance, false, regular.clone()).is_err());
+            assert_eq!(checked_name(&instance, false, test.clone()).unwrap(), test);
+        }
+    }
 
     fn registered(target: Target, approval: Approval) -> AutostartStatus {
         AutostartStatus {

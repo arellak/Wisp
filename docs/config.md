@@ -329,7 +329,7 @@ Before wisp-agent writes `daemon.json`, at engine start and for every change, it
 | `WISP_RESOURCES` | Directory with bundled resources (distro tarball, CLI binaries); default: next to the executable |
 | `WISP_LOG` | Log filter, e.g. `debug` or `wispd=debug,wisp_engine=trace` |
 | `WISP_DOCKER_PIPE` | Serve the Docker API on `\\.\pipe\<name>` instead of `wisp_engine` (tests use unique names) |
-| `WISP_AUTOSTART_NAME` | Use this `Run` value instead of `Wisp`; only `WispTest-*` names are accepted (tests) |
+| `WISP_AUTOSTART_NAME` | Name a test login entry with the prefix `WispTest-`. With a custom home, endpoint, Docker pipe, distro or bundle, wispd skips the normal login entry and the CLI requires a test name for autostart and uninstall. |
 
 ## Data layout
 

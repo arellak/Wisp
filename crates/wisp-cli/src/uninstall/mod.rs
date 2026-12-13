@@ -12,11 +12,7 @@ use std::io::{BufRead as _, IsTerminal as _};
 
 use clap::Args;
 use wisp_engine::context;
-use wisp_platform::{
-    autostart::{RunValueName, UserRunKey},
-    user_path::UserPathKey,
-    wsl,
-};
+use wisp_platform::{autostart::UserRunKey, user_path::UserPathKey, wsl};
 
 use crate::{
     output::{Painter, Tone, print},
@@ -61,7 +57,7 @@ pub async fn run(session: &Session, args: &UninstallArgs) -> anyhow::Result<u8> 
     let host = SystemHost {
         session: session.clone(),
         run_key: UserRunKey,
-        run_value: RunValueName::from_env()?,
+        run_value: crate::autostart::run_value(session)?,
         path_key: UserPathKey,
         docker_config: context::docker_config_dir()?,
         install_dir: wsl::install_dir(&session.paths, &session.distro).unwrap_or_else(|e| {
