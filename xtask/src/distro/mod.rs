@@ -5,6 +5,10 @@ mod stage;
 pub mod versions;
 mod wsl_builder;
 
+pub(crate) use agent::check_static as check_agent;
+#[cfg(test)]
+pub(crate) use agent::tests::agent_fixture;
+
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
