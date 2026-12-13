@@ -858,6 +858,40 @@ async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::Name
     }
 }
 
+/// GH-225: the pipe the WSL bridge dials refuses binds private to a Linux client's distro,
+/// while the engine socket and named volumes keep working.
+fn check_wsl_client_pipe(pipe: &str) {
+    let wsl = Docker::new(&wisp_ipc::wsl_docker_pipe(pipe));
+    let output = wsl
+        .command(&[
+            "create",
+            "-v",
+            "/home/wisp-test/app:/app",
+            BIG_IMAGE,
+            "true",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a private bind was accepted");
+    assert!(
+        stderr.contains("inside your WSL distro"),
+        "unexpected refusal: {stderr}",
+    );
+    let id = wsl.run(&[
+        "create",
+        "-v",
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "-v",
+        "wisp-test-wsl-client:/data",
+        BIG_IMAGE,
+        "true",
+    ]);
+    wsl.run(&["rm", id.trim()]);
+    wsl.run(&["volume", "rm", "wisp-test-wsl-client"]);
+    println!("WSL client pipe refuses private binds and keeps the engine socket");
+}
+
 /// GH-231: needs an NVIDIA GPU with its Windows driver. `--gpus all` reaches the agent's CDI
 /// device through the relay, and a container without a request gets no GPU.
 fn check_gpu(docker: &Docker) {
@@ -1093,6 +1127,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     if integration {
         check_dockerd_continuity(&test_distro, || {
             build_big_image(docker_ref, true);
+            check_wsl_client_pipe(&pipe);
             suite(docker_ref, EngineTransport::Hvsocket, true);
         })
         .await;
