@@ -199,6 +199,10 @@ pub(super) async fn check(docker: &Docker, mode: &str) -> Result<(), String> {
         for protocol in ["tcp", "udp"] {
             let marker = format!("{}-{host}-{protocol}", docker.host);
             let case = format!("{mode} {host} {protocol}");
+            if mode == "mirrored" && host.contains(':') {
+                eprintln!("{case} SKIP: WSL's mirrored mode does not carry Windows ::1 (GH-281)");
+                continue;
+            }
             match cell(docker, host, protocol, &marker).await {
                 Ok(addr) => eprintln!("{case} PASS via {addr}"),
                 Err(error) => failures.push(format!("{case} FAIL {error}")),

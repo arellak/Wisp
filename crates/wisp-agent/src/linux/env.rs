@@ -74,7 +74,77 @@ pub async fn prepare(
         std::os::unix::fs::symlink("/run", var_run).map_err(io_error("link", var_run))?;
     }
     tokio::spawn(check_firewall(logger.clone(), firewall));
+    tokio::spawn(mirrored_loopback(
+        logger.clone(),
+        firewall,
+        Path::new(MIRRORED_LOOPBACK).exists(),
+    ));
     Ok(())
+}
+
+/// WSL's mirrored mode delivers a connection to Windows `127.0.0.1` through this interface,
+/// still addressed to and from `127.0.0.1`.
+const MIRRORED_LOOPBACK: &str = "/sys/class/net/loopback0";
+
+/// Docker's NAT rule would send such a connection to the container with a loopback source the
+/// reply cannot return to, so it times out; skipping NAT lets docker-proxy, which listens on the
+/// published port, take it as in NAT mode. Docker also drops traffic to a `127.0.0.1` publish
+/// that arrives anywhere but `lo`; only Windows itself sends on `loopback0` (GH-281).
+const LOOPBACK_RULES: [(&str, [&str; 7]); 2] = [
+    (
+        "nat",
+        [
+            "PREROUTING",
+            "-i",
+            "loopback0",
+            "-d",
+            "127.0.0.0/8",
+            "-j",
+            "RETURN",
+        ],
+    ),
+    (
+        "raw",
+        [
+            "PREROUTING",
+            "-i",
+            "loopback0",
+            "-d",
+            "127.0.0.0/8",
+            "-j",
+            "ACCEPT",
+        ],
+    ),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+enum LoopbackPlan {
+    NotMirrored,
+    Iptables,
+    NftablesUnsupported,
+}
+
+fn loopback_plan(firewall: FirewallBackend, mirrored: bool) -> LoopbackPlan {
+    match (mirrored, firewall) {
+        (false, _) => LoopbackPlan::NotMirrored,
+        (true, FirewallBackend::Iptables) => LoopbackPlan::Iptables,
+        (true, FirewallBackend::Nftables) => LoopbackPlan::NftablesUnsupported,
+    }
+}
+
+async fn mirrored_loopback(logger: Logger, firewall: FirewallBackend, mirrored: bool) {
+    match loopback_plan(firewall, mirrored) {
+        LoopbackPlan::NotMirrored => {}
+        LoopbackPlan::NftablesUnsupported => logger.warn(
+            "mirrored networking with dockerd's nftables backend: ports published on Windows \
+             127.0.0.1 are not reachable; use the default iptables backend",
+        ),
+        LoopbackPlan::Iptables => {
+            for (table, rule) in LOOPBACK_RULES {
+                add_rule(&logger, table, &rule).await;
+            }
+        }
+    }
 }
 
 fn create_dir(path: &Path, mode: u32) -> Result<(), EnvError> {
@@ -166,5 +236,73 @@ async fn check_iptables(logger: &Logger) {
             }
         }
         Err(e) => logger.warn(format!("iptables is missing: {e}")),
+    }
+}
+
+/// Inserted first, so the rules dockerd appends later for new containers come after it.
+async fn add_rule(logger: &Logger, table: &str, rule: &[&str]) {
+    let present = Command::new("iptables")
+        .args(["-w", "-t", table, "-C"])
+        .args(rule)
+        .output()
+        .await
+        .is_ok_and(|output| output.status.success());
+    if present {
+        return;
+    }
+    match Command::new("iptables")
+        .args(["-w", "-t", table, "-I"])
+        .args(rule)
+        .output()
+        .await
+    {
+        Ok(output) if output.status.success() => logger.info(format!(
+            "mirrored networking: {table} rule added so published ports answer on Windows 127.0.0.1",
+        )),
+        Ok(output) => logger.warn(format!(
+            "mirrored networking: cannot add the {table} loopback rule ({}); published ports \
+             may not answer on Windows 127.0.0.1",
+            String::from_utf8_lossy(&output.stderr).trim(),
+        )),
+        Err(e) => logger.warn(format!(
+            "mirrored networking: iptables is missing ({e}); published ports do not answer on \
+             Windows 127.0.0.1",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_mirrored_mode_with_iptables_gets_the_loopback_rule() {
+        assert_eq!(
+            loopback_plan(FirewallBackend::Iptables, false),
+            LoopbackPlan::NotMirrored,
+        );
+        assert_eq!(
+            loopback_plan(FirewallBackend::Nftables, false),
+            LoopbackPlan::NotMirrored,
+        );
+        assert_eq!(
+            loopback_plan(FirewallBackend::Iptables, true),
+            LoopbackPlan::Iptables,
+        );
+        assert_eq!(
+            loopback_plan(FirewallBackend::Nftables, true),
+            LoopbackPlan::NftablesUnsupported,
+        );
+        let rules: Vec<String> = LOOPBACK_RULES
+            .iter()
+            .map(|(table, rule)| format!("{table}: {}", rule.join(" ")))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                "nat: PREROUTING -i loopback0 -d 127.0.0.0/8 -j RETURN",
+                "raw: PREROUTING -i loopback0 -d 127.0.0.0/8 -j ACCEPT",
+            ],
+        );
     }
 }

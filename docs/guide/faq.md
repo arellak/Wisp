@@ -299,7 +299,9 @@ That is the intended path: dockerd listens on the port inside the WSL VM, and WS
 
 `wisp doctor` checks published TCP ports while the engine runs: it connects to each from Windows over loopback and reports the ones that fail. It does not test UDP ports or ports bound to other addresses; check those with the application's own client. See [Published ports](troubleshooting.md#published-ports).
 
-In WSL's default NAT mode, published TCP and UDP ports work on `127.0.0.1` and `[::1]` for every bind address. WSL forwards only TCP itself; Wisp relays UDP ([Published UDP ports](../config.md#published-udp-ports)). Mirrored mode has not been measured ([ports.md](../research/ports.md)).
+In WSL's default NAT mode, published TCP and UDP ports work on `127.0.0.1` and `[::1]` for every bind address. WSL forwards only TCP itself; Wisp relays UDP ([Published UDP ports](../config.md#published-udp-ports)).
+
+In mirrored mode, published TCP and UDP ports work on `127.0.0.1`, including ports published only on `127.0.0.1`. WSL does not support Windows' `::1` in mirrored mode, so use `127.0.0.1` rather than `[::1]`. `localhost` falls back to `127.0.0.1`. Wisp adds two firewall rules in the WSL VM for traffic from Windows' own loopback, so Docker's port rules let it through ([GH-281](https://github.com/arellak/Wisp/issues/281)). With dockerd's optional `nftables` firewall backend this does not apply, and wispd logs a warning.
 
 ### Does Wisp work with a VPN?
 
@@ -343,7 +345,7 @@ Two limits:
 
   On older WSL versions the alias is `vEthernet (WSL)`; `Get-NetIPInterface` lists it.
 
-In mirrored mode (`networkingMode = mirrored` in `.wslconfig`), WSL needs `hostAddressLoopback = true` in the `[experimental]` section. Mirrored mode has not been verified with Wisp yet. Details: [config.md](../config.md#hostdockerinternal).
+In mirrored mode (`networkingMode = mirrored` in `.wslconfig`), WSL needs `hostAddressLoopback = true` in the `[experimental]` section. Verified on Windows 11 on 13 December 2026, also with a VPN active. Details: [config.md](../config.md#hostdockerinternal).
 
 ## Firewall backend
 
