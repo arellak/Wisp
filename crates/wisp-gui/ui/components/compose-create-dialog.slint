@@ -1,4 +1,4 @@
-import { TextEdit } from "std-widgets.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { ButtonKind, EnginePhase, EngineStatus } from "../types.slint";
 import { ComposeState } from "../globals/compose-state.slint";
@@ -85,13 +85,20 @@ export component ComposeCreateDialog inherits Dialog {
     if root.checking: Spinner {
         label: "Checking Compose configuration";
     }
-    if ComposeState.create-error != "": Text {
-        text: ComposeState.create-error;
-        max-height: 66px;
-        overflow: elide;
-        color: Theme.danger;
-        font-size: Theme.font-size-s;
-        wrap: word-wrap;
+    if ComposeState.create-error != "": error-box := ScrollView {
+        height: 66px;
+
+        VerticalLayout {
+            width: error-box.visible-width;
+            alignment: start;
+
+            Text {
+                text: ComposeState.create-error;
+                color: Theme.danger;
+                font-size: Theme.font-size-s;
+                wrap: word-wrap;
+            }
+        }
     }
 
     DialogButtons {

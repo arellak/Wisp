@@ -7,6 +7,7 @@ component LogRow inherits Rectangle {
     in property <length> char-width;
 
     height: Theme.log-row-height;
+    min-width: styled.preferred-width + Theme.space-s;
     accessible-role: AccessibleRole.list-item;
     accessible-label: root.line.text;
 
@@ -20,7 +21,7 @@ component LogRow inherits Rectangle {
         width: run.len * root.char-width;
         background: run.color;
     }
-    StyledText {
+    styled := StyledText {
         x: 0;
         text: root.line.styled;
         default-color: Theme.fg;
