@@ -96,6 +96,8 @@ pub struct DockerConfig {
     pub manage_context: bool,
     pub serve_default_pipe: bool,
     pub inject_host_docker_internal: bool,
+    /// Relay published UDP ports to Windows loopback, which WSL's NAT mode does not (GH-275).
+    pub forward_udp: bool,
     pub daemon: DaemonSettings,
 }
 
@@ -107,6 +109,7 @@ impl Default for DockerConfig {
             manage_context: true,
             serve_default_pipe: false,
             inject_host_docker_internal: true,
+            forward_udp: true,
             daemon: DaemonSettings::default(),
         }
     }

@@ -20,6 +20,7 @@ pub mod mounts;
 pub mod netinfo;
 pub mod streams;
 pub mod supervisor;
+pub mod udp_relay;
 
 use std::{fmt, str::FromStr, time::Duration};
 

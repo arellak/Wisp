@@ -16,6 +16,7 @@ mod reclaim;
 mod resources;
 mod telemetry;
 mod tray;
+mod udp;
 mod update;
 
 use std::{path::PathBuf, sync::Arc};
@@ -422,6 +423,12 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         )
         .with_start_gate(Arc::new(bind_gate)),
     );
+    let udp = tokio::spawn(udp::run(
+        engine.clone(),
+        distro.clone(),
+        config.subscribe(),
+        relay.activity(),
+    ));
     let domains = tokio::spawn(domains::run(
         engine.clone(),
         distro,
@@ -591,6 +598,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     }
     mount_root.abort();
     domains.abort();
+    udp.abort();
     file_events.abort();
     idle.abort();
     resources.abort();

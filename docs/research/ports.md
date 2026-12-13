@@ -21,12 +21,12 @@ The automated tests use a Windows loopback listener and Docker API fixtures. The
 
 | Published host address | TCP NAT | UDP NAT | TCP mirrored | UDP mirrored |
 | --- | --- | --- | --- | --- |
-| `0.0.0.0` | Works | Fails | Pending | Pending |
-| `127.0.0.1` | Works | Fails | Pending | Pending |
-| `[::]` | Works | Fails | Pending | Pending |
-| `[::1]` | Works | Fails | Pending | Pending |
+| `0.0.0.0` | Works | Works | Pending | Pending |
+| `127.0.0.1` | Works | Works | Pending | Pending |
+| `[::]` | Works | Works | Pending | Pending |
+| `[::1]` | Works | Works | Pending | Pending |
 
-UDP in NAT mode fails for every address: the service answers inside its container, but a datagram from Windows loopback gets an ICMP port unreachable (`os error 10054`). WSL forwards `localhost` only to listening TCP sockets in the VM, and Wisp has no UDP forwarder yet ([#275](https://github.com/arellak/Wisp/issues/275)). Reaching the service at the VM's own address from Windows has not been measured.
+UDP in NAT mode failed for every address before [#275](https://github.com/arellak/Wisp/issues/275): the service answered inside its container, but a datagram from Windows loopback got an ICMP port unreachable (`os error 10054`), because WSL forwards `localhost` only to listening TCP sockets. Windows did reach the VM's own address over UDP, but a port published on `127.0.0.1`, `::` or `::1` is reachable only from the VM's loopback. wispd now relays published UDP ports itself ([UDP ports](../config.md#published-udp-ports)); the UDP column was measured again with it on 13 December 2026.
 
 ### Run the disposable matrix
 

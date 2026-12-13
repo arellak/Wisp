@@ -28,6 +28,12 @@ enum Command {
         #[arg(long)]
         socket: PathBuf,
     },
+    /// Relay framed datagrams on stdio to one UDP port on the VM's own loopback
+    #[cfg(target_os = "linux")]
+    UdpRelay {
+        /// `127.0.0.1:<port>` or `[::1]:<port>`
+        target: wisp_agent::udp_relay::Target,
+    },
 }
 
 #[derive(Args)]
@@ -55,6 +61,36 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        #[cfg(target_os = "linux")]
+        Command::UdpRelay { target } => udp_relay(target),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn udp_relay(target: wisp_agent::udp_relay::Target) -> ExitCode {
+    use wisp_agent::udp_relay::{FLOW_IDLE, run};
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("wisp-agent: error: cannot start the runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        target,
+        FLOW_IDLE,
+    )) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wisp-agent: the UDP relay to {} failed: {e}", target.addr());
+            ExitCode::FAILURE
         }
     }
 }

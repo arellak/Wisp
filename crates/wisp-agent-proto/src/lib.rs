@@ -8,6 +8,7 @@ mod hmac;
 pub mod mux;
 pub mod preamble;
 mod token;
+pub mod udp;
 
 pub use control::{
     AgentConfig, AgentError, AgentErrorCode, AgentHello, AgentMessage, CgroupMemory, CgroupMetrics,
@@ -28,3 +29,4 @@ pub use preamble::{
     PreambleKind, ProbeAck, ProbeError, ProbeNonce, ProbeProof,
 };
 pub use token::{ParseTokenError, TOKEN_LEN, Token};
+pub use udp::{MAX_DATAGRAM, UDP_HEADER_LEN, UdpFrameError, UdpHeader, encode_datagram};

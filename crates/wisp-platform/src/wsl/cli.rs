@@ -336,6 +336,54 @@ pub async fn bridge_tcp(
     Ok(())
 }
 
+/// `wisp-agent udp-relay` in the engine distro (GH-275). Dropping it ends the relay.
+pub struct UdpRelayProcess {
+    input: tokio::process::ChildStdin,
+    output: tokio::process::ChildStdout,
+    process: Contained,
+}
+
+impl UdpRelayProcess {
+    /// The relay's stdin and stdout, and a guard that ends the relay when dropped.
+    pub fn into_parts(
+        self,
+    ) -> (
+        tokio::process::ChildStdin,
+        tokio::process::ChildStdout,
+        Box<dyn Send>,
+    ) {
+        (self.input, self.output, Box::new(self.process))
+    }
+}
+
+pub fn udp_relay(distro: &DistroName, target: std::net::SocketAddr) -> io::Result<UdpRelayProcess> {
+    if !target.ip().is_loopback() || target.port() == 0 {
+        return Err(io::Error::other("expected a port on the VM's loopback"));
+    }
+    let mut cmd = exec_command(
+        distro,
+        super::backend::AGENT_PROGRAM,
+        &["udp-relay".to_owned(), target.to_string()],
+    );
+    cmd.stdin(Stdio::piped()).stderr(Stdio::null());
+    let mut process = spawn(&mut cmd, WslAction::Exec).map_err(io::Error::other)?;
+    let input = process
+        .child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing relay stdin"))?;
+    let output = process
+        .child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing relay stdout"))?;
+    Ok(UdpRelayProcess {
+        input,
+        output,
+        process,
+    })
+}
+
 pub async fn exec<S: AsRef<OsStr>>(
     distro: &DistroName,
     program: &str,

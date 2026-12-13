@@ -68,6 +68,7 @@ bind_mount_warn_mib = 512      # warn in doctor at this size in MiB per Windows 
 manage_context = true          # create the `wisp` docker context and keep it up to date
 serve_default_pipe = false     # also serve \\.\pipe\docker_engine when no other process owns it
 inject_host_docker_internal = true   # add host.docker.internal and gateway.docker.internal to every new container and swarm service
+forward_udp = true             # relay published UDP ports to Windows 127.0.0.1 and [::1], see below
 [docker.daemon]                # dockerd settings merged into daemon.json, see below
 
 [mounts]
@@ -206,6 +207,15 @@ Limits:
 - **Checking Windows Firewall.** The Windows Firewall row lists inbound policy for each active profile, even when the engine is stopped. A [default block](https://learn.microsoft.com/en-us/windows/win32/api/netfw/nf-netfw-inetfwpolicy2-get_defaultinboundaction) still permits exceptions. A [block on all inbound connections](https://learn.microsoft.com/en-us/windows/win32/api/netfw/nf-netfw-inetfwpolicy2-get_blockallinboundtraffic) overrides allow rules on that profile. Check which profile applies to the WSL interface. Wisp leaves the firewall unchanged.
 - **Checking the path.** On a test machine with an allowed TCP port, set `WISP_TEST_HOST_HTTP_PORT` to that port and `WISP_TEST_DISTRO_TARBALL` to the built distro archive. With the bundled Docker CLI and plugins in `dist`, run `cargo test -p wispd docker_cli_through_the_relay_on_both_transports -- --ignored --nocapture`. This selects the short host test in place of the transport benchmarks. It checks both aliases in Alpine, listens on one Windows port and checks an alias-specific HTTP response from a fresh container for each name. It leaves network settings and firewall rules unchanged. Run separately on NAT and mirrored hosts.
 - **Address changes.** A verified NAT gateway stays in effect until the WSL VM restarts. In mirrored mode, or when the host address is still unknown at startup, protocol 1.3 peers refresh the guest addresses every 15 seconds. Wisp skips automatic mappings while the host address is unverified. When a match appears, Wisp uses it for missing aliases on new container and service requests. Existing containers and saved service mappings stay unchanged. Explicit Docker gateway settings take precedence and disable refresh. Older agents, BuildKit and explicit `host-gateway` entries use dockerd's startup address until `wisp restart`.
+
+### Published UDP ports
+
+In WSL's NAT mode, Windows `localhost` reaches published TCP ports but not UDP ones ([#275](https://github.com/arellak/Wisp/issues/275)). With `docker.forward_udp = true`, wispd fills that gap:
+
+- It follows container starts and stops and reads each running container's published UDP ports. A port published on `0.0.0.0` or `127.0.0.1` is served on Windows `127.0.0.1`, one published on `::` or `::1` on `[::1]`. Ports bound to other addresses are left alone.
+- The first datagram starts `wisp-agent udp-relay` in the engine, which sends it to the same port on the VM's loopback. Replies go back to the Windows client that sent it. After 2 minutes without traffic the relay ends; it starts again with the next datagram. While it runs, the engine counts as in use and does not stop for idleness.
+- The listeners use Windows loopback only. Other machines on the network do not reach them.
+- If another Windows program already holds the port, wispd logs a warning and skips it. In mirrored mode, where WSL shares ports with Windows, this also happens and WSL serves the port itself.
 
 ## Engine settings (`[docker.daemon]`)
 

@@ -124,6 +124,16 @@ The agent listens on `AF_VSOCK` `VMADDR_CID_ANY:<vsock_port>` and accepts only p
 
 wispd finds the engine VM by probing the vsock port on every compute system in `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem`, with a fresh nonce per probe. It accepts an answer only when the proof matches its token and nonce and, when the carrier's `hello` carried a `boot_id`, the answer carries the same `boot_id`. Only then does it send `D` preambles, and so the token, to that VM. A listener in another VM that wins the port therefore learns nothing it could use. The agent computes a proof for any host process that connects, which reveals nothing about the token either. wispd does not probe an agent whose `hello` reports protocol 1.0, which expected the token in the probe; with `transport = "auto"` it uses the stdio mux instead.
 
+## UDP relay
+
+`wisp-agent udp-relay <target>` is a separate process, not part of the control protocol ([#275](https://github.com/arellak/Wisp/issues/275)). wispd starts it with `wsl.exe --exec` as root for one published UDP port. `target` must be `127.0.0.1:<port>` or `[::1]:<port>`; the agent refuses any other address. Both directions of its stdio carry the same frames:
+
+```text
+flow: u32 | len: u16 | payload: [u8; len]   (big-endian, len ≤ 65507)
+```
+
+A flow is one Windows client address. For each new flow the agent opens a UDP socket connected to the target and sends the payload; every datagram that socket receives goes back with the same flow id. A flow without traffic for 120 s is closed, and at most 256 flows are open; datagrams for further flows are dropped. The relay exits when stdin ends, and on a truncated or oversized frame.
+
 ## What `wisp-agent serve` does in the guest
 
 On `config`:
