@@ -17,14 +17,16 @@ The **Host gateway settings** row covers the opposite direction, from a containe
 
 ## Forwarding matrix
 
-The automated tests use a Windows loopback listener and Docker API fixtures. They exercise the doctor check independently of WSL. The NAT cells were measured on 13 December 2026 on Windows 11 x64 (WSL 3.0.5.0, kernel 6.18.58.1-1) with an isolated test engine ([#21](https://github.com/arellak/Wisp/issues/21)). The mirrored cells still need a host configured for mirrored mode.
+The automated tests use a Windows loopback listener and Docker API fixtures. They exercise the doctor check independently of WSL. The NAT cells were measured on 13 December 2026 on Windows 11 x64 (WSL 3.0.5.0, kernel 6.18.58.1-1) with an isolated test engine ([#21](https://github.com/arellak/Wisp/issues/21)). The mirrored cells were measured the same day on the same host with `networkingMode=mirrored` and `hostAddressLoopback=true`, a VPN active, after the fixes for [#280](https://github.com/arellak/Wisp/issues/280) and [#281](https://github.com/arellak/Wisp/issues/281).
 
 | Published host address | TCP NAT | UDP NAT | TCP mirrored | UDP mirrored |
 | --- | --- | --- | --- | --- |
-| `0.0.0.0` | Works | Works | Pending | Pending |
-| `127.0.0.1` | Works | Works | Pending | Pending |
-| `[::]` | Works | Works | Pending | Pending |
-| `[::1]` | Works | Works | Pending | Pending |
+| `0.0.0.0` | Works | Works | Works | Works |
+| `127.0.0.1` | Works | Works | Works | Works |
+| `[::]` | Works | Works | Limitation | Limitation |
+| `[::1]` | Works | Works | Limitation | Limitation |
+
+**Mirrored mode limitation.** WSL's mirrored mode does not carry connections to Windows `::1` into the VM, even for a listener without Docker (Microsoft documents `::1` as unsupported there). IPv6 publishes cannot be reached through Windows `[::1]`; use `127.0.0.1`. Before #281, every mirrored cell timed out: Windows-loopback traffic arrives on `loopback0` from `127.0.0.1`, and Docker's NAT and raw rules redirected or dropped it. The agent now exempts that traffic with the default iptables backend.
 
 UDP in NAT mode failed for every address before [#275](https://github.com/arellak/Wisp/issues/275): the service answered inside its container, but a datagram from Windows loopback got an ICMP port unreachable (`os error 10054`), because WSL forwards `localhost` only to listening TCP sockets. Windows did reach the VM's own address over UDP, but a port published on `127.0.0.1`, `::` or `::1` is reachable only from the VM's loopback. wispd now relays published UDP ports itself ([UDP ports](../config.md#published-udp-ports)); the UDP column was measured again with it on 13 December 2026.
 
