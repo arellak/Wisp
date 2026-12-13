@@ -27,6 +27,9 @@ enum Command {
         /// New Unix socket inside a private directory owned by this user
         #[arg(long)]
         socket: PathBuf,
+        /// The Windows pipe wispd serves for WSL clients
+        #[arg(long, default_value = wisp_agent::linux::bridge::DEFAULT_PIPE)]
+        pipe: String,
     },
     /// Relay framed datagrams on stdio to one UDP port on the VM's own loopback
     #[cfg(target_os = "linux")]
@@ -53,15 +56,17 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Serve(args) => serve(args),
         #[cfg(target_os = "linux")]
-        Command::WslBridge { docker_exe, socket } => {
-            match wisp_agent::linux::bridge::run(&docker_exe, &socket) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("wisp-agent: cannot run the WSL bridge: {error}");
-                    ExitCode::FAILURE
-                }
+        Command::WslBridge {
+            docker_exe,
+            socket,
+            pipe,
+        } => match wisp_agent::linux::bridge::run(&docker_exe, &socket, &pipe) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("wisp-agent: cannot run the WSL bridge: {error}");
+                ExitCode::FAILURE
             }
-        }
+        },
         #[cfg(target_os = "linux")]
         Command::UdpRelay { target } => udp_relay(target),
     }

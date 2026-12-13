@@ -858,6 +858,125 @@ async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::Name
     }
 }
 
+fn wsl(distro: &str, script: &str) -> Output {
+    Command::new("wsl.exe")
+        .args(["-d", distro, "-u", "root", "--", "sh", "-c", script])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn linux_path(path: &Path) -> String {
+    let path = std::fs::canonicalize(path).unwrap();
+    let text = path.to_str().unwrap().trim_start_matches(r"\\?\");
+    let (drive, rest) = text.split_once(':').unwrap();
+    format!(
+        "/mnt/{}{}",
+        drive.to_ascii_lowercase(),
+        rest.replace('\\', "/"),
+    )
+}
+
+struct BridgeDistro(String);
+
+impl Drop for BridgeDistro {
+    fn drop(&mut self) {
+        let _ = Command::new("wsl.exe")
+            .args(["--terminate", &self.0])
+            .stdout(Stdio::null())
+            .status();
+        let status = Command::new("wsl.exe")
+            .args(["--unregister", &self.0])
+            .stdout(Stdio::null())
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            eprintln!("warning: check for leftover distro {}", self.0);
+        }
+    }
+}
+
+/// GH-225: a Linux docker client in a second distro reaches the engine through
+/// `wisp-agent wsl-bridge`, and its private binds are refused.
+fn check_wsl_bridge(tarball: &Path, home: &Path, pipe: &str) {
+    let name = format!("wisp-test-bridge-{}", std::process::id());
+    let install = home.join("bridge-distro");
+    let imported = Command::new("wsl.exe")
+        .args(["--import", &name])
+        .arg(&install)
+        .arg(tarball)
+        .args(["--version", "2"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    let distro = BridgeDistro(name);
+    assert!(imported.success(), "importing the bridge distro failed");
+    let enable = wsl(
+        &distro.0,
+        r"sed -i '/^\[interop\]/,/^\[/ s/^enabled = false/enabled = true/' /etc/wsl.conf",
+    );
+    assert!(enable.status.success());
+    Command::new("wsl.exe")
+        .args(["--terminate", &distro.0])
+        .status()
+        .unwrap();
+    let dist = cli_dist(
+        std::env::consts::ARCH,
+        std::env::var_os("WISP_TEST_DIST").map(PathBuf::from),
+    );
+    let config = tempfile::tempdir().unwrap();
+    let mut bridge = Command::new("wsl.exe")
+        .args(["-d", &distro.0, "-u", "root", "--", "sh", "-c"])
+        .arg(format!(
+            "mkdir -m 700 /run/wisp-bridge && DOCKER_CONFIG='{}' WSLENV=DOCKER_CONFIG \
+             exec /usr/local/bin/wisp-agent wsl-bridge --docker-exe '{}' \
+             --socket /run/wisp-bridge/docker.sock --pipe '{}'",
+            config.path().display(),
+            linux_path(&dist.join("bin/docker.exe")),
+            wisp_ipc::wsl_docker_pipe(pipe),
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let client = "DOCKER_HOST=unix:///run/wisp-bridge/docker.sock /usr/local/bin/docker";
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let version = loop {
+        let output = wsl(
+            &distro.0,
+            &format!("{client} version --format '{{{{.Server.Version}}}}'"),
+        );
+        if output.status.success() || Instant::now() > deadline {
+            break output;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let refused = wsl(
+        &distro.0,
+        &format!("{client} create -v /root/app:/app {BIG_IMAGE} true"),
+    );
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+    assert!(
+        version.status.success(),
+        "docker version through the bridge failed: {}",
+        String::from_utf8_lossy(&version.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the bridge accepted a private bind",
+    );
+    assert!(
+        stderr.contains("inside your WSL distro"),
+        "unexpected refusal: {stderr}",
+    );
+    println!(
+        "WSL bridge serves engine {} and refuses private binds",
+        String::from_utf8_lossy(&version.stdout).trim(),
+    );
+}
+
 /// GH-225: the pipe the WSL bridge dials refuses binds private to a Linux client's distro,
 /// while the engine socket and named volumes keep working.
 fn check_wsl_client_pipe(pipe: &str) {
@@ -1131,6 +1250,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             suite(docker_ref, EngineTransport::Hvsocket, true);
         })
         .await;
+        tokio::task::block_in_place(|| check_wsl_bridge(&tarball, home.path(), &pipe));
         client.shutdown().await.unwrap();
         integration_run::complete();
         return;

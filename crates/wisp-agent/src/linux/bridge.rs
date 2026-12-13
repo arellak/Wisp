@@ -56,11 +56,28 @@ fn bind(path: &Path) -> io::Result<(UnixListener, Socket)> {
     ))
 }
 
-fn docker(exe: &Path) -> Command {
+pub const DEFAULT_PIPE: &str = "wisp_engine_wsl";
+
+fn pipe_name(pipe: &str) -> io::Result<&str> {
+    let valid = !pipe.is_empty()
+        && pipe.len() <= 200
+        && pipe
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if valid {
+        Ok(pipe)
+    } else {
+        Err(io::Error::other(
+            "provide a plain pipe name such as wisp_engine_wsl",
+        ))
+    }
+}
+
+fn docker(exe: &Path, pipe: &str) -> Command {
     let mut command = Command::new(exe);
     command.args([
         "--host",
-        "npipe:////./pipe/wisp_engine_wsl",
+        &format!("npipe:////./pipe/{pipe}"),
         "system",
         "dial-stdio",
     ]);
@@ -114,7 +131,8 @@ async fn relay(mut stream: UnixStream, mut command: Command) -> io::Result<()> {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn run(exe: &Path, path: &Path) -> io::Result<()> {
+pub async fn run(exe: &Path, path: &Path, pipe: &str) -> io::Result<()> {
+    let pipe = pipe_name(pipe)?;
     if !exe.is_absolute() || !exe.is_file() || exe.file_name().is_none_or(|n| n != "docker.exe") {
         return Err(io::Error::other(
             "provide an absolute path to the bundled docker.exe",
@@ -135,7 +153,7 @@ pub async fn run(exe: &Path, path: &Path) -> io::Result<()> {
                 }
             }
             socket = listener.accept(), if clients.len() < CLIENT_LIMIT => {
-                clients.spawn(relay(socket?.0, docker(exe)));
+                clients.spawn(relay(socket?.0, docker(exe, pipe)));
             }
         }
     }
@@ -168,6 +186,27 @@ mod tests {
         fs::remove_file(&path).unwrap();
         drop(bind(&path).unwrap());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_plain_pipe_names_are_dialled() {
+        assert_eq!(pipe_name(DEFAULT_PIPE).unwrap(), "wisp_engine_wsl");
+        assert_eq!(
+            pipe_name("wisp-test-relay-1_wsl").unwrap(),
+            "wisp-test-relay-1_wsl",
+        );
+        for bad in ["", "../x", "a b", r"\\.\pipe\x", "host:1"] {
+            assert!(pipe_name(bad).is_err(), "{bad}");
+        }
+        let args: Vec<_> = docker(Path::new("/mnt/c/docker.exe"), "p_wsl")
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            ["--host", "npipe:////./pipe/p_wsl", "system", "dial-stdio"],
+        );
     }
 
     #[tokio::test]
