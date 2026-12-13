@@ -83,11 +83,11 @@ export component Sidebar inherits Rectangle {
             padding-bottom: Theme.space-l;
             spacing: Theme.space-s;
 
-            Rectangle {
+            Image {
                 width: 24px;
                 height: 24px;
-                border-radius: 12px;
-                background: Theme.accent;
+                source: @image-url("../../../../website/wisp.svg");
+                accessible-role: AccessibleRole.none;
             }
             Text {
                 text: "Wisp";
