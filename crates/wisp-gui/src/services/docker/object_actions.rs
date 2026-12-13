@@ -18,6 +18,10 @@ pub enum VolumeRequest {
         source: String,
         target: String,
     },
+    Empty {
+        name: String,
+        created: String,
+    },
     Export {
         name: String,
         path: PathBuf,
@@ -103,6 +107,15 @@ pub async fn volume(
                     message: format!("{} copied to {target}", size(clamp(bytes))),
                 },
                 Err(error) => failed(format!("Could not clone {source} into {target}"), &error),
+            })
+        }
+        VolumeRequest::Empty { name, created } => {
+            Some(match api.empty_volume(&name, &created).await {
+                Ok(()) => ActionUpdate::Succeeded {
+                    title: format!("Emptied {name}"),
+                    message: "The volume is empty and keeps its name and labels.".to_owned(),
+                },
+                Err(error) => failed(format!("Could not empty {name}"), &error),
             })
         }
         VolumeRequest::Export {

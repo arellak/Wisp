@@ -20,7 +20,8 @@ use bollard::{
     errors::Error as DockerError,
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
-        InspectImageOptions, ListImagesOptions, RemoveImageOptions, UploadToContainerOptions,
+        InspectImageOptions, ListImagesOptions, RemoveImageOptions, RemoveVolumeOptions,
+        UploadToContainerOptions,
     },
 };
 use bytes::Bytes;
@@ -50,6 +51,25 @@ fn check_target(
 ) -> Result<(), ApiError> {
     if volume.name != target || volume.labels.get(CLONE_LABEL).map(String::as_str) != Some(marker) {
         return Err(ApiError::VolumeConflict);
+    }
+    Ok(())
+}
+
+fn check_emptiable(
+    volume: &bollard::models::Volume,
+    name: &str,
+    created: &str,
+) -> Result<(), ApiError> {
+    let seen = volume
+        .created_at
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    if volume.name != name || seen != created {
+        return Err(ApiError::VolumeChanged);
+    }
+    if volume.driver != "local" || !volume.options.is_empty() {
+        return Err(ApiError::VolumeNotEmptiable);
     }
     Ok(())
 }
@@ -198,6 +218,39 @@ impl VolumeArchive {
         .await;
         self.release(writer).await;
         result
+    }
+
+    /// Empties a plain local volume by removing it and creating it again with the same name and
+    /// labels, so Compose still recognises it. `created` is the creation time the user saw when
+    /// confirming. Docker refuses to remove a volume that any container references, stopped ones
+    /// included, which keeps a mounted volume untouched.
+    pub async fn empty_volume(&self, name: &str, created: &str) -> Result<(), ApiError> {
+        let before = self.docker.inspect_volume(name).await?;
+        check_emptiable(&before, name, created)?;
+        match self
+            .docker
+            .remove_volume(name, None::<RemoveVolumeOptions>)
+            .await
+        {
+            Err(DockerError::DockerResponseServerError {
+                status_code: 409, ..
+            }) => return Err(ApiError::VolumeInUse),
+            result => result?,
+        }
+        let recreated = self
+            .docker
+            .create_volume(bollard::models::VolumeCreateRequest {
+                name: Some(name.to_owned()),
+                driver: Some(before.driver.clone()),
+                labels: Some(before.labels.clone()),
+                ..Default::default()
+            })
+            .await?;
+        if recreated.labels != before.labels || recreated.created_at == before.created_at {
+            return Err(ApiError::VolumeConflict);
+        }
+        info!(volume = name, "emptied a volume");
+        Ok(())
     }
 
     /// Writes the volume to `path`. An existing file there is replaced only with `replace`.
@@ -539,6 +592,37 @@ mod tests {
         assert!(check_target(&volume, "copy", "request").is_ok());
         assert!(check_target(&volume, "other", "request").is_err());
         assert!(check_target(&volume, "copy", "another").is_err());
+    }
+
+    #[test]
+    fn only_the_confirmed_plain_local_volume_can_be_emptied() {
+        let mut volume = bollard::models::Volume {
+            name: "data".to_owned(),
+            driver: "local".to_owned(),
+            ..Default::default()
+        };
+        assert!(check_emptiable(&volume, "data", "").is_ok());
+        assert!(matches!(
+            check_emptiable(&volume, "other", ""),
+            Err(ApiError::VolumeChanged),
+        ));
+        assert!(matches!(
+            check_emptiable(&volume, "data", "2026-10-15T12:00:00Z"),
+            Err(ApiError::VolumeChanged),
+        ));
+        volume
+            .options
+            .insert("device".to_owned(), "/srv/data".to_owned());
+        assert!(matches!(
+            check_emptiable(&volume, "data", ""),
+            Err(ApiError::VolumeNotEmptiable),
+        ));
+        volume.options.clear();
+        volume.driver = "nfs".to_owned();
+        assert!(matches!(
+            check_emptiable(&volume, "data", ""),
+            Err(ApiError::VolumeNotEmptiable),
+        ));
     }
 
     #[test]

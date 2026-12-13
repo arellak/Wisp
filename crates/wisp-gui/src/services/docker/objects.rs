@@ -88,6 +88,10 @@ pub trait DockerObjects {
         target: &str,
     ) -> impl Future<Output = Result<u64, ApiError>>;
 
+    /// Empties the volume if it still has the creation time `created` and no container uses it.
+    fn empty_volume(&self, name: &str, created: &str)
+    -> impl Future<Output = Result<(), ApiError>>;
+
     /// Writes the volume's files as a tar archive to `path`, replacing a file there only with
     /// `replace`; returns the bytes written.
     fn export_volume(

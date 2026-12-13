@@ -142,6 +142,13 @@ pub fn apply_detail(app: &AppWindow, name: &str, result: Result<VolumeDetail, St
     if current.key != name {
         return;
     }
+    state.set_detail_created(
+        result
+            .as_ref()
+            .map(|detail| detail.created.clone())
+            .unwrap_or_default()
+            .into(),
+    );
     let next = match result {
         Ok(detail) => {
             let sections = view(app, |view| {
@@ -252,6 +259,23 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
             target: target.to_owned(),
         }));
     });
+    let (weak, send) = (app.as_weak(), requests.clone());
+    state.on_empty_volume(move |name, created| {
+        let Some(app) = weak.upgrade() else { return };
+        let detail = app.global::<VolumeState>().get_detail();
+        if detail.key != name || detail.loading || !detail.error.is_empty() || created.is_empty() {
+            return;
+        }
+        notice(
+            &app,
+            format!("Emptying {name}"),
+            "Deleting the files…".to_owned(),
+        );
+        send(Request::Volume(VolumeRequest::Empty {
+            name: name.to_string(),
+            created: created.to_string(),
+        }));
+    });
     let send = requests.clone();
     state.on_create(move |form| {
         if let Ok(spec) = forms::volume_spec(&form.name, &form.driver, &form.labels) {
@@ -294,12 +318,13 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         .flatten() else {
             return;
         };
-        app.global::<VolumeState>()
-            .set_detail(object_detail::loading(
-                &volume.name,
-                &volume.name,
-                &format!("{} volume", volume.driver),
-            ));
+        let state = app.global::<VolumeState>();
+        state.set_detail_created("".into());
+        state.set_detail(object_detail::loading(
+            &volume.name,
+            &volume.name,
+            &format!("{} volume", volume.driver),
+        ));
         send(Request::Volume(VolumeRequest::Inspect(volume.name)));
     });
     let (weak, send) = (app.as_weak(), requests.clone());

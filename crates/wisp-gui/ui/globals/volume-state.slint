@@ -6,6 +6,7 @@ export global VolumeState {
     in property <SortState> sort;
     in property <[Choice]> prune-choices;
     in property <ObjectDetail> detail;
+    in property <string> detail-created;
     in property <bool> sizing;
     in property <bool> exploring;
     in property <[string]> backup-names;
@@ -23,6 +24,7 @@ export global VolumeState {
     callback explore();
     pure callback check-clone(target: string) -> string;
     callback clone-volume(source: string, target: string);
+    callback empty-volume(name: string, created: string);
     callback sort-requested(column: int);
     pure callback check(form: VolumeForm) -> string;
     pure callback suggest-export(volume: string) -> string;

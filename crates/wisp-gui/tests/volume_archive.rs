@@ -27,11 +27,13 @@ struct FakeImage {
     volumes: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct FakeVolume {
     name: String,
     anonymous: bool,
     labels: BTreeMap<String, String>,
+    options: BTreeMap<String, String>,
+    generation: u64,
     tar: Vec<u8>,
 }
 
@@ -53,6 +55,7 @@ enum MountedInspect {
 #[derive(Debug, Default)]
 struct State {
     fail_archive: bool,
+    in_use: std::collections::BTreeSet<String>,
     mounted_inspect: MountedInspect,
     mounted_inspections: usize,
     competing_create: Option<FakeVolume>,
@@ -163,10 +166,10 @@ fn volume_json(volume: &FakeVolume) -> Value {
         "Name": volume.name,
         "Driver": "local",
         "Mountpoint": "",
-        "CreatedAt": "2026-10-15T12:00:00Z",
+        "CreatedAt": format!("2026-10-15T12:00:{:02}Z", volume.generation),
         "Labels": volume.labels,
         "Scope": "local",
-        "Options": {},
+        "Options": volume.options,
     })
 }
 
@@ -283,11 +286,27 @@ fn route(
                 name,
                 anonymous: false,
                 labels: serde_json::from_value(request["Labels"].clone()).unwrap_or_default(),
+                options: serde_json::from_value(request["DriverOpts"].clone()).unwrap_or_default(),
+                generation: state.tick(),
                 tar: EMPTY_TAR.to_vec(),
             };
             let response = reply(StatusCode::CREATED, &volume_json(&volume));
             state.volumes.push(volume);
             response
+        }
+        (Method::DELETE, ["volumes", name]) => {
+            if state.containers.iter().any(|c| c.volume == *name) || state.in_use.contains(*name) {
+                return reply(
+                    StatusCode::CONFLICT,
+                    &json!({"message": format!("remove {name}: volume is in use")}),
+                );
+            }
+            let before = state.volumes.len();
+            state.volumes.retain(|v| v.name != *name);
+            if state.volumes.len() == before {
+                return not_found("volume");
+            }
+            raw(StatusCode::NO_CONTENT, Vec::new())
         }
         (Method::POST, ["containers", "create"]) => create_container(state, body),
         (Method::DELETE, ["containers", id]) => {
@@ -359,6 +378,7 @@ fn create_container(state: &mut State, body: &Bytes) -> Response<Full<Bytes>> {
             anonymous: true,
             labels: BTreeMap::new(),
             tar: EMPTY_TAR.to_vec(),
+            ..Default::default()
         });
         anonymous.push(name);
     }
@@ -379,6 +399,7 @@ fn data_volume() -> FakeVolume {
         anonymous: false,
         labels: BTreeMap::new(),
         tar,
+        ..Default::default()
     }
 }
 
@@ -735,4 +756,70 @@ async fn an_export_keeps_existing_files_unless_replacing_is_allowed() {
     assert_eq!(std::fs::read(&part).unwrap(), b"someone else's file");
     assert_eq!(folder_entries(dir.path()), ["data.tar", "data.tar.part"]);
     engine.with(|state| assert!(state.containers.is_empty(), "no helper is left"));
+}
+
+fn created(engine: &FakeEngine, name: &str) -> String {
+    engine.with(|state| {
+        let generation = state.volume_mut(name).unwrap().generation;
+        format!("2026-10-15T12:00:{generation:02}Z")
+    })
+}
+
+#[tokio::test]
+async fn emptying_recreates_an_unused_local_volume_with_its_labels() {
+    let mut volume = data_volume();
+    volume
+        .labels
+        .insert("com.docker.compose.project".to_owned(), "shop".to_owned());
+    let engine = FakeEngine::start(State {
+        volumes: vec![volume],
+        ..State::default()
+    })
+    .await;
+    let seen = created(&engine, "data");
+    engine.archive().empty_volume("data", &seen).await.unwrap();
+    engine.with(|state| {
+        let data = state.volume_mut("data").unwrap();
+        assert_eq!(data.tar, EMPTY_TAR);
+        assert_eq!(data.labels["com.docker.compose.project"], "shop");
+        assert!(data.generation > 0);
+        assert!(state.containers.is_empty() && state.images.is_empty());
+    });
+}
+
+#[tokio::test]
+async fn emptying_refuses_a_volume_in_use_changed_or_with_driver_options() {
+    let engine = FakeEngine::start(State {
+        volumes: vec![data_volume()],
+        in_use: ["data".to_owned()].into(),
+        ..State::default()
+    })
+    .await;
+    let archive = engine.archive();
+    let seen = created(&engine, "data");
+    assert!(matches!(
+        archive.empty_volume("data", &seen).await,
+        Err(wisp_gui::services::docker::api::ApiError::VolumeInUse),
+    ));
+    assert!(matches!(
+        archive.empty_volume("data", "2026-01-01T00:00:00Z").await,
+        Err(wisp_gui::services::docker::api::ApiError::VolumeChanged),
+    ));
+    engine.with(|state| {
+        state.in_use.clear();
+        state
+            .volume_mut("data")
+            .unwrap()
+            .options
+            .insert("device".to_owned(), "/srv/data".to_owned());
+    });
+    assert!(matches!(
+        archive.empty_volume("data", &seen).await,
+        Err(wisp_gui::services::docker::api::ApiError::VolumeNotEmptiable),
+    ));
+    assert!(archive.empty_volume("missing", "").await.is_err());
+    engine.with(|state| {
+        assert_eq!(state.volume_mut("data").unwrap().tar, data_volume().tar);
+        assert_eq!(state.volumes.len(), 1);
+    });
 }

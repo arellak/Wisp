@@ -21,6 +21,14 @@ pub enum ApiError {
         "The volume changed during setup. Refresh the volume list and check the selection before retrying."
     )]
     VolumeChanged,
+    #[error(
+        "A container still uses this volume. Remove the containers listed under Containers first; stopped containers count too."
+    )]
+    VolumeInUse,
+    #[error(
+        "Only plain local volumes can be emptied. This volume uses a driver or driver options that keep its data outside the engine."
+    )]
+    VolumeNotEmptiable,
     #[error("cannot encode the engine's answer: {0}")]
     Json(#[from] serde_json::Error),
     #[error("cannot {action} {}: {source}", path.display())]

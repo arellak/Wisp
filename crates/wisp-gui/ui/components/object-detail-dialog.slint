@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { ObjectDetail } from "../types.slint";
+import { ButtonKind, ObjectDetail } from "../types.slint";
 import { Button } from "button.slint";
 import { Dialog, DialogButtons } from "dialog.slint";
 import { EmptyState } from "empty-state.slint";
@@ -20,6 +20,8 @@ export component ObjectDetailDialog inherits Dialog {
     callback explore();
     in property <bool> show-clone;
     callback clone-volume();
+    in property <bool> show-empty;
+    callback empty-volume();
 
     property <int> tab;
     property <bool> ready: !root.detail.loading && root.detail.error == "";
@@ -62,6 +64,12 @@ export component ObjectDetailDialog inherits Dialog {
         }
     }
     DialogButtons {
+        if root.show-empty: Button {
+            text: "Empty…";
+            kind: ButtonKind.danger;
+            enabled: root.ready && !root.exploring;
+            clicked => { root.empty-volume(); }
+        }
         if root.show-clone: Button {
             text: "Clone…";
             enabled: root.ready && !root.exploring;

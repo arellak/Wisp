@@ -171,6 +171,10 @@ impl DockerObjects for FakeControl {
         Ok(10_240)
     }
 
+    async fn empty_volume(&self, name: &str, created: &str) -> Result<(), ApiError> {
+        self.call(format!("volume empty {name} {created}"))
+    }
+
     async fn export_volume(&self, name: &str, path: &Path, replace: bool) -> Result<u64, ApiError> {
         self.call(format!("volume export {name} {} {replace}", path.display()))?;
         Ok(10_240)
@@ -677,6 +681,11 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                 target: "new-copy".into(),
             }))
             .await;
+            h.send(Request::Volume(VolumeRequest::Empty {
+                name: "data".into(),
+                created: "2026-10-15T12:00:00Z".into(),
+            }))
+            .await;
             h.send(Request::Volume(VolumeRequest::Prune(VolumePrune::All)))
                 .await;
             assert_eq!(
@@ -688,6 +697,7 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                     r"volume export data C:\Users\me\Downloads\data.tar false",
                     r"volume import copy C:\Users\me\Downloads\data.tar",
                     "volume clone data new-copy",
+                    "volume empty data 2026-10-15T12:00:00Z",
                     "volume prune All",
                 ],
             );
@@ -720,6 +730,10 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                         message: "10.2kB copied to new-copy".to_owned(),
                     },
                     ActionUpdate::Succeeded {
+                        title: "Emptied data".to_owned(),
+                        message: "The volume is empty and keeps its name and labels.".to_owned(),
+                    },
+                    ActionUpdate::Succeeded {
                         title: "Reclaimed 2.00MB".to_owned(),
                         message: "Removed 1 volume.".to_owned(),
                     },
@@ -728,11 +742,17 @@ async fn volume_requests_reach_the_engine_and_report_back() {
 
             h.api.fail("volume rm b");
             h.api.fail("system df");
+            h.api.fail("volume empty busy 1");
             h.send(Request::Volume(VolumeRequest::Remove(
                 ["a", "b"].map(str::to_owned).to_vec(),
             )))
             .await;
             h.send(Request::Volume(VolumeRequest::Sizes)).await;
+            h.send(Request::Volume(VolumeRequest::Empty {
+                name: "busy".into(),
+                created: "1".into(),
+            }))
+            .await;
             assert_eq!(
                 h.recorder.take(),
                 [
@@ -741,6 +761,10 @@ async fn volume_requests_reach_the_engine_and_report_back() {
                         message: "conflict: volume rm b".to_owned(),
                     },
                     ActionUpdate::VolumeSizes(Err("conflict: system df".to_owned())),
+                    ActionUpdate::Failed {
+                        title: "Could not empty busy".to_owned(),
+                        message: "conflict: volume empty busy 1".to_owned(),
+                    },
                 ],
             );
         })

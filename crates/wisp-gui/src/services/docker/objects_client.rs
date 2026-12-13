@@ -117,6 +117,10 @@ impl DockerObjects for BollardApi {
         self.archive().clone_volume(source, target).await
     }
 
+    async fn empty_volume(&self, name: &str, created: &str) -> Result<(), ApiError> {
+        self.archive().empty_volume(name, created).await
+    }
+
     async fn export_volume(
         &self,
         name: &str,

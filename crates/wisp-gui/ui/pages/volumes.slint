@@ -16,7 +16,7 @@ import { VolumeCells } from "../components/volume-cells.slint";
 import { VolumeToolbar } from "../components/volume-toolbar.slint";
 import { CloneVolumeDialog, ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
 
-export enum VolumeDialog { none, create, remove, prune, details, export, import, clone }
+export enum VolumeDialog { none, create, remove, prune, details, export, import, clone, empty }
 
 export component VolumesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -212,11 +212,27 @@ export component VolumesPage inherits Rectangle {
         show-explorer: true;
         show-clone: true;
         clone-volume => { root.dialog = VolumeDialog.clone; }
+        show-empty: true;
+        empty-volume => { root.dialog = VolumeDialog.empty; }
         exploring: VolumeState.exploring;
         explore => { VolumeState.explore(); }
         closed => {
             root.dialog = VolumeDialog.none;
         }
+    }
+    if root.dialog == VolumeDialog.empty: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Empty " + VolumeState.detail.key + "?";
+        message: "Every file in the volume is deleted for good. The volume keeps its name and labels, so Compose still finds it. Docker refuses while a container uses it, stopped containers included.";
+        confirm-text: "Empty";
+        confirm-kind: ButtonKind.danger;
+        required-phrase: VolumeState.detail.key;
+        confirmed => {
+            VolumeState.empty-volume(VolumeState.detail.key, VolumeState.detail-created);
+            root.dialog = VolumeDialog.none;
+        }
+        cancelled => { root.dialog = VolumeDialog.details; }
     }
     if root.dialog == VolumeDialog.clone: CloneVolumeDialog {
         source: VolumeState.detail.key;
