@@ -96,7 +96,6 @@ h1 em { font-style: normal; color: var(--accent) }
 .block { padding-block: clamp(54px, 8vw, 104px); border-top: 1px solid var(--line) }
 .split { display: grid; grid-template-columns: 1fr 1.1fr; gap: 9%; align-items: center }
 .split > div { min-width: 0 }
-#community iframe { max-width: 100%; justify-self: center; border: 0; border-radius: 8px }
 .block .kicker { margin-bottom: 18px }
 .block h2 { font-size: clamp(36px, 4vw, 55px); margin-bottom: 20px }
 .block p:not(.kicker) { color: var(--muted); font-size: 17px; margin-bottom: 20px }
