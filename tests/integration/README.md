@@ -35,6 +35,10 @@ Both the runner and the standalone relay use `dist` on x64 and `dist/arm64` on
   [Windows host HTTP check](../../docs/config.md#hostdockerinternal). The fixture
   records the active mode from the guest's `wslinfo` even on an HTTP-only run.
   Use `0` to let Windows choose a free port. An invalid port fails the HTTP check.
+  With `0`, only a firewall rule for the test executable lets the request in. Cargo
+  rebuilds that executable under a new hashed path, so Windows asks again after a
+  rebuild. A dismissed prompt leaves a Block rule, and the check then times out. A
+  fixed port with a port-based inbound rule avoids this.
 
 The integration runner reports host aliases, published ports and the optional HTTP
 check independently. If the alias listing fails, the port probes still run. The HTTP
