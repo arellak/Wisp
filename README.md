@@ -118,6 +118,12 @@ cargo xtask package -j 4 --allow-placeholder-key
 
 This creates a development MSI in `dist/`. The repository currently ships a placeholder update key. Builds made with that key cannot update themselves. See the [installer and release instructions](docs/install.md) for validation, signing and manual checks.
 
+## Community
+
+Join the Wisp Discord server to ask questions and follow releases.
+
+<iframe src="https://discord.com/widget?id=1581506880310616159&theme=dark" width="350" height="500" allowtransparency="true" frameborder="0" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe>
+
 ## Contributing and reporting problems
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before starting work. For ordinary bugs, [search existing issues](https://github.com/arellak/Wisp/issues) and include the version, platform, reproduction steps and expected and actual results. Remove secrets and personal information from examples and logs.
