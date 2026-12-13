@@ -441,6 +441,58 @@ fn doctor_explains_a_reset_after_selecting_wisp_and_preserves_the_profile() {
 }
 
 #[test]
+fn context_repair_hints_respect_the_owner_of_the_wisp_name() {
+    use wisp_engine::context::{self, EnvOverrides, WISP_CONTEXT};
+
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join(context::CONFIG_FILE);
+    let selected = br#"{"currentContext":"wisp","other":true}"#;
+    std::fs::write(&profile, selected).unwrap();
+    let path = context::meta_path(dir.path(), WISP_CONTEXT);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let check = |env: &EnvOverrides| {
+        let list = context::list_contexts(dir.path(), env).unwrap();
+        let report = ContextReport::from_list(&list, dir.path().to_owned(), env);
+        assert!(!report.is_wisp);
+        let mut facts = healthy();
+        facts.context = Ok(report);
+        let warning = find(&facts, CheckId::DockerContext);
+        assert_eq!(warning.status, Status::Warn);
+        warning.hint.unwrap()
+    };
+    let env = EnvOverrides::default();
+    assert!(check(&env).contains("wisp context use"));
+    let foreign = br#"{"Name":"wisp","Endpoints":{"docker":{"Host":"npipe:////./pipe/other"}}}"#;
+    std::fs::write(&path, foreign).unwrap();
+    for overrides in [
+        env.clone(),
+        EnvOverrides {
+            docker_context: Some("desktop-linux".into()),
+            ..Default::default()
+        },
+    ] {
+        let hint = check(&overrides);
+        assert!(hint.contains(WISP_ENGINE_HOST));
+        assert!(!hint.contains("wisp context use"));
+    }
+    assert!(matches!(
+        context::ensure_wisp_context(dir.path()),
+        Err(context::ContextError::ForeignContext { .. }),
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), foreign);
+    std::fs::write(&path, b"invalid JSON").unwrap();
+    assert!(!check(&env).contains("wisp context use"));
+    let mut owned: serde_json::Value = serde_json::from_slice(foreign).unwrap();
+    owned["Metadata"] = serde_json::json!({"WispManaged":true});
+    std::fs::write(&path, owned.to_string()).unwrap();
+    assert!(check(&env).contains("wisp context use"));
+    context::ensure_wisp_context(dir.path()).unwrap();
+    let list = context::list_contexts(dir.path(), &env).unwrap();
+    assert!(ContextReport::from_list(&list, dir.path().to_owned(), &env).is_wisp);
+    assert_eq!(std::fs::read(profile).unwrap(), selected);
+}
+
+#[test]
 fn environment_overrides_of_the_context_are_warned_about() {
     let facts = Facts {
         context: Ok(ContextReport {
@@ -448,6 +500,7 @@ fn environment_overrides_of_the_context_are_warned_about() {
             source: Source::DockerHostEnv,
             host: Some("tcp://localhost:2375".to_owned()),
             is_wisp: false,
+            wisp_context_conflict: false,
             changed_from_wisp: false,
             wisp_context_host: Some(WISP_ENGINE_HOST.to_owned()),
             config_dir: PathBuf::from("."),

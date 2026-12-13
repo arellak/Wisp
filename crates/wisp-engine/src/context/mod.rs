@@ -282,6 +282,7 @@ pub struct ContextInfo {
     pub name: String,
     pub description: Option<String>,
     pub docker_host: Option<String>,
+    pub wisp_managed: bool,
     pub origin: ContextOrigin,
     pub current: bool,
 }
@@ -303,6 +304,7 @@ pub fn list_contexts(config_dir: &Path, env: &EnvOverrides) -> Result<ContextLis
     });
     let default = ContextInfo {
         name: DEFAULT_CONTEXT.to_owned(),
+        wisp_managed: false,
         description: None,
         docker_host: Some(
             env.docker_host
@@ -320,6 +322,7 @@ pub fn list_contexts(config_dir: &Path, env: &EnvOverrides) -> Result<ContextLis
                 .filter(|(_, meta)| meta.name != DEFAULT_CONTEXT)
                 .map(|(path, meta)| ContextInfo {
                     current: meta.name == effective.name,
+                    wisp_managed: meta.metadata.wisp_managed,
                     description: meta.metadata.description.clone(),
                     docker_host: meta.docker_host().map(str::to_owned),
                     name: meta.name,

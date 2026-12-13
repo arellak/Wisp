@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use wisp_engine::context::{
-    self, ContextError, ContextList, ContextSource, EnvOverrides, WISP_CONTEXT,
+    self, ContextError, ContextList, ContextOrigin, ContextSource, EnvOverrides, WISP_CONTEXT,
+    WISP_ENGINE_HOST,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -44,12 +45,27 @@ pub struct ContextReport {
     pub is_wisp: bool,
     #[serde(skip)]
     pub changed_from_wisp: bool,
+    #[serde(skip)]
+    pub wisp_context_conflict: bool,
     pub wisp_context_host: Option<String>,
     pub config_dir: PathBuf,
 }
 
 impl ContextReport {
     pub fn from_list(list: &ContextList, config_dir: PathBuf, env: &EnvOverrides) -> Self {
+        // Reconciliation operates on this exact file, even if another directory
+        // contains metadata with the same display name.
+        let path = context::meta_path(&config_dir, WISP_CONTEXT);
+        let stored = list
+            .contexts
+            .iter()
+            .find(|c| matches!(&c.origin, ContextOrigin::Stored(file) if file == &path));
+        let wisp_context_host = stored
+            .filter(|c| c.name == WISP_CONTEXT)
+            .and_then(|c| c.docker_host.clone());
+        let correct_host = wisp_context_host.as_deref() == Some(WISP_ENGINE_HOST);
+        let wisp_context_conflict = list.unreadable.iter().any(|(file, _)| file == &path)
+            || stored.is_some_and(|c| c.name != WISP_CONTEXT || (!c.wisp_managed && !correct_host));
         let host_of = |name: &str| {
             list.contexts
                 .iter()
@@ -58,16 +74,30 @@ impl ContextReport {
         };
         let host = match list.effective.source {
             ContextSource::DockerHostEnv => env.docker_host.clone(),
+            _ if list.effective.is_wisp() => wisp_context_host.clone(),
             _ => host_of(&list.effective.name),
         };
         Self {
             name: list.effective.name.clone(),
             source: list.effective.source.into(),
             host,
-            is_wisp: list.effective.is_wisp(),
+            is_wisp: list.effective.is_wisp() && correct_host,
             changed_from_wisp: list.changed_from_wisp,
-            wisp_context_host: host_of(WISP_CONTEXT),
+            wisp_context_conflict,
+            wisp_context_host,
             config_dir,
+        }
+    }
+
+    pub fn context_problem_hint(&self) -> Option<&'static str> {
+        if self.wisp_context_conflict {
+            Some(
+                "Back up and inspect the existing `wisp` context before changing it. To reach Wisp directly, use `docker --host npipe:////./pipe/wisp_engine ps`.",
+            )
+        } else if self.name == WISP_CONTEXT && !self.is_wisp {
+            Some("Run `wisp context use` to repair the `wisp` context.")
+        } else {
+            None
         }
     }
 }
