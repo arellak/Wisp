@@ -95,6 +95,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         .and_then(|exe| exe.parent().map(ToOwned::to_owned));
     let context = StoreContext {
         endpoint: endpoint.to_string(),
+        docker_pipe: options.docker_pipe.clone(),
         config_file: config_file.clone(),
         logs_dir: options.paths.logs_dir(),
         downloads_dir: downloads_dir(&options.paths.logs_dir()),

@@ -184,7 +184,7 @@ pub fn sort_list(app: &slint::Weak<AppWindow>, kind: ResourceKind, column: i32) 
     }
 }
 
-pub fn bind_lists(app: &AppWindow) {
+pub fn bind_lists(app: &AppWindow, docker_pipe: String) {
     let weak = app.as_weak();
     app.on_resource_clicked(move |kind, row, ctrl, shift| {
         if let Ok(row) = usize::try_from(row) {
@@ -212,11 +212,11 @@ pub fn bind_lists(app: &AppWindow) {
         Ok(_) => "".into(),
         Err(error) => error.to_string().into(),
     });
-    app.on_preview_run(|form| {
+    app.on_preview_run(move |form| {
         let form = run_form(&form);
         match run_form::parse(&form) {
             Ok(spec) => ui::RunPreview {
-                command: run_form::command(&spec).into(),
+                command: run_form::command(&spec, &docker_pipe).into(),
                 error: "".into(),
             },
             Err(error) => ui::RunPreview {

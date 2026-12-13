@@ -220,9 +220,15 @@ fn quote(arg: &str) -> String {
     quoted
 }
 
-/// The `docker run` command that creates the same container as [`RunSpec`].
-pub fn command(spec: &RunSpec) -> String {
-    let mut args = vec!["docker".to_owned(), "run".to_owned(), "-d".to_owned()];
+/// Target the same relay as the GUI even when Docker Desktop is the active context.
+pub fn command(spec: &RunSpec, docker_pipe: &str) -> String {
+    let mut args = vec![
+        "docker".to_owned(),
+        "--host".to_owned(),
+        quote(&format!("npipe:////./pipe/{docker_pipe}")),
+        "run".to_owned(),
+        "-d".to_owned(),
+    ];
     if let Some(name) = &spec.name {
         args.extend(["--name".to_owned(), quote(name)]);
     }
@@ -275,12 +281,12 @@ mod tests {
         };
         assert_eq!(selected("").unwrap().gpu, None);
         assert_eq!(
-            command(&selected("all").unwrap()),
-            "docker run -d --runtime nvidia --gpus all nginx:1.27",
+            command(&selected("all").unwrap(), "wisp_engine"),
+            "docker --host npipe:////./pipe/wisp_engine run -d --runtime nvidia --gpus all nginx:1.27",
         );
         assert_eq!(
-            command(&selected(" 0 ").unwrap()),
-            "docker run -d --runtime nvidia --gpus device=0 nginx:1.27",
+            command(&selected(" 0 ").unwrap(), "wisp-test-gpu"),
+            "docker --host npipe:////./pipe/wisp-test-gpu run -d --runtime nvidia --gpus device=0 nginx:1.27",
         );
         for bad in ["-1", "0,1", "4294967296", "--privileged", "a"] {
             assert_eq!(selected(bad), Err(RunFormError::Gpu));
@@ -321,8 +327,8 @@ mod tests {
         );
         assert_eq!(spec.volumes, ["/cache"]);
         assert_eq!(
-            command(&spec),
-            "docker run -d --name web -p 8080:80 -p 127.0.0.1:8443:443 -p 53/udp \
+            command(&spec, "wisp_engine"),
+            "docker --host npipe:////./pipe/wisp_engine run -d --name web -p 8080:80 -p 127.0.0.1:8443:443 -p 53/udp \
              -p '[::1]::9000' -e MODE=prod -e 'GREETING=hello world' -v web-data:/data \
              -v 'C:\\Users\\me\\site:/usr/share/nginx/html:ro' -v /cache \
              --restart unless-stopped nginx:1.27",
@@ -373,8 +379,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            command(&spec),
-            "docker run -d -e 'PW=pa$word' -e 'MSG=say \"hi\"' -e 'TICK=a`b' -e 'QUOTE=it''s' \
+            command(&spec, "wisp_engine"),
+            "docker --host npipe:////./pipe/wisp_engine run -d -e 'PW=pa$word' -e 'MSG=say \"hi\"' -e 'TICK=a`b' -e 'QUOTE=it''s' \
              -v 'C:\\dir:/data' nginx:1.27",
         );
 
@@ -388,15 +394,21 @@ mod tests {
             ..form()
         })
         .unwrap();
-        let command = command(&spec);
+        let command = command(&spec, "wisp-test $gpu");
         assert!(command.contains("-e 'X=a\u{2019}\u{2019}; Start-Process calc; #'"));
         if let Some(arguments) = powershell_arguments(&command) {
-            let expected: Vec<String> = ["docker", "run", "-d"]
-                .into_iter()
-                .map(str::to_owned)
-                .chain(env.iter().flat_map(|e| ["-e".to_owned(), e.clone()]))
-                .chain(["nginx:1.27".to_owned()])
-                .collect();
+            let expected: Vec<String> = [
+                "docker",
+                "--host",
+                "npipe:////./pipe/wisp-test $gpu",
+                "run",
+                "-d",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(env.iter().flat_map(|e| ["-e".to_owned(), e.clone()]))
+            .chain(["nginx:1.27".to_owned()])
+            .collect();
             assert_eq!(arguments, expected);
         }
     }
@@ -404,7 +416,10 @@ mod tests {
     #[test]
     fn a_minimal_form_runs_the_image() {
         let spec = parse(&form()).unwrap();
-        assert_eq!(command(&spec), "docker run -d nginx:1.27");
+        assert_eq!(
+            command(&spec, "wisp_engine"),
+            "docker --host npipe:////./pipe/wisp_engine run -d nginx:1.27",
+        );
         assert_eq!(spec.restart, RestartPolicy::No);
     }
 
