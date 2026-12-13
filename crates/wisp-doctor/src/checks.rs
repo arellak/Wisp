@@ -554,24 +554,24 @@ fn docker_context(context: &Result<ContextReport, Problem>) -> Check {
         Ok(report) => report,
         Err(problem) => return Check::problem(CheckId::DockerContext, Status::Error, problem),
     };
-    if report.is_wisp {
-        return match report.wisp_context_host.as_deref() {
-            Some(WISP_ENGINE_HOST) => Check::ok(
-                CheckId::DockerContext,
-                format!(
-                    "docker uses `{WISP_CONTEXT}` ({})",
-                    report.source.describe(),
-                ),
+    if let Some(hint) = report.context_problem_hint() {
+        return Check::warn(
+            CheckId::DockerContext,
+            format!(
+                "docker selected `{}` ({}). The `{WISP_CONTEXT}` context does not resolve to {WISP_ENGINE_HOST}.",
+                report.name, report.source.describe(),
             ),
-            other => Check::warn(
-                CheckId::DockerContext,
-                format!(
-                    "the `{WISP_CONTEXT}` context points at {}, not {WISP_ENGINE_HOST}",
-                    other.unwrap_or("no endpoint"),
-                ),
-            )
-            .hint("Run `wisp context use` to repair it."),
-        };
+        )
+        .hint(hint);
+    }
+    if report.is_wisp {
+        return Check::ok(
+            CheckId::DockerContext,
+            format!(
+                "docker uses `{WISP_CONTEXT}` ({})",
+                report.source.describe(),
+            ),
+        );
     }
     if report.changed_from_wisp {
         return Check::warn(

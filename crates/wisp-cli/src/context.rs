@@ -40,7 +40,12 @@ pub fn render_show(report: &ContextReport, painter: Painter) -> String {
     if let Some(host) = &report.host {
         out.push_str(&format!("{}\n", painter.paint(Tone::Dim, host)));
     }
-    if !report.is_wisp {
+    if let Some(hint) = report.context_problem_hint() {
+        out.push_str(&format!(
+            "{} {hint}\n",
+            painter.paint(Tone::Warn, "warning:"),
+        ));
+    } else if !report.is_wisp {
         let action = match report.source {
             Source::DockerHostEnv => {
                 "Unset DOCKER_HOST so docker uses its context, then run `wisp context use`."
@@ -279,6 +284,27 @@ mod tests {
             "{text}",
         );
         assert!(text.contains("cliPluginsExtraDirs lists"), "{text}");
+    }
+
+    #[test]
+    fn show_warns_when_a_different_engine_uses_the_wisp_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = context::meta_path(dir.path(), WISP_CONTEXT);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let foreign =
+            br#"{"Name":"wisp","Endpoints":{"docker":{"Host":"npipe:////./pipe/other"}}}"#;
+        fs::write(&path, foreign).unwrap();
+        let env = EnvOverrides {
+            docker_context: Some(WISP_CONTEXT.into()),
+            ..Default::default()
+        };
+        let report = list_in(dir.path(), &env);
+        assert_eq!(serde_json::to_value(&report).unwrap()["is_wisp"], false);
+        let text = render_show(&report, Painter::plain());
+        assert!(text.contains("warning:") && text.contains("pipe/other"));
+        assert!(text.contains(WISP_ENGINE_HOST));
+        assert!(!text.contains("wisp context use"));
+        assert_eq!(fs::read(path).unwrap(), foreign);
     }
 
     #[test]
