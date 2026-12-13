@@ -41,6 +41,9 @@ privacy settings. Avoid sending secrets or private code in prompts.
 
 1. Select **Models → Installed** to check connectivity and list compatible
    local models with their reported sizes. **Running** lists loaded models.
+   Both lists show up to 100 compatible models and report the total if more
+   are available. You can enter a model name and tag even if it is outside
+   the displayed list.
 2. Enter a model name and optional tag. Confirm **Download** if the model
    is missing. The runner contacts its registry and can use several GiB.
    Wisp rejects custom registries, names containing `cloud` and entries
