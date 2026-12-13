@@ -671,6 +671,16 @@ fn log_health(health: &Health) {
 
 // BuildKit's gRPC session monitor can close a single build session while dockerd
 // keeps serving (GH-32). Only emit fixed descriptions, never raw build fields.
+// dockerd logs these after every build whose client closed its session, with or without
+// the relay (GH-290), so they are logged at debug level.
+fn log_level(line: &LogLine) -> LogLevel {
+    if log_message(line).starts_with("BuildKit session healthcheck") {
+        LogLevel::Debug
+    } else {
+        line.level
+    }
+}
+
 fn log_message(line: &LogLine) -> &str {
     if line.source != wisp_agent_proto::LogSource::Dockerd {
         return &line.message;
@@ -699,7 +709,7 @@ fn log_message(line: &LogLine) -> &str {
 fn log_line(line: &LogLine) {
     let source = line.source.as_str();
     let message = log_message(line);
-    match line.level {
+    match log_level(line) {
         LogLevel::Error => error!(target: "wisp_agent", source, "{message}"),
         LogLevel::Warn => warn!(target: "wisp_agent", source, "{message}"),
         LogLevel::Info => info!(target: "wisp_agent", source, "{message}"),

@@ -94,14 +94,23 @@ The pinned Moby 29.10.2 embeds BuildKit v0.35.2. Its
 [session monitor](https://github.com/moby/buildkit/blob/v0.35.2/session/grpc.go)
 checks each build connection every five seconds by default. After a client
 disconnects, gRPC may try to reopen that single-use connection. Two consecutive
-failed checks close the session. The daemon log preserves the warning and
-error levels and identifies this case as a BuildKit session failure.
+failed checks close the session. wispd names this case a BuildKit session
+failure and logs it at debug level (GH-290): `WISP_LOG=debug` shows it.
 
 On Windows 11 x64 with WSL 3.0.5.0, a short offline Alpine build reproduced
 the messages without a save or load. Closing a separate upgraded `/session`
 connection directly on the guest's Docker socket reproduced the same warning
 and error five seconds apart. The daemon PID and start ticks were unchanged
 and `docker ps` still worked after each case. See [GH-32](https://github.com/arellak/Wisp/issues/32).
+
+`python -I tests/integration/buildkit_health.py` compares the count per build
+through the relay and inside the distro without it. On 13 December 2026, at
+the working tree after 0f00495, it counted 12 entries for three builds on each
+path. Each build opened two sessions, and each session logged one warning and
+one fatal error after the client closed it. That is upstream behaviour and does
+not come from the relay. The script needs the Linux buildx v0.39.1 binary in
+`.cache/buildx-0.39.1-linux/docker-buildx`, verified against the release's
+`checksums.txt`.
 
 Check the build exit code, restored image ID and daemon identity. A failed
 build, a changed identity or an unresponsive API still needs investigation

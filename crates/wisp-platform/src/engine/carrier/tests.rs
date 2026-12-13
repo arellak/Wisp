@@ -35,7 +35,13 @@ fn buildkit_health_errors_identify_the_session_without_logging_private_fields() 
         log_message(&line),
         "BuildKit session healthcheck failed fatally (single-use connection cannot be reopened)",
     );
+    assert_eq!(
+        log_level(&line),
+        LogLevel::Debug,
+        "GH-290: logged after every build"
+    );
     line.source = LogSource::Containerd;
+    assert_eq!(log_level(&line), LogLevel::Error);
     assert_eq!(log_message(&line), line.message);
     line.source = LogSource::Dockerd;
     line.fields.insert("error".into(), "unrelated".into());
