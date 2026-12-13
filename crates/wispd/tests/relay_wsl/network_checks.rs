@@ -40,13 +40,13 @@ pub(super) fn gateway(hosts: &str) -> Result<Ipv4Addr, String> {
     Ok(address)
 }
 
-pub(super) fn compare_build_aliases(during_build: &str, runtime: &str) -> Result<(), String> {
+pub(super) fn compare_build_aliases(during_build: &str, runtime: &str) -> Result<Ipv4Addr, String> {
     let built = gateway(during_build).map_err(|error| format!("build: {error}"))?;
     let running = gateway(runtime).map_err(|error| format!("runtime: {error}"))?;
     if built != running {
         return Err("build and runtime IPv4 gateway mappings differ".into());
     }
-    Ok(())
+    Ok(built)
 }
 
 #[derive(Debug, PartialEq, Eq)]

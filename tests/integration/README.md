@@ -68,8 +68,10 @@ scenario variables unset.
   remove it and verify that the reloaded image has the original ID. Both 512 MiB
   cases also compare [dockerd's PID and process start ticks](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
   before and after the workload to detect a restart between successful API calls.
-  The private network can check alias mappings but cannot reach the Windows
-  HTTP server.
+  The private network has no route to Windows. For this offline alias check
+  only, the temporary daemon config pins the gateway to `192.0.2.1`. Both
+  the build and runtime mappings must match it. This does not test discovery
+  or reachability of the Windows HTTP server.
   The full integration suite still requires
   a networked test host and ignores the offline override.
 - For the GUI, include the terminal tools below in the root filesystem.
