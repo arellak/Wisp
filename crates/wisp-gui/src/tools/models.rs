@@ -498,4 +498,57 @@ mod tests {
         );
         assert!(local(&json!({"name":"example","size":20,"remote_host":"other"})).is_none());
     }
+
+    /// GH-236 against a real runner: `WISP_TEST_OLLAMA=1` with a disposable Ollama on
+    /// 127.0.0.1:11434 that holds no models; see tests/integration/README.md.
+    #[tokio::test]
+    #[ignore = "requires a disposable Ollama runner"]
+    async fn live_model_lifecycle_against_a_disposable_runner() {
+        assert_eq!(std::env::var("WISP_TEST_OLLAMA").as_deref(), Ok("1"));
+        let quiet = |_: String| {};
+        let model = "smollm:135m";
+        assert_eq!(
+            execute("list", "", "", false, &quiet).await.unwrap(),
+            "No compatible local models in this list.",
+        );
+        assert!(execute("run", model, "hi", true, &quiet).await.is_err());
+        let seen = std::sync::Mutex::new(Vec::new());
+        let record = |line: String| seen.lock().unwrap().push(line);
+        let pulled = execute("pull", model, "", false, &record).await.unwrap();
+        assert!(!pulled.is_empty());
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.starts_with("Downloading")),
+        );
+        assert!(
+            execute("list", "", "", false, &quiet)
+                .await
+                .unwrap()
+                .contains(model),
+        );
+        let answer = execute("run", model, "Say hello.", true, &quiet)
+            .await
+            .unwrap();
+        assert!(!answer.trim().is_empty());
+        assert!(
+            execute("running", "", "", false, &quiet)
+                .await
+                .unwrap()
+                .contains(model),
+        );
+        assert_eq!(
+            execute("stop", model, "", false, &quiet).await.unwrap(),
+            "Model unloaded.",
+        );
+        assert_eq!(
+            execute("remove", model, "", false, &quiet).await.unwrap(),
+            "Model removed.",
+        );
+        assert_eq!(
+            execute("list", "", "", false, &quiet).await.unwrap(),
+            "No compatible local models in this list.",
+        );
+    }
 }

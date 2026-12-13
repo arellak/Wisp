@@ -123,7 +123,7 @@ fn retain(plan: &mut Schedule, name: &str) {
     }
 }
 
-async fn export(name: &str, plan: &mut Schedule, now: u64) -> io::Result<()> {
+async fn export(pipe: &str, name: &str, plan: &mut Schedule, now: u64) -> io::Result<()> {
     if forms::volume_name(name).ok() != Some(name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -131,7 +131,7 @@ async fn export(name: &str, plan: &mut Schedule, now: u64) -> io::Result<()> {
     let limit =
         budget(disk::free_bytes(&plan.folder), plan.max_gib).ok_or(io::ErrorKind::StorageFull)?;
     let path = plan.folder.join(filename(name, now));
-    let api = BollardApi::for_pipe(DEFAULT_DOCKER_PIPE).map_err(|_| io::ErrorKind::NotConnected)?;
+    let api = BollardApi::for_pipe(pipe).map_err(|_| io::ErrorKind::NotConnected)?;
     let archive = VolumeArchive::new(api.long_requests());
     let result = archive
         .backup(name, &path, limit, plan.created.as_deref())
@@ -163,7 +163,7 @@ pub async fn run(state: &Path) -> io::Result<()> {
         return Ok(());
     };
     let name = name.clone();
-    if let Err(e) = export(&name, plan, now).await {
+    if let Err(e) = export(DEFAULT_DOCKER_PIPE, &name, plan, now).await {
         plan.failed(backups::now(), &e.to_string());
         return book.save();
     }
@@ -275,5 +275,81 @@ mod tests {
         assert!(path(3).exists() && path(4).exists());
         assert!(plan.skipped_cleanup);
         assert_eq!(plan.archives.len(), 1);
+    }
+
+    /// GH-233 against a real engine: a scheduled export to a UNC share and its restore.
+    /// `WISP_TEST_ENGINE_PIPE` names a disposable engine; the share is the loopback admin share
+    /// of the temporary folder, so nothing outside it is written.
+    #[tokio::test]
+    #[ignore = "requires a disposable Wisp engine"]
+    async fn live_unc_backup_and_restore_against_a_disposable_engine() {
+        let pipe = std::env::var("WISP_TEST_ENGINE_PIPE").unwrap();
+        assert!(pipe.starts_with("wisp-test-"));
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().to_str().unwrap();
+        let (drive, rest) = local.split_once(":\\").unwrap();
+        let share = std::path::PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+        assert!(share.is_dir(), "the loopback admin share is not reachable");
+        let api = BollardApi::for_pipe(&pipe).unwrap();
+        let archive = VolumeArchive::new(api.long_requests());
+        let seed = temp.path().join("seed.tar");
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "note.txt", &b"hello"[..])
+            .unwrap();
+        fs::write(&seed, tar.into_inner().unwrap()).unwrap();
+        let (source, restored) = ("wisp-test-live-backup", "wisp-test-live-restored");
+        archive.import(source, &seed).await.unwrap();
+
+        let mut plan = Schedule {
+            folder: share.clone(),
+            remote: true,
+            hours: 24,
+            keep: 3,
+            max_gib: 1,
+            next: 0,
+            retry: None,
+            last: None,
+            created: None,
+            archives: vec![],
+            skipped_cleanup: false,
+            error: None,
+        };
+        assert!(check_folder(&plan).is_ok());
+        let now = backups::now();
+        export(&pipe, source, &mut plan, now).await.unwrap();
+        assert!(plan.archives.is_empty() && plan.created.is_some());
+        let written = share.join(filename(source, now));
+        assert!(written.is_file());
+        assert!(temp.path().join(filename(source, now)).is_file());
+
+        archive.import(restored, &written).await.unwrap();
+        let check = temp.path().join("restored.tar");
+        archive.export(restored, &check, false).await.unwrap();
+        let mut names = tar::Archive::new(File::open(&check).unwrap());
+        let restored_names: Vec<String> = names
+            .entries()
+            .unwrap()
+            .map(|entry| entry.unwrap().path().unwrap().display().to_string())
+            .collect();
+        assert!(restored_names.iter().any(|name| name.ends_with("note.txt")));
+
+        plan.remote = false;
+        plan.folder = share;
+        assert!(
+            check_folder(&plan).is_err(),
+            "a UNC folder needs the remote opt-in",
+        );
+        for volume in [source, restored] {
+            api.long_requests()
+                .remove_volume(
+                    volume,
+                    None::<bollard::query_parameters::RemoveVolumeOptions>,
+                )
+                .await
+                .unwrap();
+        }
     }
 }

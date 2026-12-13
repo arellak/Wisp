@@ -19,6 +19,7 @@ WISP = ROOT / "target" / "debug" / "wisp.exe"
 DOCKER = DIST / "bin" / "docker.exe"
 USER, PASSWORD = "wisp-test", "wisp-test-fixture-only"
 REGISTRY_IMAGE, SMALL_IMAGE, HTPASSWD_IMAGE = "registry:2.8.3", "busybox:1.37", "httpd:2.4-alpine"
+OLLAMA_IMAGE = os.environ.get("WISP_TEST_OLLAMA_IMAGE", "ollama/ollama:0.40.22")
 CONFIG = (
     '[resources]\nmemory_max = "2GiB"\n[general]\nstart_at_login = false\n'
     '[engine]\nstart_at_login = false\nlazy_start = true\ntransport = "hvsocket"\n'
@@ -98,7 +99,50 @@ def isolate(source, dest):
         out.addfile(info, io.BytesIO(launch))
 
 
+def ollama(tests):
+    import socket, urllib.request
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", 11434)) == 0:
+            log("FAILED: 127.0.0.1:11434 is already in use; stop the other runner first")
+            sys.exit(1)
+    work = Path(tempfile.mkdtemp(prefix="wisp-live-"))
+    engine, failed = None, False
+    try:
+        engine = Engine(f"wisp-test-ollama-{secrets.token_hex(4)}", BUNDLE, work, offline=False)
+        engine.docker("pull", "-q", OLLAMA_IMAGE)
+        engine.docker("run", "-d", "--name", "wisp-test-ollama", "-p", "127.0.0.1:11434:11434",
+                      "-e", "OLLAMA_NO_CLOUD=1", OLLAMA_IMAGE)
+        deadline = time.time() + 120
+        while True:
+            try:
+                urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=5).read()
+                break
+            except OSError:
+                if time.time() > deadline:
+                    raise RuntimeError("Ollama did not answer on 127.0.0.1:11434")
+                time.sleep(2)
+        version = engine.docker("exec", "wisp-test-ollama", "ollama", "--version").stdout.decode().strip()
+        log("runner ready:", version)
+        env = dict(os.environ, WISP_TEST_OLLAMA="1")
+        for test in tests:
+            log("running:", test)
+            result = subprocess.run(test, shell=True, cwd=ROOT, env=env)
+            log("result:", test, "exit", result.returncode)
+            failed |= result.returncode != 0
+    except Exception as error:
+        log("FAILED:", error)
+        failed = True
+    finally:
+        if engine:
+            engine.stop()
+        shutil.rmtree(work, ignore_errors=True)
+    log("overall:", "FAILED" if failed else "ok")
+    sys.exit(1 if failed else 0)
+
+
 def main():
+    if sys.argv[1:2] == ["--ollama"]:
+        ollama(sys.argv[2:])
     tests = sys.argv[1:]
     work = Path(tempfile.mkdtemp(prefix="wisp-live-"))
     suffix = secrets.token_hex(4)

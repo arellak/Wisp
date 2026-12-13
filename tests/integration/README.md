@@ -183,6 +183,17 @@ the registry variables, `WISP_TEST_DIST` and a temporary `BUILDX_CONFIG`. The vo
 (GH-229) lists builders, builds offline and exports the trace. At the end, the fixture checks
 the daemon log for the fixture secret and unregisters both distros.
 
+Add `"cargo test -j 1 -p wisp-gui --lib live_unc_backup_and_restore_against_a_disposable_engine -- --ignored"`
+for GH-233. It runs a scheduled export to the loopback admin share of a temporary folder
+(`\\localhost\<drive>$\...`) and restores it into a new volume. This needs a Windows
+account that can open its own admin share.
+
+For GH-236, run `python -I tests/integration/engine_fixture.py --ollama "cargo test -j 1 -p wisp-gui --lib live_model_lifecycle_against_a_disposable_runner -- --ignored"`.
+The fixture refuses to start if anything already listens on `127.0.0.1:11434`. Otherwise it
+starts a disposable online engine that publishes `ollama/ollama:0.40.22` (override it with
+`WISP_TEST_OLLAMA_IMAGE`) on Windows loopback. The test downloads `smollm:135m` (about
+90 MB), runs a CPU-only prompt, unloads the model and removes it.
+
 ## Move a stopped engine and upgrade it
 
 Build the current CLI with `cargo build -p wisp-cli`. Set `WISP_TEST_MOVE_CLI` to
