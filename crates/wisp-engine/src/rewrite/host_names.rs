@@ -55,7 +55,7 @@ impl<F: Fn() -> bool + Send + Sync> RequestRewriter for HostNamesRewriter<F> {
         Ok(match route {
             ApiRoute::ContainerCreate => add_container_hosts(body, address),
             ApiRoute::ServiceCreate | ApiRoute::ServiceUpdate => add_service_hosts(body, address),
-            ApiRoute::VolumeCreate => Outcome::Unchanged,
+            ApiRoute::VolumeCreate | ApiRoute::ExecCreate => Outcome::Unchanged,
         })
     }
 }

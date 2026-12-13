@@ -68,6 +68,9 @@ fn read() -> io::Result<Policy> {
         disable_wsl_bridge: flag(w!("DisableWslBridge"))?,
         disable_tools: flag(w!("DisableTools"))?,
         disable_remote_backups: flag(w!("DisableRemoteBackups"))?,
+        deny_privileged_containers: flag(w!("DenyPrivilegedContainers"))?,
+        deny_host_namespaces: flag(w!("DenyHostNamespaces"))?,
+        deny_engine_socket_mounts: flag(w!("DenyEngineSocketMounts"))?,
     })
 }
 

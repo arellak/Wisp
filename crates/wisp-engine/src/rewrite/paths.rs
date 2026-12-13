@@ -39,6 +39,7 @@ impl<P: HostPaths> RequestRewriter for PathRewriter<P> {
             ApiRoute::ServiceCreate | ApiRoute::ServiceUpdate => {
                 rewrite_service_spec(&self.paths, body)
             }
+            ApiRoute::ExecCreate => Ok(Outcome::Unchanged),
         }
     }
 }
@@ -644,7 +645,7 @@ mod tests {
                     assert_eq!(outcome == Outcome::Changed, changed, "{id}");
                 }
                 (Result::Err(err), Err(kind)) => {
-                    assert!(is_kind(err.reason(), kind), "{id}: got {err:?}");
+                    assert!(is_kind(err.reason().unwrap(), kind), "{id}: got {err:?}");
                 }
                 (actual, _) => panic!("{id}: expected {expected:?}, got {actual:?}"),
             }
@@ -728,7 +729,7 @@ mod tests {
                     assert_eq!(outcome == Outcome::Changed, before != *want, "{id}");
                 }
                 (Result::Err(err), Err(kind)) => {
-                    assert!(is_kind(err.reason(), kind), "{id}: got {err:?}");
+                    assert!(is_kind(err.reason().unwrap(), kind), "{id}: got {err:?}");
                     assert!(matches!(err, RewriteError::VolumeDevice { .. }), "{id}");
                 }
                 (actual, _) => panic!("{id}: expected {expected:?}, got {actual:?}"),
@@ -742,7 +743,7 @@ mod tests {
         let mut body: Value =
             serde_json::from_str(r#"{"DriverOpts":{"o":"bind","device":""}}"#).unwrap();
         let err = rewrite_volume_create(&paths, &mut body).unwrap_err();
-        assert!(is_kind(err.reason(), &Kind::Empty));
+        assert!(is_kind(err.reason().unwrap(), &Kind::Empty));
     }
 
     #[test]

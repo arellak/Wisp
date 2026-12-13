@@ -7,6 +7,7 @@ pub enum ApiRoute {
     VolumeCreate,
     ServiceCreate,
     ServiceUpdate,
+    ExecCreate,
 }
 
 impl ApiRoute {
@@ -22,11 +23,17 @@ impl ApiRoute {
             "/containers/create" => Some(Self::ContainerCreate),
             "/volumes/create" => Some(Self::VolumeCreate),
             "/services/create" => Some(Self::ServiceCreate),
-            other => other
-                .strip_prefix("/services/")
-                .and_then(|rest| rest.strip_suffix("/update"))
-                .filter(|id| !id.is_empty() && !id.contains('/'))
-                .map(|_| Self::ServiceUpdate),
+            other => {
+                let id_route = |prefix: &str, suffix: &str, route| {
+                    other
+                        .strip_prefix(prefix)
+                        .and_then(|rest| rest.strip_suffix(suffix))
+                        .filter(|id| !id.is_empty() && !id.contains('/'))
+                        .map(|_| route)
+                };
+                id_route("/services/", "/update", Self::ServiceUpdate)
+                    .or_else(|| id_route("/containers/", "/exec", Self::ExecCreate))
+            }
         }
     }
 }
@@ -201,6 +208,14 @@ mod tests {
             ("POST", "/v1.4a/containers/create", None),
             ("POST", "/v1.43/containers/abc/start", None),
             ("POST", "/services//update", None),
+            (
+                "POST",
+                "/v1.52/containers/app-1/exec",
+                Some(ApiRoute::ExecCreate),
+            ),
+            ("POST", "/containers//exec", None),
+            ("POST", "/containers/a/b/exec", None),
+            ("GET", "/containers/app/exec", None),
             ("POST", "/services/a/b/update", None),
             ("POST", "/networks/create", None),
         ];

@@ -1044,3 +1044,45 @@ async fn only_wsl_bridge_clients_get_their_private_paths_refused() {
         "a Windows client's engine path reaches dockerd",
     );
 }
+
+#[tokio::test]
+async fn isolation_policy_answers_a_privileged_exec_with_a_403() {
+    let (mut client, relay_client) = duplex(1 << 20);
+    let (relay_upstream, _dockerd) = duplex(1 << 20);
+    let relay = Relay::new(
+        FakeUpstream(Mutex::new(Some(Box::new(relay_upstream)))),
+        Arc::new(crate::rewrite::RewriterChain::new(vec![
+            Arc::new(PathRewriter::new(WslHostPaths::default())),
+            Arc::new(crate::rewrite::IsolationRewriter(
+                crate::rewrite::IsolationRules {
+                    deny_privileged: true,
+                    ..Default::default()
+                },
+            )),
+        ])),
+    );
+    tokio::spawn(async move {
+        relay.serve_from(relay_client, Origin::default()).await;
+    });
+    let json = br#"{"Cmd":["sh"],"Privileged":true}"#;
+    let request = format!(
+        "POST /v1.52/containers/app/exec HTTP/1.1\r\nHost: docker\r\nContent-Length: {}\r\n\r\n",
+        json.len(),
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.write_all(json).await.unwrap();
+    let (head, body) = timeout(LIMIT, read_message(&mut client)).await.unwrap();
+    assert!(
+        head.starts_with(b"HTTP/1.1 403 "),
+        "{}",
+        String::from_utf8_lossy(&head),
+    );
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Privileged mode is turned off by your administrator's Wisp policy"),
+        "{error}",
+    );
+}

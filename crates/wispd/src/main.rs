@@ -33,8 +33,8 @@ use wisp_core::{
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_engine::{
-    GpuRewriter, HostNamesRewriter, PathRewriter, RequestRewriter, RewriterChain,
-    WslClientRewriter,
+    GpuRewriter, HostNamesRewriter, IsolationRewriter, IsolationRules, PathRewriter,
+    RequestRewriter, RewriterChain, WslClientRewriter,
     relay::{EngineUpstream, Relay, Upstream},
 };
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui, Topic};
@@ -429,12 +429,22 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
                 .map_or(HostGateway::Configured, |control| control.host_gateway())
         }
     });
-    let rewriters: Vec<Arc<dyn RequestRewriter>> = vec![
+    let mut rewriters: Vec<Arc<dyn RequestRewriter>> = vec![
         Arc::new(PathRewriter::new(host_paths.clone())),
         Arc::new(bind_gate.create_rewriter(host_paths)),
         Arc::new(host_names),
         Arc::new(GpuRewriter),
     ];
+    let policy = wisp_core::policy::current();
+    let isolation = IsolationRules {
+        deny_privileged: policy.deny_privileged_containers,
+        deny_host_namespaces: policy.deny_host_namespaces,
+        deny_engine_socket: policy.deny_engine_socket_mounts,
+    };
+    if isolation.any() {
+        info!(?isolation, "machine policy restricts container isolation");
+        rewriters.push(Arc::new(IsolationRewriter(isolation)));
+    }
     let wsl_rewriters = std::iter::once(Arc::new(WslClientRewriter) as Arc<dyn RequestRewriter>)
         .chain(rewriters.iter().cloned())
         .collect();

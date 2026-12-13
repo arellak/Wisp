@@ -17,6 +17,10 @@ pub enum RewriteError {
     },
     #[error("invalid volume option device '{device}': {reason}")]
     VolumeDevice { device: String, reason: PathError },
+    #[error(
+        "{denied} is turned off by your administrator's Wisp policy. Ask them, or run without it"
+    )]
+    Policy { denied: &'static str },
 }
 
 /// The `Type` of a Docker API mount; the values are matched case-sensitively, like dockerd.
@@ -59,16 +63,20 @@ impl fmt::Display for MountType {
 }
 
 impl RewriteError {
-    pub fn reason(&self) -> &PathError {
+    pub fn reason(&self) -> Option<&PathError> {
         match self {
             Self::Bind { reason, .. }
             | Self::Mount { reason, .. }
-            | Self::VolumeDevice { reason, .. } => reason,
+            | Self::VolumeDevice { reason, .. } => Some(reason),
+            Self::Policy { .. } => None,
         }
     }
 
     pub fn status(&self) -> u16 {
-        REWRITE_ERROR_STATUS
+        match self {
+            Self::Policy { .. } => 403,
+            _ => REWRITE_ERROR_STATUS,
+        }
     }
 
     pub fn docker_error(&self) -> DockerErrorBody {
@@ -80,7 +88,8 @@ impl RewriteError {
 
 impl HasErrorCode for RewriteError {
     fn code(&self) -> ErrorCode {
-        self.reason().code()
+        self.reason()
+            .map_or(ErrorCode::PermissionDenied, HasErrorCode::code)
     }
 }
 

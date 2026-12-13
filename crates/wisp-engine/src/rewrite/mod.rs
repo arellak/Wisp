@@ -1,6 +1,7 @@
 mod error;
 mod gpu;
 mod host_names;
+mod isolation;
 mod paths;
 mod route;
 mod wsl_client;
@@ -14,6 +15,7 @@ pub use gpu::{GPU_DEVICE, GpuRewriter, rewrite_gpu_requests};
 pub use host_names::{
     HOST_GATEWAY, HOST_NAMES, HostNamesRewriter, add_host_names, add_service_host_names,
 };
+pub use isolation::{IsolationRewriter, IsolationRules};
 pub use paths::{
     PathRewriter, rewrite_container_create, rewrite_mount, rewrite_service_spec,
     rewrite_volume_create, translate_bind,

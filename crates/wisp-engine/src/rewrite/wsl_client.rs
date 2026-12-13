@@ -157,7 +157,7 @@ mod tests {
         ] {
             let err = create(json!({"HostConfig": {"Binds": [spec]}})).unwrap_err();
             assert!(
-                matches!(err.reason(), PathError::WslPrivate { .. }),
+                matches!(err.reason().unwrap(), PathError::WslPrivate { .. }),
                 "{spec}",
             );
             assert!(err.to_string().contains("inside your WSL distro"), "{err}");

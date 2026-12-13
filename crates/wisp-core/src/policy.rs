@@ -11,6 +11,9 @@ pub struct Policy {
     pub disable_wsl_bridge: bool,
     pub disable_tools: bool,
     pub disable_remote_backups: bool,
+    pub deny_privileged_containers: bool,
+    pub deny_host_namespaces: bool,
+    pub deny_engine_socket_mounts: bool,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();

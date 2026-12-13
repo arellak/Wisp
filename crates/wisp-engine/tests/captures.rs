@@ -282,7 +282,10 @@ fn git_bash_pwd_is_rejected_with_400() {
         panic!("bash.v.pwd: expected an error");
     };
     assert_eq!(err.status(), 400);
-    assert!(matches!(err.reason(), PathError::MsysMangled { .. }));
+    assert!(matches!(
+        err.reason().unwrap(),
+        PathError::MsysMangled { .. },
+    ));
     assert!(
         err.docker_error()
             .message
