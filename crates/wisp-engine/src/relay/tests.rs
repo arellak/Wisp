@@ -957,7 +957,13 @@ async fn the_upstream_learns_who_sent_the_request() {
         let relay = relay.clone();
         async move {
             relay
-                .serve_from(relay_client, Origin { pid: Some(4321) })
+                .serve_from(
+                    relay_client,
+                    Origin {
+                        pid: Some(4321),
+                        ..Origin::default()
+                    },
+                )
                 .await;
         }
     });
@@ -969,8 +975,72 @@ async fn the_upstream_learns_who_sent_the_request() {
     assert_eq!(
         *relay.upstream.causes.lock().unwrap(),
         [StartCause {
-            origin: Origin { pid: Some(4321) },
+            origin: Origin {
+                pid: Some(4321),
+                ..Origin::default()
+            },
             request: "GET /containers/json".to_owned(),
         }],
+    );
+}
+
+async fn create_from(wsl_client: bool) -> (Vec<u8>, Option<Vec<u8>>) {
+    let (mut client, relay_client) = duplex(1 << 20);
+    let (relay_upstream, mut dockerd) = duplex(1 << 20);
+    let relay = Relay::new(
+        FakeUpstream(Mutex::new(Some(Box::new(relay_upstream)))),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    )
+    .with_wsl_client_rewriter(Arc::new(crate::rewrite::RewriterChain::new(vec![
+        Arc::new(crate::rewrite::WslClientRewriter),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    ])));
+    tokio::spawn(async move {
+        relay
+            .serve_from(
+                relay_client,
+                Origin {
+                    wsl_client,
+                    ..Origin::default()
+                },
+            )
+            .await;
+    });
+    let json = br#"{"Image":"alpine","HostConfig":{"Binds":["/home/dev/app:/app"]}}"#;
+    let request = format!(
+        "POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Length: {}\r\n\r\n",
+        json.len(),
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.write_all(json).await.unwrap();
+    if wsl_client {
+        let (head, body) = timeout(LIMIT, read_message(&mut client)).await.unwrap();
+        return (head, Some(body));
+    }
+    let (head, _) = timeout(LIMIT, read_message(&mut dockerd)).await.unwrap();
+    (head, None)
+}
+
+#[tokio::test]
+async fn only_wsl_bridge_clients_get_their_private_paths_refused() {
+    let (head, body) = create_from(true).await;
+    assert!(
+        head.starts_with(b"HTTP/1.1 400 "),
+        "{}",
+        String::from_utf8_lossy(&head),
+    );
+    let error: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("'/home/dev/app' is inside your WSL distro"),
+        "{error}",
+    );
+
+    let (head, _) = create_from(false).await;
+    assert!(
+        head.starts_with(b"POST /containers/create "),
+        "a Windows client's engine path reaches dockerd",
     );
 }

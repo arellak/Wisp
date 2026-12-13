@@ -1,7 +1,8 @@
 # Work with Buildx
 
-Open **Builds → Builder** and enter an existing name from `docker buildx ls`.
-**Use builder** selects it in Wisp for this session. **Inspect** shows details
+Open **Builds → Builder**. The dialog lists the builders from `docker buildx ls`
+with their driver and status; choose one or enter a name. **Use builder** selects
+it in Wisp, and Wisp keeps the selection after a restart. **Inspect** shows details
 of the selected builder. **Start** asks Buildx to bootstrap a named builder and
 may download its image. Choose a trusted builder. Its endpoint can be remote.
 
@@ -17,4 +18,6 @@ up to 4 MiB and refuses to replace an existing file.
 To save up to 100 history entries from a CI environment, redirect the output
 of `docker buildx history ls --format json --no-trunc` into a UTF-8 file.
 Wisp shows the imported summary without adding those records to the active
-builder. Docker Desktop's binary build bundles are unsupported.
+builder. Docker Desktop's binary build bundles (`.dockerbuild`) are unsupported:
+`docker buildx history import` only imports into Docker Desktop's build service,
+which Wisp's engine does not have.

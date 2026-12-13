@@ -97,6 +97,9 @@ impl SettingsModel {
             Edit::Toggle(Field::DefaultPipe, _) if self.policy.disable_default_pipe => {
                 return false;
             }
+            Edit::Toggle(Field::UpdateCheck, _) if self.policy.disable_update_checks => {
+                return false;
+            }
             _ => {}
         }
         self.rejected = None;
@@ -312,6 +315,23 @@ mod tests {
         assert!(!model.draft().telemetry && !model.draft().default_pipe);
         policy.check(model.saved()).unwrap();
         policy.check(&model.reset().unwrap().edited).unwrap();
+    }
+
+    #[test]
+    fn managed_update_checks_stay_off() {
+        let mut model = SettingsModel::with_policy(Config::default(), Policy::default());
+        assert!(model.draft().update_check);
+        assert!(model.edit(Edit::Toggle(Field::UpdateCheck, false)));
+        let mut locked = SettingsModel::with_policy(
+            Config::default(),
+            Policy {
+                disable_update_checks: true,
+                ..Policy::default()
+            },
+        );
+        assert!(!locked.draft().update_check);
+        assert!(!locked.edit(Edit::Toggle(Field::UpdateCheck, true)));
+        assert!(!locked.is_dirty());
     }
 
     #[test]

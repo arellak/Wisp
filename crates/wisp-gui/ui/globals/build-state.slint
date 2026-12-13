@@ -6,6 +6,11 @@ export struct BuildRow {
     summary: string,
 }
 
+export struct BuilderRow {
+    name: string,
+    detail: string,
+}
+
 export global BuildState {
     in property <string> builder: "default";
     in property <string> record-id;
@@ -13,6 +18,7 @@ export global BuildState {
     callback show-builder(bool);
     callback trace(string, string);
     in property <[BuildRow]> rows;
+    in property <[BuilderRow]> builders;
     in property <[LogLine]> lines;
     in property <string> selected;
     in property <string> cache;

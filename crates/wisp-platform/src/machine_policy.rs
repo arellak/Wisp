@@ -64,6 +64,10 @@ fn read() -> io::Result<Policy> {
         disable_telemetry: flag(w!("DisableTelemetry"))?,
         disable_default_pipe: flag(w!("DisableDefaultPipe"))?,
         require_dedicated_vm: flag(w!("RequireDedicatedVM"))?,
+        disable_update_checks: flag(w!("DisableUpdateChecks"))?,
+        disable_wsl_bridge: flag(w!("DisableWslBridge"))?,
+        disable_tools: flag(w!("DisableTools"))?,
+        disable_remote_backups: flag(w!("DisableRemoteBackups"))?,
     })
 }
 

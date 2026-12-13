@@ -22,6 +22,8 @@ use crate::state::forms;
 
 const RESERVE: u64 = 256 << 20;
 const FOLDER: &str = "Use an absolute local folder or explicitly allow a UNC share.";
+pub(crate) const MANAGED: &str =
+    "Your administrator allows backups only to local folders on this computer.";
 
 /// No destination access here. Even probing an unapproved share can send a Windows login.
 pub(crate) fn destination(path: &Path, allow_remote: bool) -> Result<bool, &'static str> {
@@ -45,6 +47,9 @@ pub(crate) fn destination(path: &Path, allow_remote: bool) -> Result<bool, &'sta
 }
 
 fn check_folder(plan: &Schedule) -> io::Result<()> {
+    if plan.remote && wisp_core::policy::current().disable_remote_backups {
+        return Err(io::Error::other(MANAGED));
+    }
     let folder = &plan.folder;
     if destination(folder, plan.remote) != Ok(plan.remote) {
         return Err(io::Error::other(FOLDER));
@@ -158,8 +163,8 @@ pub async fn run(state: &Path) -> io::Result<()> {
         return Ok(());
     };
     let name = name.clone();
-    if export(&name, plan, now).await.is_err() {
-        plan.failed(backups::now());
+    if let Err(e) = export(&name, plan, now).await {
+        plan.failed(backups::now(), &e.to_string());
         return book.save();
     }
     plan.succeeded(backups::now());
@@ -190,6 +195,7 @@ mod tests {
             created: None,
             archives: vec![],
             skipped_cleanup: false,
+            error: None,
         };
         let mut plans = backups::Plans::new();
         for i in 0..16 {
@@ -200,7 +206,7 @@ mod tests {
             let now = 200 + minute * 60;
             let (name, plan) = next_due(&mut plans, now).unwrap();
             assert_ne!(name, "healthy");
-            plan.failed(now);
+            plan.failed(now, "test");
         }
         let (name, _) = next_due(&mut plans, 200 + 16 * 60).unwrap();
         assert_eq!(name, "healthy");
@@ -246,6 +252,7 @@ mod tests {
             created: None,
             archives: Vec::new(),
             skipped_cleanup: false,
+            error: None,
         };
         let path = |timestamp| dir.path().join(filename("data", timestamp));
         for timestamp in 1..=4 {

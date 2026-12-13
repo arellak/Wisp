@@ -140,12 +140,14 @@ async fn run_model(
     prompt: &str,
     cpu: bool,
     cancel: oneshot::Receiver<()>,
+    progress: models::Progress<'_>,
 ) -> Result<Answer, String> {
-    let wait = if action == "pull" { 1800 } else { 180 };
+    // A download reports progress and fails on its own when it stalls.
+    let wait = if action == "pull" { 24 * 3600 } else { 180 };
     tokio::select! {
         biased;
         _=cancel => Err("Request cancelled. Check Ollama for any changes already applied.".into()),
-        result=tokio::time::timeout(Duration::from_secs(wait), models::execute(action,id,prompt,cpu)) => {
+        result=tokio::time::timeout(Duration::from_secs(wait), models::execute(action,id,prompt,cpu,progress)) => {
             let result=result.map_err(|_| "The runner timed out. Check its state before retrying.")??;
             Ok(Answer { result, ..Default::default() })
         }
@@ -157,6 +159,8 @@ pub fn bind(app: &AppWindow, paths: Paths) {
     let last_review = std::sync::Arc::new(std::sync::Mutex::new(None::<Entry>));
     let cancellation = Rc::new(RefCell::new(None::<oneshot::Sender<()>>));
     let cancel = cancellation.clone();
+    app.global::<ToolState>()
+        .set_managed(wisp_core::policy::current().disable_tools);
     app.global::<ToolState>().on_cancel(move || {
         if let Some(tx) = cancel.borrow_mut().take() {
             let _ = tx.send(());
@@ -166,7 +170,7 @@ pub fn bind(app: &AppWindow, paths: Paths) {
         .on_execute(move |action, id, input, cpu| {
             let Some(app) = weak.upgrade() else { return };
             let state = app.global::<ToolState>();
-            if state.get_busy() {
+            if state.get_busy() || state.get_managed() {
                 return;
             }
             let tab = state.get_tab();
@@ -200,7 +204,14 @@ pub fn bind(app: &AppWindow, paths: Paths) {
                             .build()
                             .map_err(|e| e.to_string())
                             .and_then(|runtime| {
-                                runtime.block_on(run_model(&action, &id, &input, cpu, rx))
+                                let shown = target.clone();
+                                let progress = move |text: String| {
+                                    let _ = shown.upgrade_in_event_loop(move |app| {
+                                        app.global::<ToolState>().set_result(text.into());
+                                    });
+                                };
+                                runtime
+                                    .block_on(run_model(&action, &id, &input, cpu, rx, &progress))
                             })
                     } else {
                         let kind = if tab == 2 { Kind::Mcp } else { Kind::Card };
@@ -336,7 +347,7 @@ mod tests {
     async fn cancellation_wins_before_the_first_request() {
         let (tx, rx) = oneshot::channel();
         tx.send(()).unwrap();
-        let result = run_model("list", "", "", true, rx).await;
+        let result = run_model("list", "", "", true, rx, &|_| {}).await;
         assert!(matches!(result,Err(message) if message.contains("cancelled")));
     }
 

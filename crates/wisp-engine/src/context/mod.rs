@@ -29,8 +29,8 @@ pub use installed::{
     remove_installed_plugins,
 };
 pub use meta::{
-    ContextMeta, ContextMetadata, DockerEndpoint, Endpoints, EnsureOutcome, META_FILE, context_id,
-    meta_path, register_windows_context,
+    ContextMeta, ContextMetadata, DockerEndpoint, Endpoints, EnsureOutcome, META_FILE,
+    WINDOWS_CONTEXT, context_id, meta_path, register_windows_context, unregister_windows_context,
 };
 pub use plugins::{
     BundledPlugin, DEFAULT_PROBE_TIMEOUT, KeptPlugin, MetadataProbe, PluginDir, PluginDirKind,

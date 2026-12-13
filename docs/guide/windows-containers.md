@@ -21,6 +21,7 @@ Saving registers a user-owned Docker context without changing your current
 selection. An existing context pointing elsewhere is preserved. If the
 Windows engine is unavailable, commands fail without falling back to Linux.
 Wisp's GUI, daemon, mount handling and lifecycle commands continue to manage
-Linux only. To disconnect, run `docker context rm wisp-windows` after
-checking the name and switching away from it if needed. Wisp uninstall
-leaves this independent context in place.
+Linux only. To disconnect, run `wisp context windows --remove`. It removes
+only the context Wisp created and refuses while Docker uses it, so switch away
+first, for example with `wisp context use`. The Windows engine itself is not
+touched. Wisp uninstall leaves this independent context in place.

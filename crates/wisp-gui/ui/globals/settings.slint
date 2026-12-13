@@ -88,6 +88,7 @@ export struct StartupState {
 export global SettingsData {
     in property <bool> telemetry-managed;
     in property <bool> default-pipe-managed;
+    in property <bool> update-check-managed;
     in property <bool> dedicated-vm-required;
     in property <SettingsForm> form;
     in property <[LockedEntry]> daemon-owned;

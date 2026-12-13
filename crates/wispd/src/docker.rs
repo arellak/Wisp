@@ -58,6 +58,7 @@ pub async fn follow_mount_root(
 pub async fn serve_pipe<U: wisp_engine::relay::Upstream>(
     mut listener: wisp_ipc::docker_pipe::DockerPipeListener,
     relay: std::sync::Arc<wisp_engine::relay::Relay<U>>,
+    wsl_client: bool,
 ) {
     info!(pipe = listener.name(), "serving the Docker API");
     loop {
@@ -71,7 +72,7 @@ pub async fn serve_pipe<U: wisp_engine::relay::Upstream>(
                 let relay = relay.clone();
                 tokio::spawn(async move {
                     relay
-                        .serve_from(client, wisp_engine::relay::Origin { pid })
+                        .serve_from(client, wisp_engine::relay::Origin { pid, wsl_client })
                         .await;
                 });
             }

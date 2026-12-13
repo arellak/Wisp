@@ -9,15 +9,20 @@ Use 0 or remove the value to release it. Leave write access with administrators.
 | `DisableTelemetry` | Forces performance reporting off, including on first run. |
 | `DisableDefaultPipe` | Prevents Wisp from serving the default Docker pipe. The private Wisp pipe remains available. |
 | `RequireDedicatedVM` | Prevents daemon startup. Wisp currently supports shared WSL only. |
+| `DisableUpdateChecks` | Forces **Check for updates** off. Deploy new versions yourself, for example with the MSI. |
+| `DisableWslBridge` | wispd does not serve `\\.\pipe\wisp_engine_wsl`, so the [WSL bridge](faq.md) cannot reach the engine. |
+| `DisableTools` | Turns off the **Tools** page (extensions, local models, MCP servers) and `wisp mcp`. |
+| `DisableRemoteBackups` | Scheduled volume backups may only go to local folders, not network shares. A saved remote plan stops running. |
 
 Quit the GUI and daemon and restart after changing policy. Processes read
 policy once at startup. Running engines are never stopped by a registry edit.
 Run `wisp config policy` to see the restrictions a newly started process reads.
 An unreadable, malformed or unsupported value stops initialization.
 
-Open **Settings → General → Privacy** or **Settings → Docker** to see
-the managed switches. A disabled switch explains which restriction applies.
-An administrator can disable either one independently. Settings also shows
+Open **Settings → General** or **Settings → Docker** to see the managed
+switches (telemetry, update checks and the default pipe). A disabled switch
+explains which restriction applies. The **Tools** page and the backup dialog
+show a notice instead. An administrator can set each value independently. Settings also shows
 a notice when a dedicated virtual machine is required. The notice explains
 why this release cannot start the engine under that policy.
 

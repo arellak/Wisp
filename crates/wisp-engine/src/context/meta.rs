@@ -97,9 +97,31 @@ pub fn meta_path(config_dir: &Path, name: &str) -> PathBuf {
 
 /// Register a verified, user-owned Windows endpoint. Never adopt a context or
 /// change the current context, even when a second writer races registration.
+pub const WINDOWS_CONTEXT: &str = "wisp-windows";
+
+/// Removes the context [`register_windows_context`] created (GH-232). A context of that name
+/// that points elsewhere is someone else's and stays; `false` when there was none.
+pub fn unregister_windows_context(config_dir: &Path) -> Result<bool, ContextError> {
+    let Some(meta) = read_context(config_dir, WINDOWS_CONTEXT)? else {
+        return Ok(false);
+    };
+    let ours = meta.name == WINDOWS_CONTEXT
+        && meta.metadata.description.as_deref() == Some("External Windows engine")
+        && meta
+            .docker_host()
+            .is_some_and(|host| host.starts_with("npipe:////./pipe/"));
+    if !ours {
+        return Err(ContextError::ForeignContext {
+            name: WINDOWS_CONTEXT.into(),
+            host: meta.docker_host().map(str::to_owned),
+        });
+    }
+    remove_context(config_dir, WINDOWS_CONTEXT)
+}
+
 pub fn register_windows_context(config_dir: &Path, pipe: &str) -> Result<(), ContextError> {
     use std::io::Write;
-    const NAME: &str = "wisp-windows";
+    const NAME: &str = WINDOWS_CONTEXT;
     let path = meta_path(config_dir, NAME);
     let host = format!("npipe:////./pipe/{pipe}");
     if let Some(meta) = read_context(config_dir, NAME)? {
@@ -159,8 +181,18 @@ fn windows_context_is_create_only_and_preserves_selection() {
     assert!(!saved.metadata.wisp_managed);
     register_windows_context(dir, "win-one").unwrap();
     assert!(register_windows_context(dir, "win-two").is_err());
-    assert_eq!(fs::read(path).unwrap(), before);
-    assert_eq!(fs::read(current).unwrap(), bytes);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&current).unwrap(), bytes);
+
+    assert!(unregister_windows_context(dir).unwrap());
+    assert!(!path.exists());
+    assert!(!unregister_windows_context(dir).unwrap());
+    assert_eq!(fs::read(&current).unwrap(), bytes);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let foreign = br#"{"Name":"wisp-windows","Metadata":{},"Endpoints":{"docker":{"Host":"tcp://build:2375"}}}"#;
+    fs::write(&path, foreign).unwrap();
+    assert!(unregister_windows_context(dir).is_err());
+    assert_eq!(fs::read(&path).unwrap(), foreign);
 }
 
 pub fn read_context(config_dir: &Path, name: &str) -> Result<Option<ContextMeta>, ContextError> {

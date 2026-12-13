@@ -24,6 +24,41 @@ pub struct Record {
     pub summary: String,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct BuilderInfo {
+    pub name: String,
+    pub detail: String,
+}
+
+const MAX_BUILDERS: usize = 50;
+
+/// `buildx ls --format json`: one builder per line. A builder that cannot be reached still
+/// lists, with its error as the detail.
+fn builders(text: &str) -> Vec<BuilderInfo> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|row| {
+            let name = builder_name(row["Name"].as_str()?).ok()?.to_owned();
+            let driver = row["Driver"].as_str().unwrap_or("");
+            let status = row["Nodes"]
+                .as_array()
+                .and_then(|nodes| nodes.first())
+                .and_then(|node| node["Status"].as_str())
+                .unwrap_or("");
+            let detail = match row["Err"].as_str() {
+                Some(error) if !error.is_empty() => "unavailable".to_owned(),
+                _ => [driver, status]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            };
+            Some(BuilderInfo { name, detail })
+        })
+        .take(MAX_BUILDERS)
+        .collect()
+}
+
 fn records(text: &str) -> Result<Vec<Record>, String> {
     text.lines()
         .filter(|s| !s.trim().is_empty())
@@ -232,6 +267,12 @@ impl<R: ProcessRunner> Buildx<R> {
         Ok(())
     }
 
+    pub async fn builders(&self) -> Result<Vec<BuilderInfo>, String> {
+        Ok(builders(
+            &self.output(&["ls", "--format", "json"], false).await?,
+        ))
+    }
+
     pub async fn inspect_builder(&self, bootstrap: bool) -> Result<String, String> {
         if bootstrap {
             self.output(&["inspect", "--bootstrap", "--", &self.builder], false)
@@ -316,6 +357,35 @@ mod tests {
         assert!(read_build_file(&path).is_err());
         std::fs::write(&path, vec![b' '; MAX_OUTPUT + 1]).unwrap();
         assert!(read_build_file(&path).is_err());
+    }
+
+    #[test]
+    fn lists_builders_with_driver_and_status_and_skips_unsafe_names() {
+        let text = [
+            r#"{"Current":true,"Driver":"docker","Name":"default","Nodes":[{"Name":"default","Status":"running"}]}"#,
+            r#"{"Driver":"docker-container","Name":"wisp-dev","Nodes":[{"Name":"wisp-dev0","Status":"inactive"}]}"#,
+            r#"{"Driver":"","Err":"failed to connect","Name":"remote","Nodes":[{"Endpoint":"","Name":""}]}"#,
+            r#"{"Name":"--help"}"#,
+            "not json",
+        ]
+        .join("\n");
+        assert_eq!(
+            builders(&text),
+            [
+                BuilderInfo {
+                    name: "default".into(),
+                    detail: "docker · running".into(),
+                },
+                BuilderInfo {
+                    name: "wisp-dev".into(),
+                    detail: "docker-container · inactive".into(),
+                },
+                BuilderInfo {
+                    name: "remote".into(),
+                    detail: "unavailable".into(),
+                },
+            ],
+        );
     }
 
     #[test]

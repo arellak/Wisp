@@ -361,6 +361,7 @@ pub fn bind(app: &AppWindow, config: &Config, requests: &Requests, startup: Opti
     let policy = wisp_core::policy::current();
     data.set_telemetry_managed(policy.disable_telemetry);
     data.set_default_pipe_managed(policy.disable_default_pipe);
+    data.set_update_check_managed(policy.disable_update_checks);
     data.set_dedicated_vm_required(policy.require_dedicated_vm);
     data.set_daemon_entries(ModelRc::from(store.clone()));
     data.set_daemon_owned(ModelRc::from(Rc::new(VecModel::from(

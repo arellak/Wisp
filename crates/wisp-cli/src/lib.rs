@@ -49,7 +49,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Diag(args) => diag::run(&session, args.json).await?,
         Command::Context(ContextCommand::Use { name }) => context::use_context(&name)?,
         Command::Context(ContextCommand::Show(args)) => context::show(args.json)?,
-        Command::Context(ContextCommand::Windows { pipe, save }) => {
+        Command::Context(ContextCommand::Windows { remove: true, .. }) => {
+            windows_context::remove()?;
+        }
+        Command::Context(ContextCommand::Windows { pipe, save, .. }) => {
+            let pipe = pipe.unwrap_or_default();
             windows_context::run(&session.docker_pipe, &pipe, save).await?;
         }
         Command::Context(ContextCommand::Plugins) => context::plugins(&session.paths)?,

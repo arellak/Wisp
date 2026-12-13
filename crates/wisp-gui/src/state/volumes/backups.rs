@@ -38,10 +38,11 @@ fn select(app: &AppWindow, name: &str, plan: Option<&Schedule>) {
         Some(s) => {
             let last = s.last.map(utc).unwrap_or_else(|| "none yet".into());
             let next = if let Some(retry) = s.retry {
-                format!(
-                    "Export failed. Check free space, folder permissions and volume identity. Retry from {}.",
-                    utc(retry),
-                )
+                let reason = s.error.as_deref().map_or_else(
+                    || "Check free space, folder permissions and volume identity.".to_owned(),
+                    |error| format!("{error}."),
+                );
+                format!("Export failed: {reason} Retry from {}.", utc(retry))
             } else {
                 format!("Next run from {}.", utc(s.next))
             };
@@ -66,6 +67,9 @@ fn update(app: &AppWindow, dir: &Path, approval: Option<bool>) -> Result<(), &'s
     if let Some(approval) = approval {
         let folder = PathBuf::from(state.get_backup_folder().trim());
         let remote = destination(&folder, approval)?;
+        if remote && wisp_core::policy::current().disable_remote_backups {
+            return Err(crate::services::backups::MANAGED);
+        }
         let mut plan = Schedule {
             folder,
             remote,
@@ -90,6 +94,7 @@ fn update(app: &AppWindow, dir: &Path, approval: Option<bool>) -> Result<(), &'s
             created: None,
             archives: vec![],
             skipped_cleanup: false,
+            error: None,
         };
         if !plan.valid() {
             return Err(INVALID);

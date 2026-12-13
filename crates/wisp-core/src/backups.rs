@@ -10,6 +10,7 @@ use std::{
 
 const FILE: &str = "volume-backups.json";
 const RETRY: u64 = 15 * 60;
+const MAX_ERROR: usize = 300;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +34,9 @@ pub struct Schedule {
     pub created: Option<String>,
     pub archives: Vec<Archive>,
     pub skipped_cleanup: bool,
+    /// Why the last scheduled run failed, until one succeeds (GH-233).
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl Schedule {
@@ -47,8 +51,10 @@ impl Schedule {
         self.valid() && now >= self.next && self.retry.is_none_or(|retry| now >= retry)
     }
 
-    pub fn failed(&mut self, now: u64) {
+    pub fn failed(&mut self, now: u64, reason: &str) {
         self.retry = Some(now.saturating_add(RETRY));
+        let line = reason.lines().next().unwrap_or("").trim();
+        self.error = Some(line.chars().take(MAX_ERROR).collect());
     }
 
     /// Keep the original UTC cadence. A single catch-up covers all missed intervals.
@@ -57,11 +63,21 @@ impl Schedule {
         let remainder = now.saturating_sub(self.next) % interval;
         self.next = now.saturating_add(interval - remainder);
         self.retry = None;
+        self.error = None;
         self.last = Some(now);
     }
 }
 
 pub type Plans = BTreeMap<String, Schedule>;
+
+/// Failed runs as volume name and retry time; a new failure has a new retry time.
+pub fn failures(plans: &Plans) -> Vec<(String, u64)> {
+    plans
+        .iter()
+        .filter(|(_, plan)| plan.error.is_some())
+        .filter_map(|(name, plan)| Some((name.clone(), plan.retry?)))
+        .collect()
+}
 
 pub fn now() -> u64 {
     SystemTime::now()
@@ -146,14 +162,22 @@ mod tests {
             created: None,
             archives: vec![],
             skipped_cleanup: false,
+            error: None,
         };
         let resumed = 100 + 3 * 86400 + 3600;
         assert!(plan.due(resumed));
-        plan.failed(resumed);
+        plan.failed(resumed, "disk full\nsecond line");
+        assert_eq!(plan.error.as_deref(), Some("disk full"));
         assert_eq!(plan.next, 100);
         assert!(!plan.due(resumed + RETRY - 1));
         assert!(plan.due(resumed + RETRY));
+        let mut plans = Plans::new();
+        plans.insert("data".into(), plan.clone());
+        assert_eq!(failures(&plans), [("data".to_owned(), resumed + RETRY)]);
         plan.succeeded(resumed + RETRY);
+        assert_eq!(plan.error, None);
+        plans.insert("data".into(), plan.clone());
+        assert!(failures(&plans).is_empty());
         assert_eq!(plan.next, 100 + 4 * 86400);
         assert!(!plan.due(resumed - 3600));
         assert!(plan.due(plan.next));

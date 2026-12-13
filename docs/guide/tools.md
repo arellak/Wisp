@@ -46,8 +46,11 @@ privacy settings. Avoid sending secrets or private code in prompts.
    the displayed list.
 2. Enter a model name and optional tag. Confirm **Download** if the model
    is missing. The runner contacts its registry and can use several GiB.
-   Wisp rejects custom registries, names containing `cloud` and entries
-   marked remote. Run and Load require an installed model.
+   Wisp shows the download's progress and stops it when the rest of the model
+   does not fit on the drive where Ollama keeps models (`OLLAMA_MODELS`, or
+   `%USERPROFILE%\.ollama\models`). A download that receives nothing for two
+   minutes stops as well. Wisp rejects custom registries, names containing
+   `cloud` and entries marked remote. Run and Load require an installed model.
 3. Use **Load** to warm a model or enter a prompt and choose **Run model**.
    Wisp requests CPU execution by default, a 2,048-token context and up to
    256 generated tokens. Clear **CPU only** to allow automatic selection.

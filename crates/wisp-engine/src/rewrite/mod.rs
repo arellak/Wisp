@@ -3,6 +3,7 @@ mod gpu;
 mod host_names;
 mod paths;
 mod route;
+mod wsl_client;
 
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ pub use paths::{
     rewrite_volume_create, translate_bind,
 };
 pub use route::{ApiRoute, ContainerStart, is_event_stream, is_heavy, is_ping, request_summary};
+pub use wsl_client::WslClientRewriter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {

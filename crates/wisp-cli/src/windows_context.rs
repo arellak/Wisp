@@ -58,6 +58,25 @@ async fn verify(linux: &str, pipe: &str, save_to: Option<&Path>) -> anyhow::Resu
     Ok(())
 }
 
+fn remove_from(dir: &Path) -> anyhow::Result<bool> {
+    let current = context::ConfigFile::load(dir)?;
+    ensure!(
+        current.config.current_context() != Some(context::WINDOWS_CONTEXT),
+        "Docker currently uses wisp-windows. Switch first, for example with wisp context use, then retry.",
+    );
+    Ok(context::unregister_windows_context(dir)?)
+}
+
+pub fn remove() -> anyhow::Result<()> {
+    let dir = context::docker_config_dir()?;
+    if remove_from(&dir)? {
+        print("Removed the wisp-windows context. The Windows engine itself is unchanged.\n");
+    } else {
+        print("There is no wisp-windows context.\n");
+    }
+    Ok(())
+}
+
 pub async fn run(linux: &str, pipe: &str, save: bool) -> anyhow::Result<()> {
     let dir = save.then(context::docker_config_dir).transpose()?;
     verify(linux, pipe, dir.as_deref()).await?;
@@ -74,6 +93,24 @@ pub async fn run(linux: &str, pipe: &str, save: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_needs_another_current_context() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        context::register_windows_context(dir, "win-one").unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"currentContext":"wisp-windows"}"#,
+        )
+        .unwrap();
+        assert!(remove_from(dir).is_err());
+        assert!(context::meta_path(dir, "wisp-windows").exists());
+        fs::write(dir.join("config.json"), r#"{"currentContext":"wisp"}"#).unwrap();
+        assert!(remove_from(dir).unwrap());
+        assert!(!remove_from(dir).unwrap());
+    }
 
     #[test]
     fn only_dedicated_local_pipes_are_probed() {

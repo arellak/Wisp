@@ -218,10 +218,18 @@ upgrade Wisp or run a matching Linux agent directly with `wisp-agent wsl-bridge
 --socket PATH --docker-exe PATH` using an absolute socket path in a private
 directory you own (mode 0700).
 
-Build contexts can travel over the API. Bind paths resolve in the **engine**
-distribution. Use shared Windows paths such as `/mnt/c/src` or named volumes.
-Do not pass a private Linux path such as `/home/me` as a bind source. It may
-refer to a different directory in the engine. See [cross-distro mounts](../research/cross-distro-mounts.md).
+Build contexts travel over the API, so `docker build` works from any folder.
+Bind mounts are different: the engine runs in its own distribution and cannot
+see your distribution's files. Use shared Windows paths such as `/mnt/c/src`,
+or named volumes. Wisp refuses a bind source that is private to your
+distribution, such as `/home/me/app`, instead of silently mounting the engine's
+folder of the same name. This also applies to Compose `./src` binds when the
+project lives in your Linux home, and to `o=bind` volume options. The engine's
+socket, `/var/run/docker.sock`, can still be mounted. See
+[cross-distro mounts](../research/cross-distro-mounts.md).
+
+The bridge connects through `\\.\pipe\wisp_engine_wsl`, which wispd serves only
+for this check. Windows clients keep using `\\.\pipe\wisp_engine`.
 
 ### Which host paths can I mount?
 

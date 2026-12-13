@@ -165,6 +165,10 @@ pub enum PathError {
         "named pipe mounts only work with Windows containers; Wisp runs Linux containers. To give a container access to the engine, mount /var/run/docker.sock:/var/run/docker.sock"
     )]
     NamedPipe,
+    #[error(
+        r"host path '{src}' is inside your WSL distro, which the Wisp engine cannot see. Keep the project on a Windows drive (/mnt/c/...) or use a named volume"
+    )]
+    WslPrivate { src: String },
 }
 
 impl HasErrorCode for PathError {

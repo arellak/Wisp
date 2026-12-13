@@ -84,6 +84,7 @@ impl ExeLauncher {
         &self,
         state: PathBuf,
         mut engine: tokio::sync::watch::Receiver<wisp_core::EngineState>,
+        failed: tokio::sync::watch::Sender<Option<(String, u64)>>,
     ) -> tokio::task::JoinHandle<()> {
         use wisp_core::{EngineState, backups};
         let program = self.program.clone();
@@ -97,7 +98,10 @@ impl ExeLauncher {
                     return;
                 }
                 let now = backups::now();
-                if backups::load(&state).is_ok_and(|plans| plans.values().any(|plan| plan.due(now)))
+                let before = backups::load(&state).ok();
+                if before
+                    .as_ref()
+                    .is_some_and(|plans| plans.values().any(|plan| plan.due(now)))
                     && *engine.borrow() == EngineState::Running
                 {
                     let mut command = Command::new(&program);
@@ -113,6 +117,14 @@ impl ExeLauncher {
                         .is_ok_and(|s| s.success())
                     {
                         tracing::warn!("could not run the scheduled volume backup worker");
+                    }
+                    let known = before.as_ref().map(backups::failures).unwrap_or_default();
+                    if let Some(new) = backups::load(&state).ok().and_then(|plans| {
+                        backups::failures(&plans)
+                            .into_iter()
+                            .find(|failure| !known.contains(failure))
+                    }) {
+                        failed.send_replace(Some(new));
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(60)).await;

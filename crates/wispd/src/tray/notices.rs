@@ -84,6 +84,16 @@ pub fn reboot_notice(version: &str, settings: NoticeSettings) -> Option<Notice> 
     })
 }
 
+pub fn backup_failed_notice(volume: &str) -> Notice {
+    Notice {
+        level: NoticeLevel::Warning,
+        title: "Volume backup failed".to_owned(),
+        body: format!(
+            "The scheduled backup of {volume} did not finish. Wisp retries in 15 minutes. Open Volumes → Backups to see why.",
+        ),
+    }
+}
+
 /// A start that takes at least this long gets a notification when it completes.
 pub const SLOW_START: Duration = Duration::from_secs(20);
 

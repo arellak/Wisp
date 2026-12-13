@@ -1,0 +1,29 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { ActionRow } from "action-row.slint";
+import { BuilderRow } from "../globals/build-state.slint";
+
+export component BuilderPicker inherits VerticalLayout {
+    in property <[BuilderRow]> builders;
+    in property <string> current;
+    callback picked(string);
+
+    spacing: Theme.space-s;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Builders from docker buildx ls";
+    for builder in root.builders: ActionRow {
+        title: builder.name;
+        description: builder.detail;
+        action: builder.name == root.current ? "Selected" : "Choose";
+        kind: builder.name == root.current ? ButtonKind.primary : ButtonKind.secondary;
+        clicked => {
+            root.picked(builder.name);
+        }
+    }
+    if root.builders.length == 0: Text {
+        text: "Refresh the Builds page to list builders, or enter a name below.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+}

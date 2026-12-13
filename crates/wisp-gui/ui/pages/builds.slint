@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { ButtonKind } from "../types.slint";
 import { Button } from "../components/button.slint";
 import { BuildList } from "../components/build-list.slint";
+import { BuilderPicker } from "../components/builder-picker.slint";
 import { ManageBuilderDialog } from "../components/manage-builder-dialog.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { LogView } from "../components/log-view.slint";
@@ -100,9 +101,14 @@ export component BuildsPage inherits Rectangle {
     }
     if root.choose: Dialog {
         title: "Buildx builder";
-        description: "Use a trusted builder name from docker buildx ls. Selection applies to Wisp only. Starting a builder can download its image.";
+        description: "Choose a trusted builder. Selection applies to Wisp only and is kept after a restart. Starting a builder can download its image.";
         card-width: 540px;
         cancelled => { root.choose = false; }
+        BuilderPicker {
+            builders: BuildState.builders;
+            current: builder.text;
+            picked(name) => { builder.text = name; }
+        }
         builder := TextField {
             label: "Builder name";
             text: BuildState.builder;

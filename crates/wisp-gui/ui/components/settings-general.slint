@@ -110,8 +110,11 @@ export component GeneralSettings inherits VerticalLayout {
         title: "Updates";
         ToggleSetting {
             title: "Check for updates";
-            description: "Look for new Wisp releases.";
+            description: SettingsData.update-check-managed
+                ? "Your administrator manages updates for this computer. Restart Wisp and wispd after policy changes."
+                : "Look for new Wisp releases.";
             checked: SettingsData.form.update-check.on;
+            enabled: !SettingsData.apply-state.busy && !SettingsData.update-check-managed;
             note: SettingsData.form.update-check.note;
             toggled(on) => {
                 SettingsData.toggled(SettingKey.update-check, on);

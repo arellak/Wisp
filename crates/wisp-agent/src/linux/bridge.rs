@@ -60,7 +60,7 @@ fn docker(exe: &Path) -> Command {
     let mut command = Command::new(exe);
     command.args([
         "--host",
-        "npipe:////./pipe/wisp_engine",
+        "npipe:////./pipe/wisp_engine_wsl",
         "system",
         "dial-stdio",
     ]);

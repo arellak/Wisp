@@ -152,7 +152,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     let launcher = install_dir
         .filter(|_| options.start_daemon)
         .and_then(|dir| DaemonLauncher::next_to(&dir, options.instance()));
-    let builds = crate::state::builds::bind(&app);
+    let builds = crate::state::builds::bind(&app, &options.paths.state_dir());
     let compose = ComposeCli::detect(&options.paths, &options.docker_pipe);
     spawn_services(
         IpcOptions {

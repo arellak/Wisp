@@ -27,6 +27,10 @@ fn arguments(image: &str) -> [&str; 16] {
 
 pub fn run(session: &Session, id: &str, image: &str) -> anyhow::Result<u8> {
     ensure!(
+        !wisp_core::policy::current().disable_tools,
+        "Your administrator has turned off Tools, including MCP servers, on this computer.",
+    );
+    ensure!(
         cfg!(windows) && session.docker_pipe == wisp_ipc::DEFAULT_DOCKER_PIPE,
         "MCP requires the standard Wisp Windows pipe.",
     );

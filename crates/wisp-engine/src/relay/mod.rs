@@ -101,6 +101,7 @@ fn request_kind(head: &[u8]) -> RequestKind {
 pub struct Relay<U> {
     upstream: U,
     rewriter: Arc<dyn RequestRewriter>,
+    wsl_rewriter: Option<Arc<dyn RequestRewriter>>,
     activity: Arc<Activity>,
     pings: Arc<PingCache>,
     gate: Option<Arc<dyn StartGate>>,
@@ -161,6 +162,7 @@ impl<U: Upstream> Relay<U> {
         Self {
             upstream,
             rewriter,
+            wsl_rewriter: None,
             activity: Arc::default(),
             pings: Arc::default(),
             gate: None,
@@ -170,6 +172,13 @@ impl<U: Upstream> Relay<U> {
     #[must_use]
     pub fn with_start_gate(mut self, gate: Arc<dyn StartGate>) -> Self {
         self.gate = Some(gate);
+        self
+    }
+
+    /// The rewriter for [`Origin::wsl_client`] connections, in place of the usual one.
+    #[must_use]
+    pub fn with_wsl_client_rewriter(mut self, rewriter: Arc<dyn RequestRewriter>) -> Self {
+        self.wsl_rewriter = Some(rewriter);
         self
     }
 
@@ -258,7 +267,10 @@ impl<U: Upstream> Relay<U> {
             (head, request),
             client_read,
             upstream_write,
-            self.rewriter.clone(),
+            match (&self.wsl_rewriter, origin.wsl_client) {
+                (Some(rewriter), true) => rewriter.clone(),
+                _ => self.rewriter.clone(),
+            },
             self.gate.clone(),
             exchanges,
             self.activity.clone(),

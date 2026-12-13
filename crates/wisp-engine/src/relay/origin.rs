@@ -18,6 +18,8 @@ use crate::rewrite::request_summary;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Origin {
     pub pid: Option<u32>,
+    /// The connection came through the WSL bridge from another distro (GH-225).
+    pub wsl_client: bool,
 }
 
 /// A request that starts the engine when it is stopped.
@@ -198,6 +200,7 @@ mod tests {
     fn identifies_the_own_process() {
         let me = identify(Origin {
             pid: Some(std::process::id()),
+            ..Origin::default()
         });
         assert_eq!(me.pid, Some(std::process::id()));
         let exe = me.exe.unwrap();
@@ -206,7 +209,10 @@ mod tests {
 
     #[test]
     fn a_start_cause_summarizes_the_request() {
-        let origin = Origin { pid: Some(7) };
+        let origin = Origin {
+            pid: Some(7),
+            ..Origin::default()
+        };
         let cause = StartCause::of(
             origin,
             b"GET /v1.47/containers/json?all=1 HTTP/1.1\r\nHost: docker\r\n\r\n",

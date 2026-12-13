@@ -33,7 +33,9 @@ use crate::{gui::OpenGui, idle::IdlePause, resources::EngineMemory};
 
 use crate::containers::RunningContainer;
 pub use containers::ContainerCli;
-pub use notices::{NoticeSettings, Notifier, SLOW_START, reboot_notice, update_notice};
+pub use notices::{
+    NoticeSettings, Notifier, SLOW_START, backup_failed_notice, reboot_notice, update_notice,
+};
 pub use view::{Action, IconKind};
 
 const QUIT_TITLE: &str = "Quit Wisp";
@@ -87,6 +89,8 @@ pub struct TraySources {
     pub memory: watch::Receiver<Option<EngineMemory>>,
     pub lazy_start: watch::Receiver<Option<LazyStart>>,
     pub slow_start: watch::Receiver<bool>,
+    /// The volume and retry time of a scheduled backup that just failed (GH-233).
+    pub backup_failed: watch::Receiver<Option<(String, u64)>>,
     /// The `oom` topic of the IPC event bus.
     pub oom: broadcast::Receiver<Event>,
     pub update: watch::Receiver<UpdateState>,
@@ -178,6 +182,12 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
         self.memory = memory;
         self.redraw();
+    }
+
+    fn on_backup_failed(&self, volume: &str) {
+        if self.settings().enabled {
+            self.shell.notify(backup_failed_notice(volume));
+        }
     }
 
     fn on_slow_start(&self, pending: bool) {
@@ -405,6 +415,12 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
                 Ok(()) = sources.slow_start.changed() => {
                     let pending = *sources.slow_start.borrow_and_update();
                     self.on_slow_start(pending);
+                }
+                Ok(()) = sources.backup_failed.changed() => {
+                    let failed = sources.backup_failed.borrow_and_update().clone();
+                    if let Some((volume, _)) = failed {
+                        self.on_backup_failed(&volume);
+                    }
                 }
                 Ok(()) = sources.lazy_start.changed() => {
                     let start = sources.lazy_start.borrow_and_update().clone();
@@ -802,6 +818,7 @@ mod tests {
             memory: watch::channel(None).1,
             lazy_start: watch::channel(None).1,
             slow_start: watch::channel(false).1,
+            backup_failed: watch::channel(None).1,
             oom: bus.subscribe(wisp_ipc::Topic::Oom),
             update: watch::channel(UpdateState {
                 current: "0.1.0".to_owned(),

@@ -12,6 +12,135 @@ const INVALID: &str = "Unexpected reply from the local model runner.";
 const SMALL: usize = 2 * 1024 * 1024;
 const ADDRESS: &str = "127.0.0.1:11434";
 
+const MAX_LINE: usize = 64 * 1024;
+const STALL: std::time::Duration = std::time::Duration::from_secs(120);
+const NO_SPACE: &str = "Not enough free disk space for this model where Ollama stores models. Free space, or set OLLAMA_MODELS to a larger drive, then retry.";
+
+pub(super) type Progress<'a> = &'a dyn Fn(String);
+
+/// Where a local Ollama keeps models: `OLLAMA_MODELS`, else `%USERPROFILE%\.ollama\models`.
+fn models_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("OLLAMA_MODELS")
+        .map(Into::into)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| std::path::Path::new(&home).join(".ollama").join("models"))
+        })
+}
+
+fn size(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// Layer sizes from the pull stream, so the remaining download can be checked against the disk.
+#[derive(Default)]
+struct Download {
+    layers: std::collections::BTreeMap<String, (u64, u64)>,
+    shown: Option<u64>,
+    done: bool,
+}
+
+impl Download {
+    fn line(&mut self, line: &[u8], free: Option<u64>, progress: Progress<'_>) -> Result<()> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        let event: Value = serde_json::from_slice(line).map_err(|_| INVALID)?;
+        if event.get("error").is_some() {
+            return Err("The runner reported a model error.");
+        }
+        if event["status"] == "success" {
+            self.done = true;
+            return Ok(());
+        }
+        if let (Some(digest), Some(total)) = (event["digest"].as_str(), event["total"].as_u64()) {
+            let completed = event["completed"].as_u64().unwrap_or(0).min(total);
+            self.layers.insert(digest.to_owned(), (total, completed));
+            let (total, completed) = self
+                .layers
+                .values()
+                .fold((0, 0), |(t, c), (total, done)| (t + total, c + done));
+            if free.is_some_and(|free| total - completed > free) {
+                return Err(NO_SPACE);
+            }
+            let percent = completed * 100 / total.max(1);
+            if self.shown != Some(percent) {
+                self.shown = Some(percent);
+                progress(format!(
+                    "Downloading: {} of {} ({percent} %)",
+                    size(completed),
+                    size(total),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn pull(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    model: &str,
+    free: Option<u64>,
+    progress: Progress<'_>,
+) -> Result<String> {
+    let (mut client, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| OFFLINE)?;
+    let io = tokio::spawn(connection);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/pull")
+        .header("host", ADDRESS)
+        .header("content-type", "application/json")
+        .header("connection", "close")
+        .body(Full::new(Bytes::from(
+            json!({"model": model, "stream": true}).to_string(),
+        )))
+        .map_err(|_| INVALID)?;
+    let reply = client.send_request(req).await.map_err(|_| OFFLINE)?;
+    if !reply.status().is_success() {
+        return Err("Ollama rejected the download. Check the model name and free disk space.");
+    }
+    let mut body = reply.into_body();
+    let mut download = Download::default();
+    let mut line = Vec::new();
+    let result = loop {
+        let frame = match tokio::time::timeout(STALL, body.frame()).await {
+            Err(_) => break Err("The download stalled. Check the network and Ollama, then retry."),
+            Ok(None) => break download.line(&line, free, progress),
+            Ok(Some(frame)) => frame.map_err(|_| OFFLINE)?,
+        };
+        let Some(data) = frame.data_ref() else {
+            continue;
+        };
+        let mut failed = None;
+        for part in data.split_inclusive(|byte| *byte == b'\n') {
+            line.extend_from_slice(part);
+            if line.len() > MAX_LINE {
+                failed = Some(INVALID);
+                break;
+            }
+            if line.ends_with(b"\n") {
+                if let Err(e) = download.line(&line, free, progress) {
+                    failed = Some(e);
+                    break;
+                }
+                line.clear();
+            }
+        }
+        if let Some(error) = failed {
+            break Err(error);
+        }
+    };
+    io.abort();
+    result?;
+    if download.done {
+        Ok("Download complete. Refresh the installed list.".into())
+    } else {
+        Err("Download was not confirmed. Check installed models.")
+    }
+}
+
 async fn request(method: Method, path: &str, body: Value) -> Result<Value> {
     let stream = TcpStream::connect(ADDRESS).await.map_err(|_| OFFLINE)?;
     exchange(stream, method, path, body).await
@@ -119,24 +248,22 @@ fn generation(model: &str, prompt: &str, stop: bool, cpu: bool) -> Value {
     body
 }
 
-pub(super) async fn execute(action: &str, model: &str, prompt: &str, cpu: bool) -> Result<String> {
+pub(super) async fn execute(
+    action: &str,
+    model: &str,
+    prompt: &str,
+    cpu: bool,
+    progress: Progress<'_>,
+) -> Result<String> {
     if action != "list" && action != "running" && !valid_name(model) {
         return Err(
             "Use a local model name with an optional tag. Cloud models and custom registries are unsupported.",
         );
     }
     if action == "pull" {
-        let response = request(
-            Method::POST,
-            "/api/pull",
-            json!({"model":model,"stream":false}),
-        )
-        .await?;
-        return if response["status"] == "success" {
-            Ok("Download complete. Refresh the installed list.".into())
-        } else {
-            Err("Download was not confirmed. Check installed models.")
-        };
+        let stream = TcpStream::connect(ADDRESS).await.map_err(|_| OFFLINE)?;
+        let free = models_dir().and_then(|dir| wisp_platform::disk::free_bytes(&dir));
+        return pull(stream, model, free, progress).await;
     }
     let endpoint = if action == "running" {
         "/api/ps"
@@ -264,6 +391,83 @@ mod tests {
             exchange(stream, Method::GET, "/api/tags", Value::Null).await,
             Err(OFFLINE),
         );
+    }
+
+    async fn pull_with(events: &str, free: Option<u64>) -> (Result<String>, Vec<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (stream, mut runner) = tokio::io::duplex(1 << 16);
+        let events = events.to_owned();
+        let reply = async move {
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(br#""stream":true}"#) {
+                bytes.push(runner.read_u8().await.unwrap());
+            }
+            assert!(
+                String::from_utf8(bytes)
+                    .unwrap()
+                    .starts_with("POST /api/pull HTTP/1.1"),
+            );
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n";
+            runner.write_all(head.as_bytes()).await.unwrap();
+            for chunk in events.as_bytes().chunks(17) {
+                let framed = format!("{:x}\r\n", chunk.len());
+                runner.write_all(framed.as_bytes()).await.unwrap();
+                runner.write_all(chunk).await.unwrap();
+                runner.write_all(b"\r\n").await.unwrap();
+            }
+            let _ = runner.write_all(b"0\r\n\r\n").await;
+        };
+        let shown = std::cell::RefCell::new(Vec::new());
+        let progress = |text: String| shown.borrow_mut().push(text);
+        let ((), result) = tokio::join!(reply, pull(stream, "demo", free, &progress));
+        (result, shown.into_inner())
+    }
+
+    const PULL: &str = concat!(
+        r#"{"status":"pulling manifest"}"#,
+        "\n",
+        r#"{"status":"pulling a","digest":"sha256:a","total":2000000000,"completed":0}"#,
+        "\n",
+        r#"{"status":"pulling a","digest":"sha256:a","total":2000000000,"completed":1000000000}"#,
+        "\n",
+        r#"{"status":"pulling a","digest":"sha256:a","total":2000000000,"completed":2000000000}"#,
+        "\n",
+        r#"{"status":"success"}"#,
+        "\n",
+    );
+
+    #[tokio::test]
+    async fn a_pull_streams_progress_and_needs_the_success_event() {
+        let (result, shown) = pull_with(PULL, Some(5_000_000_000)).await;
+        assert_eq!(
+            result.unwrap(),
+            "Download complete. Refresh the installed list.",
+        );
+        assert_eq!(
+            shown,
+            [
+                "Downloading: 0.0 GB of 2.0 GB (0 %)",
+                "Downloading: 1.0 GB of 2.0 GB (50 %)",
+                "Downloading: 2.0 GB of 2.0 GB (100 %)",
+            ],
+        );
+        let unconfirmed = PULL.replace(r#"{"status":"success"}"#, "");
+        assert!(pull_with(&unconfirmed, None).await.0.is_err());
+        let failed = PULL.replace(
+            r#"{"status":"success"}"#,
+            r#"{"error":"pull model manifest: file does not exist"}"#,
+        );
+        assert_eq!(
+            pull_with(&failed, None).await.0,
+            Err("The runner reported a model error."),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pull_stops_when_the_rest_does_not_fit_on_the_disk() {
+        let (result, shown) = pull_with(PULL, Some(1_500_000_000)).await;
+        assert_eq!(result, Err(NO_SPACE));
+        assert!(shown.is_empty());
     }
 
     #[test]

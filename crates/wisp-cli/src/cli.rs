@@ -135,11 +135,14 @@ pub enum ContextCommand {
     /// Verify a separately managed Windows engine without switching Docker's current context
     Windows {
         /// A dedicated local pipe name, without a path
-        #[arg(long)]
-        pipe: String,
+        #[arg(long, required_unless_present = "remove")]
+        pipe: Option<String>,
         /// Create the wisp-windows context after verification
         #[arg(long)]
         save: bool,
+        /// Remove the wisp-windows context this command created
+        #[arg(long, conflicts_with_all = ["pipe", "save"])]
+        remove: bool,
     },
     /// Make docker use a context; without a name, Wisp's `wisp` context
     Use {

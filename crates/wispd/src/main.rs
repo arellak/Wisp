@@ -33,7 +33,8 @@ use wisp_core::{
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_engine::{
-    GpuRewriter, HostNamesRewriter, PathRewriter, RewriterChain,
+    GpuRewriter, HostNamesRewriter, PathRewriter, RequestRewriter, RewriterChain,
+    WslClientRewriter,
     relay::{EngineUpstream, Relay, Upstream},
 };
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui, Topic};
@@ -85,7 +86,23 @@ fn serve_docker<U: Upstream>(
             return Vec::new();
         }
     };
-    let mut tasks = vec![tokio::spawn(docker::serve_pipe(primary, relay.clone()))];
+    let mut tasks = vec![tokio::spawn(docker::serve_pipe(
+        primary,
+        relay.clone(),
+        false,
+    ))];
+    if wisp_core::policy::current().disable_wsl_bridge {
+        info!("machine policy turns off the pipe for the WSL bridge");
+    } else {
+        match DockerPipeListener::bind(&wisp_ipc::wsl_docker_pipe(name)) {
+            Ok(listener) => tasks.push(tokio::spawn(docker::serve_pipe(
+                listener,
+                relay.clone(),
+                true,
+            ))),
+            Err(e) => warn!(error = %e, "the pipe for the WSL bridge is not available"),
+        }
+    }
     let custom_home = std::env::var_os("WISP_HOME").is_some();
     context::maintain(
         config.docker.manage_context,
@@ -95,7 +112,7 @@ fn serve_docker<U: Upstream>(
     if default_pipe_allowed(args, config, custom_home) {
         // First-instance creation is the ownership check. A separate probe could race Docker Desktop.
         match DockerPipeListener::bind("docker_engine") {
-            Ok(listener) => tasks.push(tokio::spawn(docker::serve_pipe(listener, relay))),
+            Ok(listener) => tasks.push(tokio::spawn(docker::serve_pipe(listener, relay, false))),
             Err(e) => {
                 warn!(error = %e, "optional docker_engine pipe unavailable, keeping wisp_engine")
             }
@@ -412,17 +429,19 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
                 .map_or(HostGateway::Configured, |control| control.host_gateway())
         }
     });
+    let rewriters: Vec<Arc<dyn RequestRewriter>> = vec![
+        Arc::new(PathRewriter::new(host_paths.clone())),
+        Arc::new(bind_gate.create_rewriter(host_paths)),
+        Arc::new(host_names),
+        Arc::new(GpuRewriter),
+    ];
+    let wsl_rewriters = std::iter::once(Arc::new(WslClientRewriter) as Arc<dyn RequestRewriter>)
+        .chain(rewriters.iter().cloned())
+        .collect();
     let relay = Arc::new(
-        Relay::new(
-            upstream,
-            Arc::new(RewriterChain::new(vec![
-                Arc::new(PathRewriter::new(host_paths.clone())),
-                Arc::new(bind_gate.create_rewriter(host_paths)),
-                Arc::new(host_names),
-                Arc::new(GpuRewriter),
-            ])),
-        )
-        .with_start_gate(Arc::new(bind_gate)),
+        Relay::new(upstream, Arc::new(RewriterChain::new(rewriters)))
+            .with_wsl_client_rewriter(Arc::new(RewriterChain::new(wsl_rewriters)))
+            .with_start_gate(Arc::new(bind_gate)),
     );
     let udp = tokio::spawn(udp::run(
         engine.clone(),
@@ -496,12 +515,15 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         .run(),
     );
     let launcher = ExeLauncher::next_to_current_exe(args.instance());
+    let (backup_failed_tx, backup_failed) = tokio::sync::watch::channel(None);
     let backups = launcher
         .as_ref()
         .filter(|_| {
             !docker.is_empty() && normal_instance(args, std::env::var_os("WISP_HOME").is_some())
         })
-        .map(|launcher| launcher.schedule_backups(paths.state_dir(), engine.subscribe()));
+        .map(|launcher| {
+            launcher.schedule_backups(paths.state_dir(), engine.subscribe(), backup_failed_tx)
+        });
     let gui: Arc<dyn OpenGui> = GuiControl::new(events.clone(), launcher, STARTUP_GRACE);
     let tray = tray::spawn(
         engine.clone(),
@@ -529,6 +551,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             memory: resource_state.engine_memory(),
             lazy_start: lazy_starts.subscribe(),
             slow_start,
+            backup_failed,
             oom: events.subscribe(Topic::Oom),
             update: updates.subscribe(),
         },

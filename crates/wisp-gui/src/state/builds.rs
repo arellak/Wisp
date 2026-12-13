@@ -2,11 +2,11 @@ use crate::services::builds::BuilderAction;
 use crate::{
     services::{
         Command,
-        builds::{Buildx, Record, TIMEOUT, builder_name, read_build_file},
+        builds::{BuilderInfo, Buildx, Record, TIMEOUT, builder_name, read_build_file},
         compose::TokioRunner,
     },
     state::LogModel,
-    ui::{AppWindow, BuildRow, BuildState, EnginePhase},
+    ui::{AppWindow, BuildRow, BuildState, BuilderRow, EnginePhase},
 };
 use slint::{ComponentHandle, ModelRc};
 use std::rc::Rc;
@@ -33,7 +33,11 @@ pub(crate) struct Job {
 
 enum Reply {
     Managed(String),
-    Overview(Result<Vec<Record>, String>, Result<String, String>),
+    Overview(
+        Result<Vec<Record>, String>,
+        Result<String, String>,
+        Vec<BuilderInfo>,
+    ),
     Display {
         id: String,
         title: String,
@@ -42,7 +46,23 @@ enum Reply {
     Saved,
 }
 
-pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
+/// The builder chosen in Wisp, kept across restarts; Docker's own selection is unchanged.
+fn saved_builder(file: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    builder_name(&text).ok().map(str::to_owned)
+}
+
+fn save_builder(file: &std::path::Path, builder: &str) {
+    if let Err(e) = std::fs::write(file, builder) {
+        tracing::warn!(error = %e, "cannot remember the selected Buildx builder");
+    }
+}
+
+pub(crate) fn bind(app: &AppWindow, state_dir: &std::path::Path) -> UnboundedReceiver<Job> {
+    let file = state_dir.join("buildx-builder");
+    if let Some(builder) = saved_builder(&file) {
+        app.global::<BuildState>().set_builder(builder.into());
+    }
     let (sender, receiver) = unbounded_channel();
     let weak = app.as_weak();
     let send = Rc::new(move |request| {
@@ -95,6 +115,7 @@ pub(crate) fn bind(app: &AppWindow) -> UnboundedReceiver<Job> {
         }
         match builder_name(&name) {
             Ok(builder) => {
+                save_builder(&file, builder);
                 state.set_builder(builder.into());
                 state.set_rows(ModelRc::default());
                 state.set_cache("".into());
@@ -152,7 +173,15 @@ fn show(app: &AppWindow, result: Result<Reply, String>) {
                 .into(),
             );
         }
-        Ok(Reply::Overview(history, usage)) => {
+        Ok(Reply::Overview(history, usage, builders)) => {
+            let builders: Vec<BuilderRow> = builders
+                .into_iter()
+                .map(|b| BuilderRow {
+                    name: b.name.into(),
+                    detail: b.detail.into(),
+                })
+                .collect();
+            state.set_builders(ModelRc::from(builders.as_slice()));
             state.set_cache(
                 usage
                     .unwrap_or_else(|e| format!("Cache unavailable. {e}"))
@@ -245,6 +274,7 @@ pub(crate) async fn run(
             Ok(Reply::Overview(
                 client.history().await,
                 client.usage().await,
+                client.builders().await.unwrap_or_default(),
             ))
         };
         let result = if *running.borrow() {

@@ -7,6 +7,10 @@ pub struct Policy {
     pub disable_telemetry: bool,
     pub disable_default_pipe: bool,
     pub require_dedicated_vm: bool,
+    pub disable_update_checks: bool,
+    pub disable_wsl_bridge: bool,
+    pub disable_tools: bool,
+    pub disable_remote_backups: bool,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();
@@ -29,6 +33,9 @@ impl Policy {
         if self.disable_default_pipe {
             config.docker.serve_default_pipe = false;
         }
+        if self.disable_update_checks {
+            config.updates.check = false;
+        }
     }
 
     pub fn check(self, config: &Config) -> Result<(), ConfigError> {
@@ -36,6 +43,8 @@ impl Policy {
             "general.telemetry"
         } else if self.disable_default_pipe && config.docker.serve_default_pipe {
             "docker.serve_default_pipe"
+        } else if self.disable_update_checks && config.updates.check {
+            "updates.check"
         } else {
             return Ok(());
         };
@@ -68,10 +77,15 @@ mod tests {
         let policy = Policy {
             disable_telemetry: true,
             disable_default_pipe: true,
-            require_dedicated_vm: false,
+            disable_update_checks: true,
+            ..Policy::default()
         };
         policy.apply(&mut config);
         assert!(!config.general.telemetry && !config.docker.serve_default_pipe);
+        assert!(!config.updates.check);
+        config.updates.check = true;
+        assert!(policy.check(&config).is_err());
+        config.updates.check = false;
         policy.check(&config).unwrap();
         config.general.telemetry = true;
         assert!(policy.check(&config).is_err());

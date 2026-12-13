@@ -5,6 +5,7 @@ import { Button } from "../components/button.slint";
 import { Checkbox } from "../components/checkbox.slint";
 import { CodeBlock } from "../components/code-block.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
+import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
 import { SegmentedControl } from "../components/segmented-control.slint";
 import { TextField } from "../components/text-field.slint";
@@ -17,6 +18,7 @@ export global ToolState {
     in-out property <int> tab;
     in-out property <string> reviewed;
     in-out property <string> selected;
+    in property <bool> managed;
     callback execute(string, string, string, bool);
     callback cancel();
 }
@@ -48,138 +50,145 @@ export component ToolsPage inherits Rectangle {
                     clicked => { ToolState.cancel(); }
                 }
             }
-            SegmentedControl {
-                label: "Tool category";
-                options: ["Extensions", "Models", "MCP servers"];
-                current: ToolState.tab;
-                selected(index) => {
-                    if !ToolState.busy && index != ToolState.tab {
-                        ToolState.tab = index;
-                        ToolState.selected = "";
-                        ToolState.reviewed = "";
-                        root.source = "";
-                        root.prompt = "";
-                        ToolState.result = "";
-                    }
-                }
+            if ToolState.managed: Notice {
+                text: "Your administrator has turned off Tools on this computer. Extensions, local models and MCP servers are unavailable.";
             }
-            Text {
-                text: root.local-runner ? "Use a trusted Ollama service with cloud features disabled. Downloads use the runner’s network and disk."
-                    : root.mcp ? "Install a local server manifest, review its image and permissions, then enable it to get the client configuration."
-                    : "Add a local reference card, such as a Compose template. Cards can display plain text only.";
-                wrap: word-wrap;
-                color: Theme.fg-muted;
-                font-size: Theme.font-size-m;
-            }
-            if !root.local-runner: HorizontalLayout {
-                spacing: Theme.space-s;
-                TextField {
-                    label: "Manifest file";
-                    text <=> root.source;
-                    placeholder: "Full path to a local JSON file";
-                    horizontal-stretch: 1;
-                }
-                VerticalLayout {
-                    alignment: end;
-                    Button {
-                        text: "Install disabled";
-                        enabled: root.source != "" && !ToolState.busy;
-                        clicked => { root.send("install"); }
-                    }
-                }
-            }
-            HorizontalLayout {
-                spacing: Theme.space-s;
-                TextField {
-                    label: root.local-runner ? "Model name" : root.mcp ? "Server ID" : "Card ID";
-                    text <=> ToolState.selected;
-                    placeholder: root.local-runner ? "Name and optional tag" : "Choose an ID from the installed list";
-                    edited(value) => { ToolState.reviewed = ""; }
-                    horizontal-stretch: 1;
-                }
-                VerticalLayout {
-                    alignment: end;
-                    HorizontalLayout {
-                        spacing: Theme.space-s;
-                        Button {
-                            text: "Installed";
-                            enabled: !ToolState.busy;
-                            clicked => { root.send("list"); }
-                        }
-                        if root.local-runner: Button {
-                            text: "Running";
-                            enabled: !ToolState.busy;
-                            clicked => { root.send("running"); }
-                        }
-                    }
-                }
-            }
-            if !root.local-runner: HorizontalLayout {
-                spacing: Theme.space-s;
-                alignment: start;
-                Button {
-                    text: "Review";
-                    enabled: root.ready;
-                    clicked => { root.send("review"); }
-                }
-                Button {
-                    text: "Enable";
-                    enabled: root.ready && ToolState.reviewed != "";
-                    clicked => { root.pending = "enable"; }
-                }
-                Button {
-                    text: root.mcp ? "Client config" : "Open";
-                    kind: ButtonKind.primary;
-                    enabled: root.ready;
-                    clicked => { root.send("open"); }
-                }
-                Button {
-                    text: "Disable";
-                    enabled: root.ready;
-                    clicked => { root.send("disable"); }
-                }
-                Button {
-                    text: "Remove";
-                    enabled: root.ready;
-                    clicked => { root.pending = "remove"; }
-                }
-            }
-            if root.local-runner: VerticalLayout {
+            if !ToolState.managed: VerticalLayout {
                 spacing: Theme.space-m;
-                HorizontalLayout {
-                    alignment: start;
+                alignment: start;
+                SegmentedControl {
+                    label: "Tool category";
+                    options: ["Extensions", "Models", "MCP servers"];
+                    current: ToolState.tab;
+                    selected(index) => {
+                        if !ToolState.busy && index != ToolState.tab {
+                            ToolState.tab = index;
+                            ToolState.selected = "";
+                            ToolState.reviewed = "";
+                            root.source = "";
+                            root.prompt = "";
+                            ToolState.result = "";
+                        }
+                    }
+                }
+                Text {
+                    text: root.local-runner ? "Use a trusted Ollama service with cloud features disabled. Downloads use the runner’s network and disk."
+                        : root.mcp ? "Install a local server manifest, review its image and permissions, then enable it to get the client configuration."
+                        : "Add a local reference card, such as a Compose template. Cards can display plain text only.";
+                    wrap: word-wrap;
+                    color: Theme.fg-muted;
+                    font-size: Theme.font-size-m;
+                }
+                if !root.local-runner: HorizontalLayout {
                     spacing: Theme.space-s;
-                    Button { text: "Download"; enabled: root.ready; clicked => { root.pending = "pull"; } }
-                    Button { text: "Load"; enabled: root.ready; clicked => { root.send("load"); } }
-                    Button { text: "Unload"; enabled: root.ready; clicked => { root.send("stop"); } }
-                    Button { text: "Remove"; enabled: root.ready; clicked => { root.pending = "remove"; } }
-                }
-                TextField {
-                    label: "Prompt";
-                    text <=> root.prompt;
-                    multiline: true;
-                    lines: 3;
+                    TextField {
+                        label: "Manifest file";
+                        text <=> root.source;
+                        placeholder: "Full path to a local JSON file";
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Install disabled";
+                            enabled: root.source != "" && !ToolState.busy;
+                            clicked => { root.send("install"); }
+                        }
+                    }
                 }
                 HorizontalLayout {
-                    spacing: Theme.space-m;
-                    Checkbox {
-                        text: "CPU only";
-                        checked: root.cpu;
-                        toggled(checked) => { root.cpu = checked; }
+                    spacing: Theme.space-s;
+                    TextField {
+                        label: root.local-runner ? "Model name" : root.mcp ? "Server ID" : "Card ID";
+                        text <=> ToolState.selected;
+                        placeholder: root.local-runner ? "Name and optional tag" : "Choose an ID from the installed list";
+                        edited(value) => { ToolState.reviewed = ""; }
+                        horizontal-stretch: 1;
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        text: "Run model";
-                        kind: ButtonKind.primary;
-                        enabled: root.ready && root.prompt != "";
-                        clicked => { root.send("run"); }
+                    VerticalLayout {
+                        alignment: end;
+                        HorizontalLayout {
+                            spacing: Theme.space-s;
+                            Button {
+                                text: "Installed";
+                                enabled: !ToolState.busy;
+                                clicked => { root.send("list"); }
+                            }
+                            if root.local-runner: Button {
+                                text: "Running";
+                                enabled: !ToolState.busy;
+                                clicked => { root.send("running"); }
+                            }
+                        }
                     }
                 }
-            }
-            if ToolState.result != "": CodeBlock {
-                text: ToolState.result;
-                label: "Result";
-                error: ToolState.failed;
+                if !root.local-runner: HorizontalLayout {
+                    spacing: Theme.space-s;
+                    alignment: start;
+                    Button {
+                        text: "Review";
+                        enabled: root.ready;
+                        clicked => { root.send("review"); }
+                    }
+                    Button {
+                        text: "Enable";
+                        enabled: root.ready && ToolState.reviewed != "";
+                        clicked => { root.pending = "enable"; }
+                    }
+                    Button {
+                        text: root.mcp ? "Client config" : "Open";
+                        kind: ButtonKind.primary;
+                        enabled: root.ready;
+                        clicked => { root.send("open"); }
+                    }
+                    Button {
+                        text: "Disable";
+                        enabled: root.ready;
+                        clicked => { root.send("disable"); }
+                    }
+                    Button {
+                        text: "Remove";
+                        enabled: root.ready;
+                        clicked => { root.pending = "remove"; }
+                    }
+                }
+                if root.local-runner: VerticalLayout {
+                    spacing: Theme.space-m;
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Theme.space-s;
+                        Button { text: "Download"; enabled: root.ready; clicked => { root.pending = "pull"; } }
+                        Button { text: "Load"; enabled: root.ready; clicked => { root.send("load"); } }
+                        Button { text: "Unload"; enabled: root.ready; clicked => { root.send("stop"); } }
+                        Button { text: "Remove"; enabled: root.ready; clicked => { root.pending = "remove"; } }
+                    }
+                    TextField {
+                        label: "Prompt";
+                        text <=> root.prompt;
+                        multiline: true;
+                        lines: 3;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-m;
+                        Checkbox {
+                            text: "CPU only";
+                            checked: root.cpu;
+                            toggled(checked) => { root.cpu = checked; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: "Run model";
+                            kind: ButtonKind.primary;
+                            enabled: root.ready && root.prompt != "";
+                            clicked => { root.send("run"); }
+                        }
+                    }
+                }
+                if ToolState.result != "": CodeBlock {
+                    text: ToolState.result;
+                    label: "Result";
+                    error: ToolState.failed;
+                }
             }
         }
     }
