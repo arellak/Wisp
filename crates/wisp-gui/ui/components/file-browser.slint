@@ -11,6 +11,7 @@ export component FileBrowser inherits Rectangle {
     in property <string> container;
     in property <bool> running;
     property <bool> toolbox;
+    property <bool> process-toolbox;
     property <bool> browsing: FileState.editor-path == "" && !FileState.showing-changes;
     init => {
         if FileState.path == "" {
@@ -52,6 +53,11 @@ export component FileBrowser inherits Rectangle {
                 text: "Toolbox…";
                 enabled: root.running && !FileState.busy;
                 clicked => { root.toolbox = true; }
+            }
+            Button {
+                text: "Debug processes…";
+                enabled: root.running && !FileState.busy;
+                clicked => { root.process-toolbox = true; }
             }
         }
         if FileState.path != "": HorizontalLayout {
@@ -123,9 +129,21 @@ export component FileBrowser inherits Rectangle {
         confirm-text: "Open toolbox";
         confirmed => {
             root.toolbox = false;
-            FileState.toolbox();
+            FileState.toolbox(false);
         }
         cancelled => { root.toolbox = false; }
+    }
+    if root.process-toolbox: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Debug the processes of " + root.container + "?";
+        message: "Run the local busybox:1.37 image as root in this container’s process and network namespaces, with only the ptrace capability. It can list and signal the container’s processes and read their files under /proc/1/root. Use it only for containers you trust. Exit the shell to remove the toolbox.";
+        confirm-text: "Open process toolbox";
+        confirmed => {
+            root.process-toolbox = false;
+            FileState.toolbox(true);
+        }
+        cancelled => { root.process-toolbox = false; }
     }
     if FileState.source != "": ConfirmDialog {
         width: parent.width;

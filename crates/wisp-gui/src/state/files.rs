@@ -123,7 +123,7 @@ fn bind_inspection(app: &AppWindow, sender: &UnboundedSender<Job>, terminal: Ter
         }
     });
     let (weak, send) = (app.as_weak(), sender.clone());
-    state.on_toolbox(move || {
+    state.on_toolbox(move |processes| {
         if let Some(app) = weak.upgrade()
             && app.get_container_detail().can_exec
         {
@@ -131,7 +131,7 @@ fn bind_inspection(app: &AppWindow, sender: &UnboundedSender<Job>, terminal: Ter
                 &app,
                 &send,
                 "/",
-                Action::Inspect(Task::Toolbox(terminal.clone())),
+                Action::Inspect(Task::Toolbox(terminal.clone(), processes)),
             );
         }
     });

@@ -126,14 +126,19 @@ impl TerminalLauncher {
         }
     }
 
-    fn toolbox_plan(&self, id: &str, image: &str) -> io::Result<Launch> {
+    /// `processes` is the confirmed `docker debug`-style mode (GH-228): it joins the target's
+    /// PID namespace as root with only `SYS_PTRACE`, enough to list and signal its processes
+    /// and to read its files under `/proc/1/root`.
+    fn toolbox_plan(&self, id: &str, image: &str, processes: bool) -> io::Result<Launch> {
         let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
         if !valid(id) || !image.strip_prefix("sha256:").is_some_and(valid) {
             return Err(io::Error::other(
                 "Cannot verify the container or toolbox image ID.",
             ));
         }
-        let command = [
+        let network = format!("--network=container:{id}");
+        let pid = format!("--pid=container:{id}");
+        let mut command = vec![
             "--host",
             &self.host,
             "run",
@@ -142,24 +147,23 @@ impl TerminalLauncher {
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
-            "--user=65534:65534",
             "--pids-limit=64",
             "--memory=64m",
             "--no-healthcheck",
-            &format!("--network=container:{id}"),
-            "--entrypoint=/bin/sh",
-            "-it",
-            image,
-            "-i",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+            &network,
+        ];
+        if processes {
+            command.extend([&*pid, "--cap-add=SYS_PTRACE", "--user=0:0"]);
+        } else {
+            command.push("--user=65534:65534");
+        }
+        command.extend(["--entrypoint=/bin/sh", "-it", image, "-i"]);
+        let command = command.into_iter().map(OsString::from).collect();
         Ok(self.console(&format!("Toolbox for {}", &id[..12]), command))
     }
 
-    pub(crate) fn toolbox(&self, id: &str, image: &str) -> io::Result<()> {
-        spawn(&self.toolbox_plan(id, image)?)
+    pub(crate) fn toolbox(&self, id: &str, image: &str, processes: bool) -> io::Result<()> {
+        spawn(&self.toolbox_plan(id, image, processes)?)
             .map_err(|_| io::Error::other("Cannot open a terminal for the toolbox."))
     }
 
@@ -223,7 +227,7 @@ mod tests {
         let terminal = launcher(None);
         let id = "b".repeat(64);
         let image = format!("sha256:{}", "a".repeat(64));
-        let command = args(&terminal.toolbox_plan(&id, &image).unwrap());
+        let command = args(&terminal.toolbox_plan(&id, &image, false).unwrap());
         assert!(command.contains(&format!("--network=container:{id}")));
         assert!(command.contains(&image));
         for arg in [
@@ -240,8 +244,40 @@ mod tests {
                 .iter()
                 .any(|a| a.starts_with("--pid=") || a.starts_with("--mount")),
         );
-        assert!(terminal.toolbox_plan("other;bad", &image).is_err());
-        assert!(terminal.toolbox_plan(&id, "busybox").is_err());
+        assert!(terminal.toolbox_plan("other;bad", &image, false).is_err());
+        assert!(terminal.toolbox_plan(&id, "busybox", true).is_err());
+    }
+
+    #[test]
+    fn the_process_toolbox_adds_only_the_pid_namespace_and_ptrace() {
+        let terminal = launcher(None);
+        let id = "b".repeat(64);
+        let image = format!("sha256:{}", "a".repeat(64));
+        let plain = args(&terminal.toolbox_plan(&id, &image, false).unwrap());
+        let shared = args(&terminal.toolbox_plan(&id, &image, true).unwrap());
+        let added: Vec<_> = shared.iter().filter(|a| !plain.contains(a)).collect();
+        assert_eq!(
+            added,
+            [
+                &format!("--pid=container:{id}"),
+                "--cap-add=SYS_PTRACE",
+                "--user=0:0"
+            ],
+        );
+        let removed: Vec<_> = plain.iter().filter(|a| !shared.contains(a)).collect();
+        assert_eq!(removed, ["--user=65534:65534"]);
+        for arg in [
+            "--cap-drop=ALL",
+            "--read-only",
+            "--security-opt=no-new-privileges",
+        ] {
+            assert!(shared.iter().any(|a| a == arg));
+        }
+        assert!(
+            !shared
+                .iter()
+                .any(|a| a.starts_with("--mount") || a == "--privileged"),
+        );
     }
 
     #[test]
@@ -318,5 +354,79 @@ mod tests {
         std::fs::create_dir_all(paths.bin_dir()).unwrap();
         std::fs::write(paths.bin_dir().join(DOCKER), b"").unwrap();
         assert_eq!(bundled_docker(&paths), Some(paths.bin_dir().join(DOCKER)));
+    }
+
+    /// GH-228 against a real engine: the planned arguments, run without a console, see the
+    /// target's processes and files only in the process mode. Needs `busybox:1.37` in the
+    /// disposable engine named by `WISP_TEST_ENGINE_PIPE`.
+    #[test]
+    #[ignore = "requires a disposable Wisp engine"]
+    fn live_toolboxes_against_a_disposable_engine() {
+        let pipe = std::env::var("WISP_TEST_ENGINE_PIPE").unwrap();
+        assert!(pipe.starts_with("wisp-test-"));
+        let dist = PathBuf::from(std::env::var_os("WISP_TEST_DIST").unwrap());
+        let config = tempfile::tempdir().unwrap();
+        let terminal = TerminalLauncher {
+            docker: dist.join("bin/docker.exe"),
+            host: format!("npipe:////./pipe/{pipe}"),
+            windows_terminal: None,
+        };
+        let docker = |args: &[&str]| {
+            std::process::Command::new(&terminal.docker)
+                .env("DOCKER_CONFIG", config.path())
+                .arg("--host")
+                .arg(&terminal.host)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let started = docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            "wisp-test-toolbox-target",
+            "busybox:1.37",
+            "sh",
+            "-c",
+            "echo secret > /marker && exec sleep 300",
+        ]);
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr),
+        );
+        let id = String::from_utf8(started.stdout).unwrap().trim().to_owned();
+        let image = String::from_utf8(
+            docker(&["image", "inspect", "--format", "{{.Id}}", "busybox:1.37"]).stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let probe = "ps -o comm | grep -qx sleep && echo sees-processes; \
+                     cat /proc/1/root/marker 2>/dev/null || echo no-files";
+        let run = |processes: bool| {
+            let mut args = args(&terminal.toolbox_plan(&id, &image, processes).unwrap());
+            args.retain(|arg| arg != "-it");
+            args.pop();
+            args.extend(["-c".to_owned(), probe.to_owned()]);
+            let output = std::process::Command::new(&terminal.docker)
+                .env("DOCKER_CONFIG", config.path())
+                .args(&args)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let plain = run(false);
+        let shared = run(true);
+        docker(&["rm", "-f", &id]);
+        assert!(
+            plain.contains("no-files") && !plain.contains("sees-processes"),
+            "{plain}",
+        );
+        assert!(
+            shared.contains("sees-processes") && shared.contains("secret"),
+            "{shared}",
+        );
     }
 }

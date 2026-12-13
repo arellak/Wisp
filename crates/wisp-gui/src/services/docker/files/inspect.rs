@@ -19,7 +19,7 @@ pub enum Task {
         replacement: Option<String>,
     },
     Changes,
-    Toolbox(TerminalLauncher),
+    Toolbox(TerminalLauncher, bool),
 }
 
 pub enum View {
@@ -72,6 +72,7 @@ async fn toolbox(
     info: &ContainerInspectResponse,
     id: &str,
     launcher: TerminalLauncher,
+    processes: bool,
 ) -> io::Result<View> {
     let mode = info
         .host_config
@@ -97,7 +98,7 @@ async fn toolbox(
         ));
     }
     let image = image.id.ok_or_else(|| io::Error::other(BUSYBOX))?;
-    launcher.toolbox(id, &image)?;
+    launcher.toolbox(id, &image, processes)?;
     Ok(View::Toolbox)
 }
 
@@ -136,8 +137,8 @@ async fn inspect(docker: &Docker, id: &str, path: &str, task: Task) -> io::Resul
                     io::Error::other("Cannot verify the selected container. Refresh and retry.")
                 })?;
             running(&info, id)?;
-            if let Task::Toolbox(launcher) = task {
-                return toolbox(docker, &info, id, launcher).await;
+            if let Task::Toolbox(launcher, processes) = task {
+                return toolbox(docker, &info, id, launcher, processes).await;
             }
             let Task::Apply {
                 revision,

@@ -126,6 +126,8 @@ Saving replaces the file using a temporary file in the same directory. It requir
 
 For an image without a shell, pull a trusted `busybox:1.37` image and choose **Toolbox…**. Confirm the container name. The toolbox runs as an unprivileged user in a separate read-only container and shares the selected container's network. It can reach services on localhost. Wisp rejects host networking and containers already sharing another container's network. Type `exit` to end the shell and let Docker remove the toolbox. The local image stays available.
 
+To look inside a minimal image, choose **Debug processes…** instead and confirm. This toolbox also joins the container's process namespace. It runs as root, but with only the `ptrace` capability. `ps` lists the container's processes, and `ls /proc/1/root/` shows its files. Files you can read there you cannot change through the Files page: saving and deleting still need a shell inside the container. Use this mode only for containers you trust, because the toolbox can also signal their processes.
+
 ## Disk
 
 ### Where are my images and volumes stored?
