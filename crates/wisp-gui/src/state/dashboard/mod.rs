@@ -18,7 +18,7 @@ use wisp_ipc::EngineVersions;
 use crate::{
     services::{
         MetricsUpdate, browser,
-        docker::{ContainerOp, Request, Target},
+        docker::{ContainerOp, Target},
     },
     state::{
         bindings::{self, Requests},
@@ -70,13 +70,15 @@ pub fn bind(app: &AppWindow, config: &Config, requests: &Requests) {
         };
         let target = bindings::view(&app, |view| view.containers.get(&id)).flatten();
         if let Some(container) = target {
-            send(Request::Containers {
-                op: ContainerOp::Stop,
-                targets: vec![Target {
+            bindings::request_containers(
+                &app,
+                &send,
+                ContainerOp::Stop,
+                vec![Target {
                     id: container.id,
                     name: container.name,
                 }],
-            });
+            );
         }
     });
     let weak = app.as_weak();
@@ -89,12 +91,7 @@ pub fn bind(app: &AppWindow, config: &Config, requests: &Requests) {
             running::project_targets(&view.containers.items(), &project)
         })
         .unwrap_or_default();
-        if !targets.is_empty() {
-            send(Request::Containers {
-                op: ContainerOp::Stop,
-                targets,
-            });
-        }
+        bindings::request_containers(&app, &send, ContainerOp::Stop, targets);
     });
     let weak = app.as_weak();
     data.on_open_page(move |page| {

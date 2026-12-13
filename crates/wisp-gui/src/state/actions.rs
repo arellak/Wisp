@@ -10,7 +10,12 @@ const NAMED: usize = 3;
 
 /// Which containers a bulk action touches: the selected ones it applies to, so "Stop" on a mixed
 /// selection stops the running ones and leaves the others alone.
-pub fn op_applies(op: ContainerOp, state: ContainerState) -> bool {
+/// Nothing applies to a container while an action Wisp asked for is still under way (GH-286).
+pub fn op_applies(op: ContainerOp, container: &Container) -> bool {
+    container.transition.is_none() && state_applies(op, container.state)
+}
+
+fn state_applies(op: ContainerOp, state: ContainerState) -> bool {
     use ContainerState as S;
     match op {
         ContainerOp::Start => matches!(state, S::Created | S::Exited | S::Dead),
@@ -27,7 +32,7 @@ pub fn op_applies(op: ContainerOp, state: ContainerState) -> bool {
 pub fn targets(op: ContainerOp, selected: &[Container]) -> Vec<Target> {
     selected
         .iter()
-        .filter(|container| op_applies(op, container.state))
+        .filter(|container| op_applies(op, container))
         .map(|container| Target {
             id: container.id.clone(),
             name: container.name.clone(),
@@ -50,7 +55,7 @@ pub fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 pub fn container_selection(selected: &[Container]) -> ui::ContainerSelection {
-    let any = |op| selected.iter().any(|c| op_applies(op, c.state));
+    let any = |op| selected.iter().any(|c| op_applies(op, c));
     ui::ContainerSelection {
         count: count(selected.len()),
         names: names(selected.iter().map(|c| c.name.as_str())).into(),
@@ -134,6 +139,7 @@ mod tests {
             ports: Vec::new(),
             compose: None,
             volumes: Vec::new(),
+            transition: None,
         }
     }
 

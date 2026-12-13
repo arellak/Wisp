@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::services::docker::ContainerOp;
+
 pub const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 pub const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
 pub const COMPOSE_CONFIG_FILES_LABEL: &str = "com.docker.compose.project.config_files";
@@ -100,6 +102,41 @@ impl ComposeLabels {
     }
 }
 
+/// An action Wisp asked dockerd for and that has not shown in the container's state yet (GH-286).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    Starting,
+    Stopping,
+    Restarting,
+    Pausing,
+    Resuming,
+    Removing,
+}
+
+impl Transition {
+    pub fn of(op: ContainerOp) -> Self {
+        match op {
+            ContainerOp::Start => Self::Starting,
+            ContainerOp::Stop => Self::Stopping,
+            ContainerOp::Restart => Self::Restarting,
+            ContainerOp::Pause => Self::Pausing,
+            ContainerOp::Unpause => Self::Resuming,
+            ContainerOp::Remove { .. } => Self::Removing,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting…",
+            Self::Stopping => "Stopping…",
+            Self::Restarting => "Restarting…",
+            Self::Pausing => "Pausing…",
+            Self::Resuming => "Resuming…",
+            Self::Removing => "Removing…",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
     pub id: String,
@@ -115,6 +152,7 @@ pub struct Container {
     pub compose: Option<ComposeLabels>,
     /// The named volumes it mounts.
     pub volumes: Vec<String>,
+    pub transition: Option<Transition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +307,11 @@ pub enum Change {
         state: ContainerState,
     },
     ContainerRemoved(String),
+    /// Marks or clears the containers of an action Wisp asked for (GH-286).
+    Transition {
+        ids: Vec<String>,
+        transition: Option<Transition>,
+    },
     Containers {
         scope: Scope,
         items: Vec<Container>,

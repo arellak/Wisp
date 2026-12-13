@@ -68,6 +68,7 @@ fn sample_snapshot() -> Snapshot {
                 working_dir: Some(r"C:\shop".to_owned()),
             }),
             volumes: Vec::new(),
+            transition: None,
         })
         .collect();
     Snapshot {

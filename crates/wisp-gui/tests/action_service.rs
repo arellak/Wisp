@@ -305,7 +305,15 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
             .await;
             h.send(Request::PruneImages(PruneScope::Dangling)).await;
             assert!(h.api.calls().is_empty(), "{:?}", h.api.calls());
-            assert_eq!(h.recorder.take(), vec![ActionUpdate::EngineRequired; 2]);
+            assert_eq!(
+                h.recorder.take(),
+                [
+                    ActionUpdate::ContainersSettled(vec!["id-web".to_owned()]),
+                    ActionUpdate::EngineRequired,
+                    ActionUpdate::EngineRequired,
+                ],
+                "the GH-286 transition ends even when nothing was sent",
+            );
             assert_eq!(h.starts.get(), 0, "only a pull starts the engine");
 
             h.running.send_replace(true);
@@ -315,8 +323,9 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
             })
             .await;
             assert_eq!(h.api.calls(), ["stop id-web"]);
-            assert!(
-                h.recorder.take().is_empty(),
+            assert_eq!(
+                h.recorder.take(),
+                [ActionUpdate::ContainersSettled(vec!["id-web".to_owned()])],
                 "success shows through the events feed",
             );
         })
@@ -469,10 +478,15 @@ async fn a_bulk_action_reports_failures_in_one_toast() {
             );
             assert_eq!(
                 h.recorder.take(),
-                [ActionUpdate::Failed {
-                    title: "Could not remove 2 containers".to_owned(),
-                    message: "conflict: remove id-b (1 more failed)".to_owned(),
-                }],
+                [
+                    ActionUpdate::ContainersSettled(
+                        ["a", "b", "c", "d", "e"].map(|n| format!("id-{n}")).to_vec(),
+                    ),
+                    ActionUpdate::Failed {
+                        title: "Could not remove 2 containers".to_owned(),
+                        message: "conflict: remove id-b (1 more failed)".to_owned(),
+                    },
+                ],
             );
 
             h.api.fail("rmi wisp-gui-test/tagged:1 force=false");

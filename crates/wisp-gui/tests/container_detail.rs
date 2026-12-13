@@ -43,6 +43,7 @@ fn container(state: ContainerState) -> Container {
         ports: Vec::new(),
         compose: None,
         volumes: Vec::new(),
+        transition: None,
     }
 }
 

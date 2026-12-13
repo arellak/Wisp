@@ -80,6 +80,8 @@ pub enum ActionUpdate {
     VolumeSizes(Result<Vec<(String, i64)>, String>),
     VolumeDetail(String, Result<VolumeDetail, String>),
     NetworkDetail(String, Result<NetworkDetail, String>),
+    /// The container request for these IDs has ended, whatever its outcome (GH-286).
+    ContainersSettled(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -202,6 +204,11 @@ pub async fn run(
                 }
                 if !*running.borrow() {
                     info!("the engine is not running, not sending a Docker API request");
+                    if let Request::Containers { targets, .. } = &request {
+                        sink(Update::Action(ActionUpdate::ContainersSettled(
+                            targets.iter().map(|target| target.id.clone()).collect(),
+                        )));
+                    }
                     sink(Update::Action(ActionUpdate::EngineRequired));
                     continue;
                 }
@@ -298,6 +305,9 @@ async fn execute(
                     .buffer_unordered(options.parallel.max(1))
                     .collect()
                     .await;
+            sink(Update::Action(ActionUpdate::ContainersSettled(
+                targets.iter().map(|target| target.id.clone()).collect(),
+            )));
             let failed: Vec<(&str, ApiError)> = results
                 .into_iter()
                 .filter_map(|(target, result)| result.err().map(|e| (target.name.as_str(), e)))

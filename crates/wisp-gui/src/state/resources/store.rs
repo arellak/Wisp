@@ -99,6 +99,17 @@ impl ResourceView<'_> {
         }
     }
 
+    /// A transition lasts until dockerd reports another state for the container.
+    fn carry_transitions(&self, items: &mut [Container]) {
+        for item in items {
+            if let Some(old) = self.containers.get(&item.id)
+                && old.state == item.state
+            {
+                item.transition = old.transition;
+            }
+        }
+    }
+
     fn count_volume_users(&self, containers: &[Container]) {
         let mut users: HashMap<&str, usize> = HashMap::new();
         for name in containers.iter().flat_map(|c| &c.volumes) {
@@ -153,7 +164,8 @@ impl ResourceView<'_> {
     fn apply(&self, change: Change) -> Touched {
         match change {
             Change::Reset(snapshot) => {
-                let snapshot = *snapshot;
+                let mut snapshot = *snapshot;
+                self.carry_transitions(&mut snapshot.containers);
                 self.containers
                     .update(|c, ops| c.replace(snapshot.containers, ops));
                 self.set_images(&snapshot.images);
@@ -172,6 +184,7 @@ impl ResourceView<'_> {
             Change::ContainerState { id, state } => match self.containers.get(&id) {
                 Some(mut container) if container.state != state => {
                     container.state = state;
+                    container.transition = None;
                     container.status = state.label().to_owned();
                     self.containers.update(|c, ops| c.upsert(container, ops));
                     Touched::CONTAINERS
@@ -184,17 +197,39 @@ impl ResourceView<'_> {
                 });
                 Touched::CONTAINERS
             }
+            Change::Transition { ids, transition } => {
+                let mut marked = false;
+                self.containers.update(|c, ops| {
+                    for id in &ids {
+                        if let Some(container) = c.get(id)
+                            && container.transition != transition
+                        {
+                            let mut container = container.clone();
+                            container.transition = transition;
+                            c.upsert(container, ops);
+                            marked = true;
+                        }
+                    }
+                });
+                if marked {
+                    Touched::CONTAINERS
+                } else {
+                    Touched::NONE
+                }
+            }
             Change::Containers {
                 scope: Scope::All,
-                items,
+                mut items,
             } => {
+                self.carry_transitions(&mut items);
                 self.containers.update(|c, ops| c.replace(items, ops));
                 Touched::CONTAINERS
             }
             Change::Containers {
                 scope: Scope::Ids(ids),
-                items,
+                mut items,
             } => {
+                self.carry_transitions(&mut items);
                 self.containers.update(|c, ops| {
                     for id in ids.iter().filter(|id| !items.iter().any(|i| &i.id == *id)) {
                         c.remove(id, ops);

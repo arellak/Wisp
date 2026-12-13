@@ -12,8 +12,8 @@ use crate::{
         actions::{self, count, stats},
         compose, networks, reference,
         resources::{
-            Container, Filter, ImageEntry, Nav, Resource, ResourceList, ResourceView, Sort,
-            query::Column,
+            Change, Filter, ImageEntry, Nav, Resource, ResourceList, ResourceView, Sort,
+            Transition, query::Column,
         },
         run_form::{self, RunForm},
         volumes,
@@ -259,38 +259,49 @@ pub fn container_op(op: ui::ContainerOp) -> ContainerOp {
     }
 }
 
-fn selected_containers(app: &slint::Weak<AppWindow>) -> Vec<Container> {
-    app.upgrade()
-        .and_then(|app| view(&app, |view| view.containers.selected_items()))
-        .unwrap_or_default()
-}
-
 fn selected_images(app: &slint::Weak<AppWindow>) -> Vec<ImageEntry> {
     app.upgrade()
         .and_then(|app| view(&app, |view| view.images.selected_items()))
         .unwrap_or_default()
 }
 
-fn send_containers(requests: &Requests, op: ContainerOp, selected: &[Container]) {
-    let targets: Vec<Target> = actions::targets(op, selected);
-    if !targets.is_empty() {
-        requests(Request::Containers { op, targets });
+fn send_containers(app: &slint::Weak<AppWindow>, requests: &Requests, op: ContainerOp) {
+    let Some(app) = app.upgrade() else {
+        return;
+    };
+    let selected = view(&app, |view| view.containers.selected_items()).unwrap_or_default();
+    request_containers(&app, requests, op, actions::targets(op, &selected));
+}
+
+/// Shows the containers as starting, stopping and so on until dockerd has answered (GH-286).
+pub fn request_containers(
+    app: &AppWindow,
+    requests: &Requests,
+    op: ContainerOp,
+    targets: Vec<Target>,
+) {
+    if targets.is_empty() {
+        return;
     }
+    super::store::apply_resources(
+        app,
+        vec![Change::Transition {
+            ids: targets.iter().map(|target| target.id.clone()).collect(),
+            transition: Some(Transition::of(op)),
+        }],
+    );
+    requests(Request::Containers { op, targets });
 }
 
 pub fn bind_actions(app: &AppWindow, requests: &Requests) {
     super::image_report::bind(app);
     let (weak, send) = (app.as_weak(), requests.clone());
     app.on_container_action(move |op| {
-        send_containers(&send, container_op(op), &selected_containers(&weak));
+        send_containers(&weak, &send, container_op(op));
     });
     let (weak, send) = (app.as_weak(), requests.clone());
     app.on_remove_containers(move |volumes| {
-        send_containers(
-            &send,
-            ContainerOp::Remove { volumes },
-            &selected_containers(&weak),
-        );
+        send_containers(&weak, &send, ContainerOp::Remove { volumes });
     });
     let (weak, send) = (app.as_weak(), requests.clone());
     app.on_remove_images(move |force| {

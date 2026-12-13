@@ -39,6 +39,7 @@ fn container(i: usize, name: &str, state: ContainerState, project: Option<&str>)
             working_dir: Some(r"C:\shop".to_owned()),
         }),
         volumes: Vec::new(),
+        transition: None,
     }
 }
 

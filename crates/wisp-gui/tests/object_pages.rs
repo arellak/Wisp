@@ -50,6 +50,7 @@ fn container(i: usize, volumes: &[&str]) -> Container {
             ..ComposeLabels::default()
         }),
         volumes: volumes.iter().map(|v| (*v).to_owned()).collect(),
+        transition: None,
     }
 }
 

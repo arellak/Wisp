@@ -178,6 +178,7 @@ mod tests {
             ports: Vec::new(),
             compose: None,
             volumes: Vec::new(),
+            transition: None,
         }
     }
 

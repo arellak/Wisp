@@ -35,7 +35,9 @@ pub fn state_badge(container: &Container) -> (&'static str, StatusTone) {
         container.state,
         ContainerState::Exited | ContainerState::Dead,
     );
-    if container.oom_killed && stopped {
+    if let Some(transition) = container.transition {
+        (transition.label(), StatusTone::Info)
+    } else if container.oom_killed && stopped {
         ("Out of memory", StatusTone::Danger)
     } else {
         (container.state.label(), state_tone(container.state))

@@ -70,6 +70,7 @@ fn snapshot(count: usize) -> Snapshot {
                 working_dir: Some(r"C:\shop".to_owned()),
             }),
             volumes: Vec::new(),
+            transition: None,
         })
         .collect();
     let images = (0..IMAGES)
@@ -237,6 +238,20 @@ fn containers_and_images_pages_with_data() {
         ],
     );
 
+    let selection = app.get_container_selection();
+    assert!(
+        !selection.can_start && !selection.can_unpause,
+        "GH-286: nothing applies while the requests are under way",
+    );
+    store::apply(
+        &app,
+        &context,
+        Update::Action(ActionUpdate::ContainersSettled(
+            (0..3).map(|i| format!("{i:064x}")).collect(),
+        )),
+    );
+    assert!(app.get_container_selection().can_start);
+
     press(&app, Key::Delete);
     let confirm = shot("containers-confirm-delete");
     assert!(
@@ -249,6 +264,13 @@ fn containers_and_images_pages_with_data() {
         recorded.take().as_slice(),
         [Request::Containers { op: ContainerOp::Remove { volumes: true }, targets }] if targets.len() == 3,
     ));
+    store::apply(
+        &app,
+        &context,
+        Update::Action(ActionUpdate::ContainersSettled(
+            (0..3).map(|i| format!("{i:064x}")).collect(),
+        )),
+    );
 
     let removed = |recorded: &Recorded| match recorded.take().as_slice() {
         [
@@ -290,6 +312,13 @@ fn containers_and_images_pages_with_data() {
     }
     press(&app, Key::Return);
     assert!(!removed(&recorded), "the next deletion starts unchecked");
+    store::apply(
+        &app,
+        &context,
+        Update::Action(ActionUpdate::ContainersSettled(
+            (0..CONTAINERS).map(|i| format!("{i:064x}")).collect(),
+        )),
+    );
 
     click_row(&app, 0);
     with_modifier(&app, Key::Control, "a");

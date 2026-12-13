@@ -122,9 +122,9 @@ fn header(detail: &mut ContainerDetail, container: Option<&Container>) {
             detail.state = label.into();
             detail.tone = tone;
             detail.removed = false;
-            detail.can_start = op_applies(ContainerOp::Start, container.state);
-            detail.can_stop = op_applies(ContainerOp::Stop, container.state);
-            detail.can_restart = op_applies(ContainerOp::Restart, container.state);
+            detail.can_start = op_applies(ContainerOp::Start, container);
+            detail.can_stop = op_applies(ContainerOp::Stop, container);
+            detail.can_restart = op_applies(ContainerOp::Restart, container);
             detail.can_exec = container.state.is_running();
         }
         None => {
@@ -322,10 +322,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         };
         let detail = app.get_container_detail();
         let op = crate::state::bindings::container_op(op);
-        send(Request::Containers {
-            op,
-            targets: vec![target(&detail)],
-        });
+        crate::state::bindings::request_containers(&app, &send, op, vec![target(&detail)]);
     });
     let (weak, send) = (app.as_weak(), requests.clone());
     app.on_remove_detail_container(move |volumes| {
@@ -333,10 +330,12 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
             return;
         };
         let detail = app.get_container_detail();
-        send(Request::Containers {
-            op: ContainerOp::Remove { volumes },
-            targets: vec![target(&detail)],
-        });
+        crate::state::bindings::request_containers(
+            &app,
+            &send,
+            ContainerOp::Remove { volumes },
+            vec![target(&detail)],
+        );
         close(&app, &send);
     });
     let (weak, send) = (app.as_weak(), requests.clone());

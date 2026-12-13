@@ -3,7 +3,7 @@ use slint::Model;
 use super::*;
 use crate::{
     services::docker::events::{DockerEvent, EventType, Plan, plan},
-    state::resources::{ComposeLabels, ContainerState, Filter, Snapshot, Volume},
+    state::resources::{ComposeLabels, ContainerState, Filter, Snapshot, Transition, Volume},
     ui::StatusTone,
 };
 
@@ -20,6 +20,7 @@ fn container(id: &str, name: &str, state: ContainerState) -> Container {
         ports: Vec::new(),
         compose: None,
         volumes: Vec::new(),
+        transition: None,
     }
 }
 
@@ -274,4 +275,61 @@ fn oom_killed_containers_say_so_until_they_run_again() {
         }],
     }]);
     assert_eq!(resources.containers.row_data(0).unwrap().state, "Running");
+}
+
+#[test]
+fn a_requested_stop_shows_until_the_container_has_stopped() {
+    use crate::{services::docker::ContainerOp, state::actions};
+
+    let resources = Resources::default();
+    let view = resources.view();
+    let running = container("1", "web", ContainerState::Running);
+    view.apply_all([Change::Reset(Box::new(Snapshot {
+        containers: vec![running.clone()],
+        ..Snapshot::default()
+    }))]);
+    let stopping = |resources: &Resources| {
+        view.apply_all([Change::Transition {
+            ids: vec!["1".to_owned()],
+            transition: Some(Transition::of(ContainerOp::Stop)),
+        }]);
+        resources.containers.row_data(0).unwrap()
+    };
+    let row = stopping(&resources);
+    assert_eq!(
+        (row.state.as_str(), row.tone),
+        ("Stopping…", StatusTone::Info),
+    );
+    let marked = resources.containers.items();
+    assert!(actions::targets(ContainerOp::Stop, &marked).is_empty());
+    assert!(!actions::container_selection(&marked).can_stop);
+
+    view.apply_all([Change::Containers {
+        scope: Scope::Ids(vec!["1".to_owned()]),
+        items: vec![running.clone()],
+    }]);
+    assert_eq!(
+        resources.containers.row_data(0).unwrap().state,
+        "Stopping…",
+        "a refresh with the same state keeps the transition",
+    );
+
+    view.apply_all([Change::ContainerState {
+        id: "1".to_owned(),
+        state: ContainerState::Exited,
+    }]);
+    assert_eq!(resources.containers.row_data(0).unwrap().state, "Exited");
+
+    view.apply_all([Change::Containers {
+        scope: Scope::All,
+        items: vec![running],
+    }]);
+    stopping(&resources);
+    view.apply_all([Change::Transition {
+        ids: vec!["1".to_owned()],
+        transition: None,
+    }]);
+    let row = resources.containers.row_data(0).unwrap();
+    assert_eq!(row.state, "Running", "a failed stop clears the transition");
+    assert!(actions::container_selection(&resources.containers.items()).can_stop);
 }

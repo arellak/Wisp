@@ -218,6 +218,7 @@ fn following_a_chatty_container_keeps_memory_bounded() {
                 ports: Vec::new(),
                 compose: None,
                 volumes: Vec::new(),
+                transition: None,
             }],
             ..Snapshot::default()
         }))]),

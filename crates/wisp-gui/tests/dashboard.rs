@@ -132,6 +132,7 @@ fn container(i: u16, state: ContainerState, project: Option<&str>) -> Container 
             config_files: None,
             working_dir: None,
         }),
+        transition: None,
     }
 }
 

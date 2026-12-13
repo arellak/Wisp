@@ -234,6 +234,7 @@ fn container(summary: ContainerSummary) -> Option<Container> {
             .filter(|mount| mount.typ.as_deref() == Some("volume"))
             .filter_map(|mount| mount.name)
             .collect(),
+        transition: None,
     })
 }
 

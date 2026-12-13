@@ -51,6 +51,7 @@ fn member(
             working_dir: Some(dir.to_owned()),
         }),
         volumes: Vec::new(),
+        transition: None,
     }
 }
 

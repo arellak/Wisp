@@ -161,6 +161,7 @@ mod tests {
                 config_files: None,
                 working_dir: None,
             }),
+            transition: None,
         }
     }
 

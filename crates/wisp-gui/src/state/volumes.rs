@@ -435,6 +435,7 @@ mod tests {
             ports: Vec::new(),
             compose: None,
             volumes: vec!["data".to_owned()],
+            transition: None,
         };
         let users = users_of(std::slice::from_ref(&user), "data");
         let sections = detail_sections(
