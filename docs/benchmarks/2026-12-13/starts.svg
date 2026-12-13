@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="430" viewBox="0 0 1000 430" font-family="Segoe UI,Arial,sans-serif"><title>Time to the first successful docker ps with WSL already running</title><rect width="1000" height="430" fill="#f8fafc" rx="14"/>
+<text x="32" y="42" text-anchor="start" font-size="25" font-weight="700" fill="#183041">Time to the first successful docker ps with WSL already running</text>
+<text x="32" y="72" text-anchor="start" font-size="17" font-weight="400" fill="#496275">Seconds from launch  /  Each dot is one test  /  Vertical marks show Wisp medians</text>
+<line x1="240" y1="106" x2="240" y2="354" stroke="#d9e3eb" stroke-width="1"/>
+<text x="240" y="383" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">0 s</text>
+<line x1="370" y1="106" x2="370" y2="354" stroke="#d9e3eb" stroke-width="1"/>
+<text x="370" y="383" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">5 s</text>
+<line x1="500" y1="106" x2="500" y2="354" stroke="#d9e3eb" stroke-width="1"/>
+<text x="500" y="383" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">10 s</text>
+<line x1="630" y1="106" x2="630" y2="354" stroke="#d9e3eb" stroke-width="1"/>
+<text x="630" y="383" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">15 s</text>
+<line x1="760" y1="106" x2="760" y2="354" stroke="#d9e3eb" stroke-width="1"/>
+<text x="760" y="383" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">20 s</text>
+<line x1="890" y1="106" x2="890" y2="354" stroke="#d9e3eb" stroke-width="1"/>
+<text x="890" y="383" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">25 s</text>
+<text x="30" y="130" text-anchor="start" font-size="16" font-weight="600" fill="#183041">Wisp · C · resident</text>
+<line x1="278.84288200000003" y1="124" x2="302.34995" y2="124" stroke="#057866" stroke-width="2"/>
+<circle cx="278.84288200000003" cy="108" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="292.060346" cy="132" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="294.196844" cy="116" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="294.326584" cy="140" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="296.216134" cy="124" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="296.60395" cy="108" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="297.382702" cy="132" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="297.651178" cy="116" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="298.353152" cy="140" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<circle cx="302.34995" cy="124" r="4.7" fill="#057866" stroke="white" stroke-width="1.5"/>
+<line x1="296.410042" y1="102" x2="296.410042" y2="146" stroke="#183041" stroke-width="2.4"/>
+<text x="966" y="130" text-anchor="end" font-size="17" font-weight="700" fill="#057866">2.17 s</text>
+<text x="30" y="184" text-anchor="start" font-size="16" font-weight="600" fill="#183041">Wisp · C · new daemon</text>
+<line x1="335.23017400000003" y1="178" x2="369.771564" y2="178" stroke="#2461ac" stroke-width="2"/>
+<circle cx="335.23017400000003" cy="162" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="347.38689" cy="186" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="350.11403" cy="170" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="351.712432" cy="194" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="351.955324" cy="178" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="355.38007" cy="162" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="356.98141" cy="186" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="359.81442200000004" cy="170" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="363.49467" cy="194" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="369.771564" cy="178" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<line x1="353.667697" y1="156" x2="353.667697" y2="200" stroke="#183041" stroke-width="2.4"/>
+<text x="966" y="184" text-anchor="end" font-size="17" font-weight="700" fill="#2461ac">4.37 s</text>
+<text x="30" y="238" text-anchor="start" font-size="16" font-weight="600" fill="#183041">Wisp · G · new, repeat</text>
+<line x1="364.03731600000003" y1="232" x2="575.416614" y2="232" stroke="#2461ac" stroke-width="2"/>
+<circle cx="364.03731600000003" cy="216" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="371.45405" cy="240" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="516.14236" cy="224" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="520.583992" cy="248" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="575.416614" cy="232" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<line x1="516.14236" y1="210" x2="516.14236" y2="254" stroke="#183041" stroke-width="2.4"/>
+<text x="966" y="238" text-anchor="end" font-size="17" font-weight="700" fill="#2461ac">10.62 s</text>
+<text x="30" y="292" text-anchor="start" font-size="16" font-weight="600" fill="#183041">Wisp · G · new, initial</text>
+<line x1="363.993558" y1="286" x2="885.85794" y2="286" stroke="#2461ac" stroke-width="2"/>
+<circle cx="363.993558" cy="270" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="376.198192" cy="294" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="383.17113200000006" cy="278" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="386.589898" cy="302" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="418.286784" cy="286" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="527.019564" cy="270" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="532.242782" cy="294" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="543.9225799999999" cy="278" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="563.9388879999999" cy="302" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<circle cx="885.85794" cy="286" r="4.7" fill="#2461ac" stroke="white" stroke-width="1.5"/>
+<line x1="472.653174" y1="264" x2="472.653174" y2="308" stroke="#183041" stroke-width="2.4"/>
+<text x="966" y="292" text-anchor="end" font-size="17" font-weight="700" fill="#2461ac">8.95 s</text>
+<text x="30" y="346" text-anchor="start" font-size="16" font-weight="600" fill="#183041">Docker Desktop</text>
+<line x1="515.107248" y1="340" x2="592.323686" y2="340" stroke="#ae4819" stroke-width="2"/>
+<circle cx="515.107248" cy="340" r="4.7" fill="#ae4819" stroke="white" stroke-width="1.5"/>
+<circle cx="592.323686" cy="340" r="4.7" fill="#ae4819" stroke="white" stroke-width="1.5"/>
+<text x="515.107248" y="325" text-anchor="middle" font-size="15" font-weight="600" fill="#ae4819">10.58 s</text>
+<text x="592.323686" y="325" text-anchor="middle" font-size="15" font-weight="600" fill="#ae4819">13.55 s</text>
+<text x="30" y="411" text-anchor="start" font-size="15" font-weight="400" fill="#496275">Desktop reported active containers on launch 2. Wisp used empty test engines. Test conditions differed.</text>
+</svg>

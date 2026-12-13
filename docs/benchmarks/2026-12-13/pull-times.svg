@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="396" viewBox="0 0 1000 396" font-family="Segoe UI,Arial,sans-serif"><title>A local copy still takes about 1.2 seconds to check</title><rect width="1000" height="396" fill="#f8fafc" rx="14"/>
+<text x="32" y="42" text-anchor="start" font-size="25" font-weight="700" fill="#183041">A local copy still takes about 1.2 seconds to check</text>
+<text x="32" y="72" text-anchor="start" font-size="17" font-weight="400" fill="#496275">Docker Hub  /  Seconds to successful pull  /  Median of five, with the full observed range</text>
+<line x1="235" y1="108" x2="235" y2="350" stroke="#d9e3eb" stroke-width="1"/>
+<text x="235" y="377" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">0</text>
+<line x1="363" y1="108" x2="363" y2="350" stroke="#d9e3eb" stroke-width="1"/>
+<text x="363" y="377" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">2</text>
+<line x1="491" y1="108" x2="491" y2="350" stroke="#d9e3eb" stroke-width="1"/>
+<text x="491" y="377" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">4</text>
+<line x1="619" y1="108" x2="619" y2="350" stroke="#d9e3eb" stroke-width="1"/>
+<text x="619" y="377" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">6</text>
+<line x1="747" y1="108" x2="747" y2="350" stroke="#d9e3eb" stroke-width="1"/>
+<text x="747" y="377" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">8</text>
+<line x1="875" y1="108" x2="875" y2="350" stroke="#d9e3eb" stroke-width="1"/>
+<text x="875" y="377" text-anchor="middle" font-size="16" font-weight="400" fill="#496275">10</text>
+<text x="32" y="135" text-anchor="start" font-size="17" font-weight="650" fill="#2461ac">alpine:3.22</text>
+<line x1="235" y1="129" x2="439.57446400000003" y2="129" stroke="#2461ac" stroke-width="13"/>
+<line x1="434.831552" y1="129" x2="458.513408" y2="129" stroke="#183041" stroke-width="2"/>
+<line x1="434.831552" y1="124" x2="434.831552" y2="134" stroke="#183041" stroke-width="2"/>
+<line x1="458.513408" y1="124" x2="458.513408" y2="134" stroke="#183041" stroke-width="2"/>
+<text x="960" y="135" text-anchor="end" font-size="17" font-weight="650" fill="#2461ac">3.20 s</text>
+<text x="32" y="167" text-anchor="start" font-size="17" font-weight="450" fill="#057866">Already local</text>
+<line x1="235" y1="161" x2="311.318976" y2="161" stroke="#057866" stroke-width="13"/>
+<line x1="305.577088" y1="161" x2="315.917824" y2="161" stroke="#183041" stroke-width="2"/>
+<line x1="305.577088" y1="156" x2="305.577088" y2="166" stroke="#183041" stroke-width="2"/>
+<line x1="315.917824" y1="156" x2="315.917824" y2="166" stroke="#183041" stroke-width="2"/>
+<text x="960" y="167" text-anchor="end" font-size="17" font-weight="650" fill="#057866">1.19 s</text>
+<text x="32" y="222" text-anchor="start" font-size="17" font-weight="650" fill="#2461ac">redis:7-alpine</text>
+<line x1="235" y1="216" x2="610.76608" y2="216" stroke="#2461ac" stroke-width="13"/>
+<line x1="573.2958080000001" y1="216" x2="681.848512" y2="216" stroke="#183041" stroke-width="2"/>
+<line x1="573.2958080000001" y1="211" x2="573.2958080000001" y2="221" stroke="#183041" stroke-width="2"/>
+<line x1="681.848512" y1="211" x2="681.848512" y2="221" stroke="#183041" stroke-width="2"/>
+<text x="960" y="222" text-anchor="end" font-size="17" font-weight="650" fill="#2461ac">5.87 s</text>
+<text x="32" y="254" text-anchor="start" font-size="17" font-weight="450" fill="#057866">Already local</text>
+<line x1="235" y1="248" x2="311.47488" y2="248" stroke="#057866" stroke-width="13"/>
+<line x1="308.400256" y1="248" x2="313.407808" y2="248" stroke="#183041" stroke-width="2"/>
+<line x1="308.400256" y1="243" x2="308.400256" y2="253" stroke="#183041" stroke-width="2"/>
+<line x1="313.407808" y1="243" x2="313.407808" y2="253" stroke="#183041" stroke-width="2"/>
+<text x="960" y="254" text-anchor="end" font-size="17" font-weight="650" fill="#057866">1.19 s</text>
+<text x="32" y="309" text-anchor="start" font-size="17" font-weight="650" fill="#2461ac">nginx:alpine</text>
+<line x1="235" y1="303" x2="808.55008" y2="303" stroke="#2461ac" stroke-width="13"/>
+<line x1="754.675776" y1="303" x2="838.841408" y2="303" stroke="#183041" stroke-width="2"/>
+<line x1="754.675776" y1="298" x2="754.675776" y2="308" stroke="#183041" stroke-width="2"/>
+<line x1="838.841408" y1="298" x2="838.841408" y2="308" stroke="#183041" stroke-width="2"/>
+<text x="960" y="309" text-anchor="end" font-size="17" font-weight="650" fill="#2461ac">8.96 s</text>
+<text x="32" y="341" text-anchor="start" font-size="17" font-weight="450" fill="#057866">Already local</text>
+<line x1="235" y1="335" x2="308.950144" y2="335" stroke="#057866" stroke-width="13"/>
+<line x1="304.801536" y1="335" x2="310.398976" y2="335" stroke="#183041" stroke-width="2"/>
+<line x1="304.801536" y1="330" x2="304.801536" y2="340" stroke="#183041" stroke-width="2"/>
+<line x1="310.398976" y1="330" x2="310.398976" y2="340" stroke="#183041" stroke-width="2"/>
+<text x="960" y="341" text-anchor="end" font-size="17" font-weight="650" fill="#057866">1.16 s</text>
+</svg>

@@ -6,6 +6,8 @@ On 2026-12-12 we measured three runs per scenario on the same PC, with Wisp and 
 
 The [running commands](#commands-with-the-engine-running), [startup experiments](#startup-experiments-with-the-installed-msi) and [isolated WSL memory](#wsl-memory-with-no-other-distribution) sections report additional measurements from the installed MSI. Each section gives its own sample count.
 
+The [13 December 2026 suite](benchmarks/2026-12-13/README.md) measured the installed 0.1.0 MSI again: daemon, GUI and engine start times on two drives, memory and CPU with running containers, live Docker Hub pulls, BuildKit builds, memory recovery after a 1 GiB build and idle shutdown, with all raw CSV files.
+
 ## Results against the ADR-009 budgets
 
 Medians of three runs. ✅ means within budget and ❌ means the target was missed. “Not measured” means the benchmark collected no timing or memory figure. “N/A” means the Wisp-specific operation does not apply to Docker Desktop.
