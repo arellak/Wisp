@@ -48,6 +48,10 @@ on failure or Ctrl+C. Cleanup errors report the exact name and path. Never unreg
 another run's distro. Record the integration step time separately from compilation and
 the local checks. Native interactive terminal verification is tracked in GH-89.
 
+Reference run on 13 December 2026, Windows 11 x64 in NAT mode with a fresh distro: the
+integration step took 132 s, install and first start 17.6 s, the start after the upgrade
+2.4 s and the 512 MiB save and load 12.9 s and 6.5 s. No `wisp-test-*` distro was left.
+
 ## Offline bind, exec and terminal checks
 
 Use a trusted Linux root filesystem tar (optionally gzip compressed) for the
