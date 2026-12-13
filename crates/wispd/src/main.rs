@@ -289,6 +289,21 @@ fn login_start_wanted(paths: &Paths, args: &Args) -> bool {
 /// install in `%LOCALAPPDATA%\Wisp\bin`, never a development or test build.
 fn update_releases(paths: &Paths, args: &Args) -> Result<Arc<dyn wisp_update::Releases>, String> {
     let custom_home = std::env::var_os("WISP_HOME").is_some_and(|home| !home.is_empty());
+    let exe = std::env::current_exe().ok();
+    updates_allowed(custom_home, args, exe.as_deref(), &paths.bin_dir())?;
+    if !cfg!(windows) {
+        return Err("updates install an MSI and need Windows".to_owned());
+    }
+    let key = wisp_update::UpdateKey::embedded().map_err(|e| e.to_string())?;
+    Ok(Arc::new(wisp_update::GithubReleases::new(key)))
+}
+
+fn updates_allowed(
+    custom_home: bool,
+    args: &Args,
+    exe: Option<&std::path::Path>,
+    bin_dir: &std::path::Path,
+) -> Result<(), String> {
     if custom_home
         || args.endpoint.is_some()
         || args.distro.is_some()
@@ -297,22 +312,60 @@ fn update_releases(paths: &Paths, args: &Args) -> Result<Arc<dyn wisp_update::Re
     {
         return Err("updates are off for a test instance".to_owned());
     }
-    if !cfg!(windows) {
-        return Err("updates install an MSI and need Windows".to_owned());
-    }
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(ToOwned::to_owned))
+    let exe_dir = exe
+        .and_then(|exe| exe.parent())
         .and_then(|dir| std::fs::canonicalize(dir).ok());
-    let installed = std::fs::canonicalize(paths.bin_dir()).ok();
+    let installed = std::fs::canonicalize(bin_dir).ok();
     if exe_dir.is_none() || exe_dir != installed {
         return Err(format!(
             "this wispd does not run from the installed location {}",
-            paths.bin_dir().display(),
+            bin_dir.display(),
         ));
     }
-    let key = wisp_update::UpdateKey::embedded().map_err(|e| e.to_string())?;
-    Ok(Arc::new(wisp_update::GithubReleases::new(key)))
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_installed_wispd_of_a_normal_instance_may_update() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("Wisp").join("bin");
+    let moved = root.path().join("Downloads");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&moved).unwrap();
+    let normal = Args::parse_from(["wispd"]);
+    let installed = bin.join("wispd.exe");
+    assert_eq!(
+        updates_allowed(false, &normal, Some(&installed), &bin),
+        Ok(()),
+    );
+    let dotted = bin.join("..").join("bin").join("wispd.exe");
+    assert_eq!(updates_allowed(false, &normal, Some(&dotted), &bin), Ok(()));
+
+    let moved_error = updates_allowed(false, &normal, Some(&moved.join("wispd.exe")), &bin);
+    assert!(moved_error.unwrap_err().contains("installed location"));
+    assert!(updates_allowed(false, &normal, None, &bin).is_err());
+    let missing = root.path().join("gone");
+    assert!(updates_allowed(false, &normal, Some(&missing.join("wispd.exe")), &missing).is_err());
+
+    let test_error = "updates are off for a test instance";
+    assert_eq!(
+        updates_allowed(true, &normal, Some(&installed), &bin).unwrap_err(),
+        test_error,
+    );
+    for flags in [
+        ["--endpoint", "wisp-test-update"],
+        ["--docker-pipe", "wisp-test-update"],
+        ["--distro", "wisp-test-update"],
+        ["--distro-bundle", "wisp-test-update.tar.gz"],
+    ] {
+        let args = Args::parse_from(["wispd", flags[0], flags[1]]);
+        assert_eq!(
+            updates_allowed(false, &args, Some(&installed), &bin).unwrap_err(),
+            test_error,
+            "{flags:?}",
+        );
+    }
 }
 
 /// The choices of the options page, read again so a downgrade's reinstall keeps them.

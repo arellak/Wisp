@@ -203,6 +203,17 @@ starts a disposable online engine that publishes `ollama/ollama:0.40.22` (overri
 `WISP_TEST_OLLAMA_IMAGE`) on Windows loopback. The test downloads `smollm:135m` (about
 90 MB), runs a CPU-only prompt, unloads the model and removes it.
 
+## Migration and diagnostics secrets
+
+For GH-77, `python -I tests/integration/secrets_check.py` starts a source and a target
+engine (`wisp-test-secsrc-*`, `wisp-test-secdst-*`) and plants random synthetic secrets on
+the source and in a temporary `DOCKER_CONFIG`. Docker Desktop's settings and `daemon.json`
+are passed as files, so nothing of yours is read. It previews, copies, kills one copy
+mid-volume, resumes it, runs a failing source and `wisp diag`, then scans every output,
+both wispd logs, the target's Wisp files and the diagnostics zip. Needs `cargo build -p
+wispd -p wisp-cli` and `cargo xtask build-distro`, network access for `busybox:1.37`, and
+about 1 GB of free memory per engine. Both distros are unregistered on exit.
+
 ## Move a stopped engine and upgrade it
 
 Build the current CLI with `cargo build -p wisp-cli`. Set `WISP_TEST_MOVE_CLI` to

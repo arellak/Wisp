@@ -48,6 +48,22 @@ CycloneDX application digest. All 11 staged file hashes matched the inventory. T
 compares the staging directory and existing artifacts only. Repeat against a fresh
 administrative extraction of the final MSI.
 
+## Development candidate checks on 13 December 2026
+
+Claude ran these on Windows 11 x64 against the x64 MSI built from the clean tree at
+`c266aa3` (SHA256 `f6265f6a8b5191dc5e6d52efba045a403da07e8b6b9b03cdb4ea4c77616a0c2f`). The
+update key is still the placeholder, so this is not the release candidate. Repeat the
+inventory and migration checks on it.
+
+| Check | Result |
+| --- | --- |
+| Inventory | A fresh `msiexec /a` extraction has the same 12 files as `Wisp-0.1.0-x64.cdx.json`, every SHA256 equal. The top-level digest equals the MSI. Compose, Buildx and wincred equal their pins in `cli/versions.toml`; `docker.exe` equals the member of the pinned `docker-cli_29.10.2.zip`. |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` with advisory data fetched the same day. |
+| Methods | Each of the 22 methods has a daemon or wire test. Added `the_version_is_this_wispd_s_own`, `disk_methods_need_the_wsl_engine_and_leave_it_alone` and `update_methods_need_the_update_service` (now all four update methods). Service-level tests cover disk and update behaviour (`crates/wispd/src/disk/tests.rs`, `crates/wispd/src/update/tests.rs`). |
+| Update refusal | `only_the_installed_wispd_of_a_normal_instance_may_update` covers a custom `WISP_HOME`, each test-instance flag, a moved or missing exe and a path that only differs by `..`. |
+| Pipes, same account | `control_and_docker_pipes_remain_private_across_accepts` asserts owner and protected DACL for the current user on both pipes. `an_occupied_optional_pipe_keeps_its_original_server` and `a_zero_byte_message_is_eof_and_a_second_server_is_refused` cover collisions. wispd binds `docker_engine` once at startup, so it never takes the name over later. The second-account check remains. |
+| Migration and diagnostics | [`secrets_check.py`](../tests/integration/README.md#migration-and-diagnostics-secrets) plants random synthetic secrets in a container's environment, a volume file, a registry login, a client proxy and a Docker Desktop proxy. It runs a preview, a JSON preview, a copy killed mid-volume, its resume, a missing source and `wisp diag`. No secret appeared in any CLI output, either wispd log, the migration state or the diagnostics zip. The migrated proxy is kept, as intended, in the target's `config.toml` only, and the bundle's copy is redacted. The check found [GH-279](https://github.com/arellak/Wisp/issues/279), fixed in `57240ab`. |
+
 ## Evidence and remaining checks
 
 | Area | Evidence in the tree | Required before sign-off |

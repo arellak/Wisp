@@ -328,7 +328,7 @@ mod tests {
     use std::{sync::Mutex, time::Duration};
 
     use wisp_core::{ErrorCode, HasErrorCode};
-    use wisp_ipc::{GuiPage, ShowGui, Topic};
+    use wisp_ipc::{DowngradeUpdate, GuiPage, InstallUpdate, ShowGui, Topic, VersionInfo};
     use wisp_platform::{
         engine::{AgentControl, RequestFuture, Transport},
         wsl::WslError,
@@ -838,9 +838,50 @@ mod tests {
     async fn update_methods_need_the_update_service() {
         let dir = tempfile::tempdir().unwrap();
         let (daemon, _) = daemon(&dir, StubEngine::new(false));
-        let err = daemon.handle(Method::GetUpdate).await.unwrap_err();
-        assert_eq!(err.code, ErrorCode::NotImplemented);
-        assert!(err.message.contains("get_update"));
+        for method in [
+            Method::GetUpdate,
+            Method::CheckUpdate,
+            Method::InstallUpdate(InstallUpdate {
+                version: "9.0.0".to_owned(),
+                stop_containers: true,
+            }),
+            Method::DowngradeUpdate(DowngradeUpdate {
+                version: "0.0.1".to_owned(),
+            }),
+        ] {
+            let name = method.name();
+            let err = daemon.handle(method).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::NotImplemented);
+            assert!(err.message.contains(name), "{}", err.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn disk_methods_need_the_wsl_engine_and_leave_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        for method in [
+            Method::DiskUsage,
+            Method::DiskTrim,
+            Method::DiskCompact(None),
+        ] {
+            let name = method.name();
+            let err = daemon.handle(method).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::NotImplemented);
+            assert!(err.message.contains(name), "{}", err.message);
+        }
+        assert_eq!(engine.state(), EngineState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn the_version_is_this_wispd_s_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _) = daemon(&dir, StubEngine::new(false));
+        assert_eq!(
+            daemon.handle(Method::GetVersion).await.unwrap(),
+            Reply::Version(VersionInfo::current()),
+        );
     }
 
     #[tokio::test]
