@@ -17,6 +17,10 @@ pub enum ApiError {
     StreamEnded,
     #[error("The destination volume already exists or changed. Choose a new name.")]
     VolumeConflict,
+    #[error(
+        "The volume changed during setup. Refresh the volume list and check the selection before retrying."
+    )]
+    VolumeChanged,
     #[error("cannot encode the engine's answer: {0}")]
     Json(#[from] serde_json::Error),
     #[error("cannot {action} {}: {source}", path.display())]
