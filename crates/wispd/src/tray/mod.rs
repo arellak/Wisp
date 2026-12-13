@@ -6,7 +6,10 @@ mod icon;
 mod notices;
 mod view;
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tokio::{
     sync::{
@@ -40,6 +43,8 @@ pub use view::{Action, IconKind};
 
 const QUIT_TITLE: &str = "Quit Wisp";
 const QUIT_TEXT: &str = "Quitting Wisp stops the engine and all running containers.";
+/// Time for the `quit` event to reach the Wisp app before the IPC server closes.
+const QUIT_GRACE: Duration = Duration::from_millis(300);
 
 pub trait TrayShell: Send + 'static {
     fn icon_size(&self) -> u32;
@@ -347,11 +352,19 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
 
     fn quit(&self) {
         let shutdown = self.shutdown.clone();
+        let gui = self.gui.clone();
         if !matches!(
             self.engine.state(),
             EngineState::Running | EngineState::Starting,
         ) {
-            shutdown.notify_one();
+            if gui.quit() {
+                tokio::spawn(async move {
+                    tokio::time::sleep(QUIT_GRACE).await;
+                    shutdown.notify_one();
+                });
+            } else {
+                shutdown.notify_one();
+            }
             return;
         }
         let confirm = self.confirm;
@@ -359,6 +372,9 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             .name("wispd-quit".to_owned())
             .spawn(move || {
                 if confirm(QUIT_TITLE, QUIT_TEXT) {
+                    if gui.quit() {
+                        std::thread::sleep(QUIT_GRACE);
+                    }
                     shutdown.notify_one();
                 } else {
                     info!("quit cancelled");

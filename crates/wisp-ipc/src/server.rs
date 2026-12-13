@@ -46,6 +46,7 @@ pub struct EventBus {
     show_gui: broadcast::Sender<Event>,
     metrics: broadcast::Sender<Event>,
     update: broadcast::Sender<Event>,
+    quit: broadcast::Sender<Event>,
     subscribed: Arc<Notify>,
 }
 
@@ -58,6 +59,7 @@ impl EventBus {
             show_gui: broadcast::channel(EVENT_CAPACITY).0,
             metrics: broadcast::channel(EVENT_CAPACITY).0,
             update: broadcast::channel(EVENT_CAPACITY).0,
+            quit: broadcast::channel(EVENT_CAPACITY).0,
             subscribed: Arc::new(Notify::new()),
         }
     }
@@ -97,6 +99,7 @@ impl EventBus {
             Topic::ShowGui => &self.show_gui,
             Topic::Metrics => &self.metrics,
             Topic::Update => &self.update,
+            Topic::Quit => &self.quit,
         }
     }
 }

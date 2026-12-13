@@ -60,7 +60,7 @@ The client's first message is `hello`. The server answers `hello_ack`, or an `er
 {"type":"hello_ack","protocol_version":{"major":1,"minor":10},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.10. Version 1.10 adds `set_config_with_telemetry` for explicit changes to the performance reporting preference. Version 1.9 adds optional `reboot_required` to `UpdateState`. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.11. Version 1.11 adds the topic `quit`. Version 1.10 adds `set_config_with_telemetry` for explicit changes to the performance reporting preference. Version 1.9 adds optional `reboot_required` to `UpdateState`. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -115,7 +115,7 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `set_config_with_telemetry` | `Config` | `"ok"` after the same validation and save. Requires an explicit `general.telemetry` boolean. Only use when the user changes that preference. |
 | `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
 | `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":10}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":11}}}` |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
@@ -189,6 +189,7 @@ Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEO
 | `show_gui` | `{"page": GuiPage}`, `page` optional; only wisp-gui subscribes. Since 1.2. |
 | `metrics` | `MetricsSample`, every 2 s while at least one client subscribes; see [Resource metrics](#resource-metrics). Since 1.3. |
 | `update` | `UpdateState`, on every change; see [Updates](#updates). Since 1.7. |
+| `quit` | no payload; sent when the user quits Wisp from the tray, shortly before wispd exits. wisp-gui closes. Since 1.11. |
 
 `EngineState` is `{"status": ...}` with status `not_installed`, `stopped`, `starting`, `running`, `stopping` or `failed`; `failed` adds `code` and `message`:
 

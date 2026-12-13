@@ -15,7 +15,7 @@ pub type RequestId = u64;
 
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 10,
+    minor: 11,
 };
 /// The first version whose `disk_compact` takes [`CompactParams`].
 pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
@@ -29,6 +29,11 @@ pub const REBOOT_NOTICE_VERSION: ProtocolVersion = ProtocolVersion { major: 1, m
 pub const TELEMETRY_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: 10,
+};
+/// The first version with the `quit` topic.
+pub const QUIT_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 11,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -295,6 +300,7 @@ pub enum Topic {
     ShowGui,
     Metrics,
     Update,
+    Quit,
 }
 
 impl Topic {
@@ -306,6 +312,7 @@ impl Topic {
             Self::ShowGui => 2,
             Self::Metrics => 3,
             Self::Update => 7,
+            Self::Quit => 11,
         };
         ProtocolVersion { major: 1, minor }
     }
@@ -322,6 +329,8 @@ pub enum Event {
     /// Collected every 2 s while at least one client subscribes (GH-41).
     Metrics(Box<MetricsSample>),
     Update(Box<UpdateState>),
+    /// The user quit Wisp from the tray: wispd is about to exit, and the app closes too (GH-288).
+    Quit,
 }
 
 impl Event {
@@ -333,6 +342,7 @@ impl Event {
             Self::ShowGui(_) => Topic::ShowGui,
             Self::Metrics(_) => Topic::Metrics,
             Self::Update(_) => Topic::Update,
+            Self::Quit => Topic::Quit,
         }
     }
 }
@@ -905,6 +915,17 @@ mod tests {
     }
 
     #[test]
+    fn quit_event_wire_format() {
+        let event = ServerMessage::Event(Event::Quit);
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json, json!({ "type": "event", "topic": "quit" }));
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(json).unwrap(),
+            event,
+        );
+    }
+
+    #[test]
     fn show_gui_event_wire_format() {
         let event = ServerMessage::Event(Event::ShowGui(ShowGui::page(GuiPage::Settings)));
         let json = serde_json::to_value(&event).unwrap();
@@ -929,7 +950,8 @@ mod tests {
 
     #[test]
     fn the_newest_feature_is_as_new_as_the_protocol() {
-        assert_eq!(TELEMETRY_VERSION, PROTOCOL_VERSION);
+        assert_eq!(QUIT_VERSION, PROTOCOL_VERSION);
+        assert_eq!(Topic::Quit.since(), QUIT_VERSION);
         assert!(REBOOT_NOTICE_VERSION < TELEMETRY_VERSION);
         assert!(LAZY_START_VERSION < REBOOT_NOTICE_VERSION);
         assert!(UPDATE_VERSION < LAZY_START_VERSION);

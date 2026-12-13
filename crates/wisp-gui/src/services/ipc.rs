@@ -174,6 +174,8 @@ pub enum Update {
     Troubleshoot(TroubleshootUpdate),
     /// `None` when wispd is too old to update itself.
     UpdateState(Option<Box<UpdateState>>),
+    /// Wisp was quit from the tray (GH-288).
+    Quit,
 }
 
 impl From<SettingsRequest> for Command {
@@ -302,6 +304,7 @@ async fn session(
     };
     let mut ooms = optional_subscription(&client, Topic::Oom).await;
     let mut show_requests = optional_subscription(&client, Topic::ShowGui).await;
+    let mut quits = optional_subscription(&client, Topic::Quit).await;
     let mut updates = watch_updates(&client, sink).await;
     let mut metrics = if *metrics_wanted {
         watch_metrics(&client, sink).await
@@ -352,6 +355,15 @@ async fn session(
                 Some(Event::ShowGui(request)) => sink(Update::Show(request)),
                 Some(_) => {}
                 None => show_requests = None,
+            },
+            event = next_event(&mut quits) => match event {
+                Some(Event::Quit) => {
+                    info!("Wisp was quit from the tray; the app closes");
+                    sink(Update::Quit);
+                    return SessionEnd::Exit;
+                }
+                Some(_) => {}
+                None => quits = None,
             },
             event = next_event(&mut updates) => match event {
                 Some(Event::Update(state)) => sink(Update::UpdateState(Some(state))),

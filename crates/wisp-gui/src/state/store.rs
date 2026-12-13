@@ -285,6 +285,11 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
         Update::Feed(status) => app.set_resource_feed(feed_row(&status)),
         Update::Resources(changes) => apply_resources(app, changes),
         Update::Show(request) => navigation::show(app, request),
+        Update::Quit => {
+            if let Err(error) = slint::quit_event_loop() {
+                tracing::warn!(error = %error, "cannot close the app after the tray's quit");
+            }
+        }
         Update::Action(update) => apply_action(app, update),
         Update::Detail(update) => detail::apply(app, update),
         Update::Compose(update) => compose::apply(app, update),

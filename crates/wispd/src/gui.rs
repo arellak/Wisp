@@ -70,6 +70,11 @@ pub trait GuiLauncher: Send + Sync + 'static {
 /// What the IPC handler and the tray call; `GuiControl` is the only implementation outside tests.
 pub trait OpenGui: Send + Sync + 'static {
     fn show(&self, request: ShowGui) -> Result<Shown, GuiError>;
+
+    /// Tells running Wisp apps that wispd quits; returns whether one listens (GH-288).
+    fn quit(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +204,10 @@ impl<L: GuiLauncher> GuiControl<L> {
 }
 
 impl<L: GuiLauncher> OpenGui for GuiControl<L> {
+    fn quit(&self) -> bool {
+        self.events.publish(Event::Quit) > 0
+    }
+
     fn show(&self, request: ShowGui) -> Result<Shown, GuiError> {
         if self.events.publish(Event::ShowGui(request)) > 0 {
             debug!(page = ?request.page, "asked the running Wisp app to come to the front");

@@ -230,6 +230,28 @@ async fn follows_engine_state_and_reports_failed_actions() {
     timeout(WAIT, client).await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn a_quit_from_the_tray_closes_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint();
+    let server = serve(&endpoint).await;
+    let (sink, mut updates) = channel_sink();
+    let (_commands, receiver) = unbounded_channel();
+    let client = tokio::spawn(ipc::run(options(endpoint, &dir), receiver, sink));
+    assert_eq!(next_connection(&mut updates).await, Connection::Connecting);
+    next_connection(&mut updates).await;
+
+    timeout(WAIT, server.events.wait_for_subscriber(Topic::Quit))
+        .await
+        .unwrap();
+    assert_eq!(server.events.publish(Event::Quit), 1);
+    while next(&mut updates).await != Update::Quit {}
+    timeout(WAIT, client).await.unwrap().unwrap();
+
+    let _ = server.stop.send(());
+    timeout(WAIT, server.task).await.unwrap().unwrap();
+}
+
 async fn metrics_subscribers(server: &Running, wanted: usize) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while server.events.subscribers(Topic::Metrics) != wanted {

@@ -132,9 +132,10 @@ The tooltip spells the state out. While the engine runs, it also shows the engin
 
 - **Click** the icon to open the Wisp app.
 - **Right-click** for the menu: *Open Wisp*, *Start engine*, *Stop engine*, *Restart engine*, *Pause idle shutdown for 1 h* (or *Resume idle shutdown*), *Troubleshoot* and *Quit Wisp*.
-- *Quit Wisp* stops the engine and wispd, like `wisp shutdown`. It asks first while the engine runs.
+- *Quit Wisp* stops the engine and wispd, like `wisp shutdown`, and closes the Wisp window. It asks first while the engine runs.
+- While the engine runs, *Containers* lists the running containers, each with *Open logs*, *Restart* and *Stop*. The list follows the engine's container events.
 
-The tray shows **Starting Wisp engine…** if a Docker request triggers a start that takes more than one second. A start lasting at least 20 seconds also gets a completion notice. Wisp also reports engine failures, containers running out of memory and Docker Desktop's backend running. Turn notifications off with `wisp config set general.notifications false`.
+The tray shows **Starting Wisp engine…** if a Docker request triggers a start that takes more than one second. A start lasting at least 20 seconds also gets a completion notice, and so does a start, stop or restart chosen in the tray menu. Wisp also reports engine failures, containers running out of memory and Docker Desktop's backend running. Turn notifications off with `wisp config set general.notifications false`.
 
 ## The Wisp app
 
