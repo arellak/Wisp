@@ -41,14 +41,25 @@ pub fn guest_network(route: &str, fib_trie: &str) -> GuestNetwork {
     else {
         return GuestNetwork::default();
     };
-    let subnets: Vec<&Route> = routes
-        .iter()
-        .filter(|route| route.iface == default.iface && !route.is_default())
-        .collect();
-    let addresses = local_addresses(fib_trie)
-        .into_iter()
-        .filter(|address| subnets.iter().any(|subnet| subnet.contains(*address)))
-        .collect();
+    let mut uplinks: Vec<&Route> = routes.iter().filter(|route| route.is_default()).collect();
+    uplinks.sort_by_key(|route| route.metric);
+    let local = local_addresses(fib_trie);
+    let mut addresses: Vec<Ipv4Addr> = Vec::new();
+    // In mirrored mode a VPN can own the lowest-metric default route with a /32 address
+    // outside any subnet; the LAN interface behind it still carries a host address (GH-280).
+    for uplink in uplinks {
+        let subnets: Vec<&Route> = routes
+            .iter()
+            .filter(|route| route.iface == uplink.iface && !route.is_default())
+            .collect();
+        for address in &local {
+            if subnets.iter().any(|subnet| subnet.contains(*address))
+                && !addresses.contains(address)
+            {
+                addresses.push(*address);
+            }
+        }
+    }
     GuestNetwork {
         default_gateway: Some(default.gateway),
         addresses,
@@ -186,7 +197,32 @@ eth0\t00D0A8C0\t00000000\t0001\t0\t0\t5\t00F0FFFF\t0\t0\t0
             network.default_gateway,
             Some(Ipv4Addr::new(192, 168, 208, 1)),
         );
-        assert_eq!(network.addresses, [Ipv4Addr::new(192, 168, 214, 170)]);
+        assert_eq!(
+            network.addresses,
+            [
+                Ipv4Addr::new(192, 168, 214, 170),
+                Ipv4Addr::new(192, 168, 1, 40),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_vpn_route_first_still_reports_the_lan_address_behind_it() {
+        let route = "\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+eth0\t00000000\t0100400A\t0003\t0\t0\t1\t00000000\t0\t0\t0
+eth0\t0100400A\t0100400A\t0007\t0\t0\t1\tFFFFFFFF\t0\t0\t0
+eth1\t00000000\t0102A8C0\t0003\t0\t0\t35\t00000000\t0\t0\t0
+eth1\t0002A8C0\t00000000\t0001\t0\t0\t291\t00FFFFFF\t0\t0\t0
+eth4\t16004064\t00000000\t0005\t0\t0\t5\tFFFFFFFF\t0\t0\t0
+docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+";
+        let fib = "\
+|-- 10.141.83.132\n   /32 host LOCAL\n|-- 192.168.2.32\n   /32 host LOCAL\n\
+|-- 100.64.0.120\n   /32 host LOCAL\n|-- 172.17.0.1\n   /32 host LOCAL\n";
+        let network = guest_network(route, fib);
+        assert_eq!(network.default_gateway, Some(Ipv4Addr::new(10, 64, 0, 1)));
+        assert_eq!(network.addresses, [Ipv4Addr::new(192, 168, 2, 32)]);
     }
 
     #[test]
