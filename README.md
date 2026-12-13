@@ -1,5 +1,13 @@
 # Wisp
 
+[![Discord](https://img.shields.io/discord/1581506880310616159?logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/v872TWPH2G)
+[![GitHub stars](https://img.shields.io/github/stars/arellak/Wisp?logo=github&label=Stars)](https://github.com/arellak/Wisp/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/arellak/Wisp/total?logo=windows&label=Downloads)](https://github.com/arellak/Wisp/releases)
+[![Views](https://visitor-badge.laobi.icu/badge?page_id=arellak.Wisp&left_text=Views)](https://github.com/arellak/Wisp)
+[![Commit activity](https://img.shields.io/github/commit-activity/m/arellak/Wisp?label=Commits)](https://github.com/arellak/Wisp/commits/main)
+[![Open issues](https://img.shields.io/github/issues/arellak/Wisp?label=Issues)](https://github.com/arellak/Wisp/issues)
+[![License](https://img.shields.io/github/license/arellak/Wisp?label=License)](LICENSE)
+
 > [!WARNING]
 > **Work in progress (WIP). Use Wisp at your own discretion and risk.**
 > Wisp has no stable release yet. Development builds may break, change settings or cause data loss. Use a disposable test environment and keep production workloads elsewhere.
