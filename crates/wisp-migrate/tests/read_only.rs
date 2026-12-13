@@ -1218,3 +1218,41 @@ async fn a_container_whose_source_tag_moved_is_not_recreated_from_the_new_image(
         ItemStatus::Done,
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_left_by_an_interrupted_run_is_neither_recreated_nor_a_volume_user() {
+    let mut source = source_state();
+    source.images = vec![FakeImage::new('1', &["nginx:1.27"], 10)];
+    source.volumes = vec![pgdata()];
+    let mut helper = standalone('f', "naughty_kowalevski", json!({"Image": "nginx:1.27"}));
+    helper.labels = [(
+        wisp_migrate::MIGRATION_LABEL.to_owned(),
+        "interrupted-run".to_owned(),
+    )]
+    .into();
+    helper.mounts = vec![support::FakeMount {
+        volume: "pgdata".to_owned(),
+        target: "/source".to_owned(),
+        read_only: true,
+        named: true,
+    }];
+    source.containers = vec![helper];
+    let source = FakeEngine::start(source).await;
+    let target = FakeEngine::start(target_state()).await;
+    let run = Run::new();
+    let all = Selection {
+        containers: Scope::All,
+        in_use: Scope::Nothing,
+        ..Selection::default()
+    };
+    let plan = run.plan(&source, &target, &all).await;
+    assert!(plan.containers.is_empty(), "{:?}", plan.containers);
+    let pgdata = plan
+        .volumes
+        .iter()
+        .find(|v| v.volume.name == "pgdata")
+        .unwrap();
+    assert!(pgdata.used_by.is_empty(), "{:?}", pgdata.used_by);
+    assert_eq!(pgdata.action, VolumeAction::Copy);
+    assert!(pgdata.in_use_by.is_empty(), "{:?}", pgdata.in_use_by);
+}

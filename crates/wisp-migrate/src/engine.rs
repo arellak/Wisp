@@ -307,7 +307,16 @@ fn image(summary: ImageSummary) -> Image {
     }
 }
 
+/// A container labelled as a migration helper is Wisp's own, left by an interrupted run, and
+/// never something to recreate or to count as a volume's user (GH-279).
 fn container(summary: ContainerSummary) -> Option<Container> {
+    if summary
+        .labels
+        .as_ref()
+        .is_some_and(|labels| labels.contains_key(MIGRATION_LABEL))
+    {
+        return None;
+    }
     let id = summary.id?;
     let name = summary.names.iter().flatten().next().map_or_else(
         || id.chars().take(12).collect(),
