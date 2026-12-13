@@ -249,12 +249,7 @@ pub fn command(spec: &RunSpec, docker_pipe: &str) -> String {
             NvidiaGpu::All => "all".into(),
             NvidiaGpu::Index(i) => format!("device={i}"),
         };
-        args.extend([
-            "--runtime".into(),
-            "nvidia".into(),
-            "--gpus".into(),
-            devices,
-        ]);
+        args.extend(["--gpus".into(), devices]);
     }
     args.push(quote(&spec.image));
     args.join(" ")
@@ -282,11 +277,11 @@ mod tests {
         assert_eq!(selected("").unwrap().gpu, None);
         assert_eq!(
             command(&selected("all").unwrap(), "wisp_engine"),
-            "docker --host npipe:////./pipe/wisp_engine run -d --runtime nvidia --gpus all nginx:1.27",
+            "docker --host npipe:////./pipe/wisp_engine run -d --gpus all nginx:1.27",
         );
         assert_eq!(
             command(&selected(" 0 ").unwrap(), "wisp-test-gpu"),
-            "docker --host npipe:////./pipe/wisp-test-gpu run -d --runtime nvidia --gpus device=0 nginx:1.27",
+            "docker --host npipe:////./pipe/wisp-test-gpu run -d --gpus device=0 nginx:1.27",
         );
         for bad in ["-1", "0,1", "4294967296", "--privileged", "a"] {
             assert_eq!(selected(bad), Err(RunFormError::Gpu));

@@ -579,6 +579,19 @@ impl Agent {
             self.cgroup_root.display(),
         ));
         prefetch::spawn(self.logger.clone());
+        match crate::gpu::sync(std::path::Path::new("/")) {
+            Ok(crate::gpu::Outcome::Installed) => self.logger.info(format!(
+                "WSL GPU found; containers can request {}",
+                crate::gpu::DEVICE,
+            )),
+            Ok(crate::gpu::Outcome::Removed) => self
+                .logger
+                .info("no WSL GPU anymore; removed its CDI spec".to_owned()),
+            Ok(crate::gpu::Outcome::NoGpu) => {}
+            Err(e) => self
+                .logger
+                .warn(format!("cannot write the GPU CDI spec: {e}")),
+        }
         let applied = cgroups.apply_limits(limits);
         engine.metrics = Some(MetricsReader::new(cgroups.root()));
         engine.cgroups = Some(cgroups);

@@ -9,6 +9,7 @@ pub mod daemon_apply;
 pub mod daemon_file;
 pub mod data_preamble;
 pub mod forwarding;
+pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod log;

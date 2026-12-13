@@ -28,6 +28,9 @@ Both the runner and the standalone relay use `dist` on x64 and `dist/arm64` on
 - Set `WISP_TEST_PORT_MATRIX` to the actual mode (`nat` or `mirrored`) for the full
   TCP/UDP and IPv4/IPv6 matrix, including wildcard publishes, instead of loopback TCP.
   The matrix requires a matching `wslinfo --networking-mode` result in the test distro.
+- Set `WISP_TEST_GPU=1` on a machine with an NVIDIA GPU and its Windows driver to check
+  [GPU access](../../docs/guide/gpu.md): the discovered CDI device, `nvidia-smi` through
+  `--gpus all` and no `/dev/dxg` without a request. It pulls `ubuntu:24.04`.
 - Set `WISP_TEST_HOST_HTTP_PORT` to an already allowed test port for the additional
   [Windows host HTTP check](../../docs/config.md#hostdockerinternal). The fixture
   records the active mode from the guest's `wslinfo` even on an HTTP-only run.

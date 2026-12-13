@@ -33,7 +33,7 @@ use wisp_core::{
     logging::{self, LevelFilter, LogApp, LogOptions},
 };
 use wisp_engine::{
-    HostNamesRewriter, PathRewriter, RewriterChain,
+    GpuRewriter, HostNamesRewriter, PathRewriter, RewriterChain,
     relay::{EngineUpstream, Relay, Upstream},
 };
 use wisp_ipc::{Client, Endpoint, EventBus, Instance, Listener, PeerInfo, Server, ShowGui, Topic};
@@ -419,6 +419,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
                 Arc::new(PathRewriter::new(host_paths.clone())),
                 Arc::new(bind_gate.create_rewriter(host_paths)),
                 Arc::new(host_names),
+                Arc::new(GpuRewriter),
             ])),
         )
         .with_start_gate(Arc::new(bind_gate)),

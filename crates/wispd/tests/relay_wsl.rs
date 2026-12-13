@@ -858,6 +858,35 @@ async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::Name
     }
 }
 
+/// GH-231: needs an NVIDIA GPU with its Windows driver. `--gpus all` reaches the agent's CDI
+/// device through the relay, and a container without a request gets no GPU.
+fn check_gpu(docker: &Docker) {
+    let devices = docker.run(&["info", "--format", "{{json .DiscoveredDevices}}"]);
+    assert!(
+        devices.contains("nvidia.com/gpu=all"),
+        "no WSL GPU: {devices}",
+    );
+    docker.run(&["pull", "-q", "ubuntu:24.04"]);
+    let listed = docker.run(&[
+        "run",
+        "--rm",
+        "--gpus",
+        "all",
+        "ubuntu:24.04",
+        "/usr/lib/wsl/lib/nvidia-smi",
+        "-L",
+    ]);
+    assert!(
+        listed.starts_with("GPU 0:"),
+        "unexpected nvidia-smi output: {listed}",
+    );
+    docker.run(&["run", "--rm", "ubuntu:24.04", "test", "!", "-e", "/dev/dxg"]);
+    println!(
+        "GPU through --gpus all: {}",
+        listed.lines().next().unwrap_or_default(),
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, dist/bin/docker.exe and network access or an offline fixture"]
 async fn docker_cli_through_the_relay_on_both_transports() {
@@ -1058,6 +1087,9 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         return;
     }
     let docker_ref = &docker;
+    if integration && std::env::var("WISP_TEST_GPU").as_deref() == Ok("1") {
+        tokio::task::block_in_place(|| check_gpu(docker_ref));
+    }
     if integration {
         check_dockerd_continuity(&test_distro, || {
             build_big_image(docker_ref, true);

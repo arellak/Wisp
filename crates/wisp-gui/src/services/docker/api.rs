@@ -8,7 +8,7 @@ use crate::state::resources::{Container, Image, Network, Snapshot, Volume};
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error(
-        "GPU access requires a Linux engine with the NVIDIA container runtime. Clear NVIDIA GPU to run without it. Wisp does not bundle this runtime."
+        "GPU access requires an NVIDIA GPU with its Windows driver for WSL, or a Linux engine with the NVIDIA container runtime. Clear NVIDIA GPU to run without it."
     )]
     NoNvidiaRuntime,
     #[error(transparent)]

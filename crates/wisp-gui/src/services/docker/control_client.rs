@@ -96,7 +96,7 @@ impl DockerControl for BollardApi {
     async fn run(&self, spec: &RunSpec) -> Result<String, ApiError> {
         if spec.gpu.is_some() {
             let info = self.docker.info().await?;
-            if !has_nvidia_runtime(&info) {
+            if !has_nvidia_gpu(&info) {
                 return Err(ApiError::NoNvidiaRuntime);
             }
         }
@@ -165,12 +165,18 @@ fn restart_name(policy: RestartPolicy) -> RestartPolicyNameEnum {
     }
 }
 
-fn has_nvidia_runtime(info: &bollard::models::SystemInfo) -> bool {
-    info.os_type.as_deref() == Some("linux")
-        && info
-            .runtimes
-            .as_ref()
-            .is_some_and(|r| r.contains_key("nvidia"))
+/// The `nvidia` runtime of a configured engine, or the CDI device Wisp's agent describes when
+/// WSL provides an NVIDIA GPU (GH-231).
+fn has_nvidia_gpu(info: &bollard::models::SystemInfo) -> bool {
+    let runtime = info
+        .runtimes
+        .as_ref()
+        .is_some_and(|r| r.contains_key("nvidia"));
+    let cdi = info.discovered_devices.iter().flatten().any(|device| {
+        device.source.as_deref() == Some("cdi")
+            && device.id.as_deref() == Some(wisp_engine::GPU_DEVICE)
+    });
+    info.os_type.as_deref() == Some("linux") && (runtime || cdi)
 }
 
 fn gpu_request(gpu: NvidiaGpu) -> DeviceRequest {
@@ -207,7 +213,6 @@ pub fn create_body(spec: &RunSpec) -> ContainerCreateBody {
         exposed_ports: (!exposed.is_empty()).then_some(exposed),
         volumes: some(&spec.volumes),
         host_config: Some(HostConfig {
-            runtime: spec.gpu.map(|_| "nvidia".into()),
             device_requests: spec.gpu.map(|gpu| vec![gpu_request(gpu)]),
             binds: some(&spec.binds),
             port_bindings: (!bindings.is_empty()).then_some(bindings),
@@ -229,16 +234,27 @@ mod tests {
     use crate::services::docker::control::{PortProtocol, PortSpec};
 
     #[test]
-    fn gpu_needs_an_explicit_request_and_a_linux_runtime() {
+    fn gpu_needs_an_explicit_request_and_a_linux_gpu() {
         let mut info = bollard::models::SystemInfo {
             os_type: Some("linux".into()),
             ..Default::default()
         };
-        assert!(!has_nvidia_runtime(&info));
+        assert!(!has_nvidia_gpu(&info));
         info.runtimes = Some(HashMap::from([("nvidia".into(), Default::default())]));
-        assert!(has_nvidia_runtime(&info));
+        assert!(has_nvidia_gpu(&info));
+        info.runtimes = None;
+        info.discovered_devices = Some(vec![bollard::models::DeviceInfo {
+            source: Some("cdi".into()),
+            id: Some("vendor.com/fpga=0".into()),
+        }]);
+        assert!(!has_nvidia_gpu(&info));
+        info.discovered_devices = Some(vec![bollard::models::DeviceInfo {
+            source: Some("cdi".into()),
+            id: Some("nvidia.com/gpu=all".into()),
+        }]);
+        assert!(has_nvidia_gpu(&info));
         info.os_type = Some("windows".into());
-        assert!(!has_nvidia_runtime(&info));
+        assert!(!has_nvidia_gpu(&info));
         let host = |gpu| {
             create_body(&RunSpec {
                 gpu,
@@ -250,7 +266,7 @@ mod tests {
         assert!(host(None).device_requests.is_none());
         assert!(host(None).runtime.is_none());
         let all = host(Some(NvidiaGpu::All));
-        assert_eq!(all.runtime.as_deref(), Some("nvidia"));
+        assert!(all.runtime.is_none());
         let request = &all.device_requests.unwrap()[0];
         assert_eq!(request.count, Some(-1));
         assert!(request.device_ids.is_none());

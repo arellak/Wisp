@@ -1,4 +1,5 @@
 mod error;
+mod gpu;
 mod host_names;
 mod paths;
 mod route;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use error::{DockerErrorBody, MountType, REWRITE_ERROR_STATUS, RewriteError};
+pub use gpu::{GPU_DEVICE, GpuRewriter, rewrite_gpu_requests};
 pub use host_names::{
     HOST_GATEWAY, HOST_NAMES, HostNamesRewriter, add_host_names, add_service_host_names,
 };

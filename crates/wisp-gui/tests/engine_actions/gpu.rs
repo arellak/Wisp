@@ -103,11 +103,21 @@ async fn cpu_run_skips_gpu_probe_and_device_requests() {
 }
 
 #[tokio::test]
-async fn gpu_run_checks_the_runtime_and_sends_only_the_selected_devices() {
-    let info = r#"{"OSType":"linux","Runtimes":{"nvidia":{"path":"nvidia-container-runtime"}}}"#;
-    for (selection, expected) in [
-        ("all", json!({"Count": -1, "Capabilities": [["gpu"]]})),
-        ("0", json!({"DeviceIDs": ["0"], "Capabilities": [["gpu"]]})),
+async fn gpu_run_checks_the_engine_and_sends_only_the_selected_devices() {
+    let runtime = r#"{"OSType":"linux","Runtimes":{"nvidia":{"path":"nvidia-container-runtime"}}}"#;
+    let cdi = r#"{"OSType":"linux","Runtimes":{"runc":{}},"DiscoveredDevices":[{"Source":"cdi","ID":"nvidia.com/gpu=all"}]}"#;
+    for (info, selection, expected) in [
+        (
+            runtime,
+            "all",
+            json!({"Count": -1, "Capabilities": [["gpu"]]}),
+        ),
+        (
+            runtime,
+            "0",
+            json!({"DeviceIDs": ["0"], "Capabilities": [["gpu"]]}),
+        ),
+        (cdi, "all", json!({"Count": -1, "Capabilities": [["gpu"]]})),
     ] {
         let (result, calls) = run(selection, Some(info)).await;
         assert_eq!(result.unwrap(), "test-id");
@@ -122,7 +132,7 @@ async fn gpu_run_checks_the_runtime_and_sends_only_the_selected_devices() {
         let create = calls.create.unwrap();
         assert_eq!(create["Image"], "fixture:latest");
         let host = &create["HostConfig"];
-        assert_eq!(host["Runtime"], "nvidia");
+        assert!(host.get("Runtime").is_none());
         assert_eq!(host["DeviceRequests"], json!([expected]));
     }
 }
