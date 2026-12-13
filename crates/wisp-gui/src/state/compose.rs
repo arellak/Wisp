@@ -372,7 +372,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
     let base = downloads.join("Wisp projects");
     state.on_default_folder(move |name| base.join(name.trim()).to_string_lossy().as_ref().into());
     let (weak, send) = (app.as_weak(), requests.clone());
-    state.on_create(move |name, folder, yaml| {
+    state.on_create(move |name, folder, yaml, env| {
         let Some(app) = weak.upgrade() else { return };
         let state = app.global::<ComposeState>();
         if !state.get_creating() || state.get_run().phase == ProcessPhase::Running {
@@ -401,6 +401,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
                 name: name.to_owned(),
                 directory: PathBuf::from(folder.trim()),
                 yaml: yaml.to_string(),
+                env: env.to_string(),
             },
         }));
     });

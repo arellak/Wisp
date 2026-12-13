@@ -14,6 +14,7 @@ export component ComposeCreateDialog inherits Dialog {
     private property <string> project;
     private property <string> folder;
     private property <string> yaml;
+    private property <string> env;
     private property <string> destination: root.folder == "" ? ComposeState.default-folder(root.project) : root.folder;
     private property <bool> checking: ComposeState.checking;
 
@@ -59,9 +60,26 @@ export component ComposeCreateDialog inherits Dialog {
         font-size: Theme.mono-size;
         wrap: no-wrap;
         min-height: 84px;
-        preferred-height: min(240px, max(84px, root.height - 430px));
+        preferred-height: min(240px, max(84px, root.height - 580px));
         text <=> root.yaml;
         placeholder-text: "services:\n  web:\n    image: nginx:alpine";
+        edited(_) => { ComposeState.create-error = ""; }
+    }
+    if !root.checking: Text {
+        text: ".env (optional): variables the YAML uses as ${NAME}. Saved next to compose.yaml; an existing .env in the folder is never replaced.";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        wrap: word-wrap;
+    }
+    if !root.checking: TextEdit {
+        accessible-label: ".env file";
+        font-family: Theme.mono-family;
+        font-size: Theme.mono-size;
+        wrap: no-wrap;
+        min-height: 56px;
+        preferred-height: 84px;
+        text <=> root.env;
+        placeholder-text: "UPLOAD_LOCATION=./library\nDB_PASSWORD=change-me";
         edited(_) => { ComposeState.create-error = ""; }
     }
     if root.checking: Spinner {
@@ -69,7 +87,7 @@ export component ComposeCreateDialog inherits Dialog {
     }
     if ComposeState.create-error != "": Text {
         text: ComposeState.create-error;
-        max-height: 50px;
+        max-height: 66px;
         overflow: elide;
         color: Theme.danger;
         font-size: Theme.font-size-s;
@@ -92,7 +110,7 @@ export component ComposeCreateDialog inherits Dialog {
             text: root.feed-live ? "Save and start" : "Waiting for projects…";
             kind: ButtonKind.primary;
             enabled: root.feed-live && root.project != "" && root.yaml != "";
-            clicked => { ComposeState.create(root.project, root.destination, root.yaml); }
+            clicked => { ComposeState.create(root.project, root.destination, root.yaml, root.env); }
         }
     }
 }

@@ -201,6 +201,7 @@ fn create(run: u64, directory: &std::path::Path) -> ComposeCommand {
             name: "shop".into(),
             directory: directory.to_owned(),
             yaml: "services:\n  web:\n    image: nginx\n    environment:\n      TOKEN: private-test-value\n".into(),
+            env: String::new(),
         },
     }
 }
@@ -556,6 +557,53 @@ async fn a_log_that_ended_starts_again_after_an_action() {
             assert_eq!(h.runner.count(), 4);
             assert_eq!(h.runner.args(3)[4], "logs");
             assert!(h.runner.with(3, |p| p.alive.get()));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_pasted_env_is_kept_with_the_project_and_removed_when_compose_rejects_it() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let home = tempfile::tempdir().unwrap();
+            let with_env = |run, dir: &std::path::Path| {
+                let ComposeCommand::Create { run, mut draft } = create(run, dir) else {
+                    unreachable!()
+                };
+                draft.env = "UPLOAD_LOCATION=./library\nDB_PASSWORD=private-env-value".into();
+                ComposeCommand::Create { run, draft }
+            };
+
+            let rejected = home.path().join("rejected");
+            h.send(with_env(1, &rejected)).await;
+            wait_for(|| h.runner.count() == 1).await;
+            let env = rejected.join(".env");
+            assert!(std::fs::read_to_string(&env).unwrap().contains("DB_PASSWORD="));
+            h.runner.with(0, |p| {
+                let _ = p.events.send(ProcessEvent::Output(
+                    LogSource::Stderr,
+                    b"WARN[0000] The \"UPLOAD_LOCATION\" variable is not set.\ninvalid spec: :/app: empty section between colons\n".to_vec(),
+                ));
+                p.exit(1);
+            });
+            wait_for(|| !env.exists()).await;
+            assert!(!rejected.join("compose.yaml").exists());
+
+            let saved = home.path().join("saved");
+            h.send(with_env(2, &saved)).await;
+            wait_for(|| h.runner.count() == 2).await;
+            h.runner.with(1, |p| p.exit(0));
+            wait_for(|| h.runner.count() == 3).await;
+            assert!(saved.join("compose.yaml").is_file());
+            assert!(
+                std::fs::read_to_string(saved.join(".env"))
+                    .unwrap()
+                    .ends_with("private-env-value\n"),
+            );
+            assert!(!format!("{:?}", h.recorder.compose()).contains("private-env-value"));
+            h.runner.with(2, |p| p.exit(0));
         })
         .await;
 }

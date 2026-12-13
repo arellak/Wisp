@@ -5,7 +5,7 @@ export global ComposeState {
     in-out property <bool> checking;
     in-out property <string> create-error;
     pure callback default-folder(name: string) -> string;
-    callback create(name: string, folder: string, yaml: string);
+    callback create(name: string, folder: string, yaml: string, env: string);
     in-out property <ComposeSelection> selection;
     in-out property <ComposeRun> run;
     in-out property <[LogLine]> run-lines;

@@ -129,6 +129,7 @@ fn compose_projects_actions_and_detail() {
         "new-stack".into(),
         workdir.as_str().into(),
         "services: {}".into(),
+        "".into(),
     );
     assert!(state.get_create_error().contains("refresh"));
     assert!(recorded.take().is_empty());
@@ -137,6 +138,7 @@ fn compose_projects_actions_and_detail() {
         "shop".into(),
         workdir.as_str().into(),
         "services: {}".into(),
+        "".into(),
     );
     assert!(state.get_create_error().contains("already exists"));
     assert!(recorded.take().is_empty());
@@ -319,7 +321,7 @@ fn compose_projects_actions_and_detail() {
     state.set_creating(true);
     let dest = state.invoke_default_folder("new-stack".into());
     let yaml = "services:\n  web:\n    image: nginx\n";
-    state.invoke_create("new-stack".into(), dest.clone(), yaml.into());
+    state.invoke_create("new-stack".into(), dest.clone(), yaml.into(), "".into());
     let run = u64::try_from(state.get_run().id).unwrap();
     assert!(state.get_checking() && !state.get_run().visible);
     let sent = recorded.take();
@@ -337,7 +339,7 @@ fn compose_projects_actions_and_detail() {
     );
     assert!(state.get_creating() && !state.get_checking());
     assert_eq!(state.get_create_error(), "Invalid configuration");
-    state.invoke_create("new-stack".into(), dest, yaml.into());
+    state.invoke_create("new-stack".into(), dest, yaml.into(), "".into());
     let run = u64::try_from(state.get_run().id).unwrap();
     store::apply(
         &app,
