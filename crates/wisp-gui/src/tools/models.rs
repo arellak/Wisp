@@ -83,6 +83,30 @@ fn local(entry: &Value) -> Option<&str> {
     .then_some(name)
 }
 
+fn inventory(models: &[Value]) -> String {
+    const LIMIT: usize = 100;
+    let mut lines = Vec::new();
+    let mut count = 0;
+    for item in models {
+        let Some(name) = local(item) else { continue };
+        count += 1;
+        if count <= LIMIT {
+            let size = item["size"].as_u64().unwrap_or_default();
+            lines.push(format!("{name}    {:.1} MiB", size as f64 / 1048576.0));
+        }
+    }
+    if count == 0 {
+        return "No compatible local models in this list.".into();
+    }
+    if count > LIMIT {
+        lines.insert(
+            0,
+            format!("Showing {LIMIT} of {count} compatible models. Enter a name and tag to manage another model."),
+        );
+    }
+    lines.join("\n")
+}
+
 fn generation(model: &str, prompt: &str, stop: bool, cpu: bool) -> Value {
     if stop {
         return json!({"model":model, "keep_alive":0, "stream":false});
@@ -122,17 +146,7 @@ pub(super) async fn execute(action: &str, model: &str, prompt: &str, cpu: bool) 
     let data = request(Method::GET, endpoint, Value::Null).await?;
     let models = data["models"].as_array().ok_or(INVALID)?;
     if matches!(action, "list" | "running") {
-        let mut lines = vec![];
-        for item in models.iter().take(100) {
-            if let Some(name) = local(item) {
-                let size = item["size"].as_u64().unwrap_or_default();
-                lines.push(format!("{name}    {:.1} MiB", size as f64 / 1048576.0));
-            }
-        }
-        if lines.is_empty() {
-            return Ok("No compatible local models in this list.".into());
-        }
-        return Ok(lines.join("\n"));
+        return Ok(inventory(models));
     }
     let name = if model.contains(':') {
         model.to_owned()
@@ -186,6 +200,34 @@ pub(super) async fn execute(action: &str, model: &str, prompt: &str, cpu: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incompatible_entries_do_not_hide_installed_or_running_models() {
+        let mut models = vec![json!({"name":"remote:cloud","size":1}); 100];
+        assert_eq!(
+            inventory(&models),
+            "No compatible local models in this list.",
+        );
+        models.push(json!({"name":"demo:latest","size":1572864}));
+        assert_eq!(inventory(&models), "demo:latest    1.5 MiB");
+    }
+
+    #[test]
+    fn reports_only_compatible_models_beyond_the_display_limit() {
+        let mut models: Vec<_> = (0..100)
+            .map(|index| json!({"name":format!("demo{index}:1"),"size":1048576}))
+            .collect();
+        models.push(json!({"name":"hidden:latest","size":1,"remote_host":"other"}));
+        let full = inventory(&models);
+        assert_eq!(full.lines().count(), 100);
+        assert!(full.contains("demo99:1"));
+        models.push(json!({"name":"extra:latest","size":1}));
+        let limited = inventory(&models);
+        assert!(limited.starts_with("Showing 100 of 101 compatible models."));
+        assert!(limited.ends_with(&full));
+        assert!(!limited.contains("extra:latest"));
+        assert!(!limited.contains("hidden:latest"));
+    }
 
     #[tokio::test]
     async fn local_http_handles_offline_malformed_redirect_and_unload() {
