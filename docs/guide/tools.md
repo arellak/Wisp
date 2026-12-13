@@ -96,10 +96,12 @@ clients. Wisp leaves client files alone.
 When the client connects it runs the installed Wisp CLI. Wisp rechecks
 approval and the image ID before using the standard Linux engine. This can
 wake the engine. Each connection uses an automatically removed container
-with no pull, network, host mounts or Docker socket. It runs under UID and
-GID 65534 with a read-only root filesystem, dropped capabilities, no new
-privileges, one CPU, 512 MiB of memory and a 64-process limit. Servers
-requiring other capabilities will fail. The server receives client input.
+with no pull, network, host mounts or Docker socket. It runs as the image's
+own user, because published MCP images often install the server where only
+that user can start it. The container has a read-only root filesystem, a
+64 MiB non-executable `/tmp`, no capabilities, no new privileges, one CPU,
+512 MiB of memory and a 64-process limit. Servers that need network access,
+files from your computer or other capabilities will fail. The server receives client input.
 
 **Disable** prevents subsequent launches. Disconnect existing sessions in
 the client. If a server ignores EOF, stop its container from the Containers

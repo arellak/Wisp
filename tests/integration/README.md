@@ -192,6 +192,11 @@ for GH-233. It runs a scheduled export to the loopback admin share of a temporar
 (`\\localhost\<drive>$\...`) and restores it into a new volume. This needs a Windows
 account that can open its own admin share.
 
+For GH-228, add `"cargo test -j 1 -p wisp-gui --lib live_toolboxes_against_a_disposable_engine -- --ignored"`.
+For GH-237, set `WISP_TEST_EXTRA_IMAGES=mcp/time` and `WISP_TEST_MCP_IMAGE=mcp/time` and add
+`"cargo test -j 1 -p wisp-cli --lib live_mcp_server_answers_a_client_under_the_launch_flags -- --ignored"`.
+The fixture pulls the extra images in its online engine and loads them into the isolated one.
+
 For GH-236, run `python -I tests/integration/engine_fixture.py --ollama "cargo test -j 1 -p wisp-gui --lib live_model_lifecycle_against_a_disposable_runner -- --ignored"`.
 The fixture refuses to start if anything already listens on `127.0.0.1:11434`. Otherwise it
 starts a disposable online engine that publishes `ollama/ollama:0.40.22` (override it with

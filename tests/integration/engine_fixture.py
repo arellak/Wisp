@@ -19,6 +19,7 @@ WISP = ROOT / "target" / "debug" / "wisp.exe"
 DOCKER = DIST / "bin" / "docker.exe"
 USER, PASSWORD = "wisp-test", "wisp-test-fixture-only"
 REGISTRY_IMAGE, SMALL_IMAGE, HTPASSWD_IMAGE = "registry:2.8.3", "busybox:1.37", "httpd:2.4-alpine"
+EXTRA_IMAGES = os.environ.get("WISP_TEST_EXTRA_IMAGES", "").split()
 OLLAMA_IMAGE = os.environ.get("WISP_TEST_OLLAMA_IMAGE", "ollama/ollama:0.40.22")
 CONFIG = (
     '[resources]\nmemory_max = "2GiB"\n[general]\nstart_at_login = false\n'
@@ -153,13 +154,13 @@ def main():
     try:
         prep = Engine(f"wisp-test-regprep-{suffix}", BUNDLE, work, offline=False)
         engines.append(prep)
-        for image in (REGISTRY_IMAGE, SMALL_IMAGE, HTPASSWD_IMAGE):
+        for image in (REGISTRY_IMAGE, SMALL_IMAGE, HTPASSWD_IMAGE, *EXTRA_IMAGES):
             prep.docker("pull", "-q", image)
         htpasswd = prep.docker("run", "--rm", "--entrypoint", "htpasswd", HTPASSWD_IMAGE,
                                "-Bbn", USER, PASSWORD).stdout.decode().strip()
         assert htpasswd.startswith(USER + ":$2")
         images = work / "images.tar"
-        prep.docker("save", "-o", str(images), REGISTRY_IMAGE, SMALL_IMAGE)
+        prep.docker("save", "-o", str(images), REGISTRY_IMAGE, SMALL_IMAGE, *EXTRA_IMAGES)
         prep.stop()
         engines.remove(prep)
 
