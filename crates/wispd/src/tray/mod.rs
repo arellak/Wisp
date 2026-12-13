@@ -112,6 +112,8 @@ pub struct TrayController<H, S> {
     started_by: Option<ApiClient>,
     update: UpdatePhase,
     reboot_required: Option<String>,
+    /// A Start, Stop or Restart chosen in the tray, confirmed by a notice once done (GH-287).
+    requested: std::sync::Mutex<Option<Action>>,
 }
 
 impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
@@ -141,6 +143,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
             started_by: None,
             update: UpdatePhase::Idle,
             reboot_required: None,
+            requested: std::sync::Mutex::default(),
         }
     }
 
@@ -171,12 +174,43 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
         }
         self.state = state.clone();
         self.redraw();
+        let settings = self.settings();
+        let done = self.requested_done(state).filter(|_| settings.enabled);
         if let Some(notice) = self
             .notifier
-            .on_state(state, Instant::now(), self.settings())
+            .on_state(state, Instant::now(), settings)
+            .or(done)
         {
             self.shell.notify(notice);
         }
+    }
+
+    fn requested_done(&self, state: &EngineState) -> Option<Notice> {
+        let mut requested = self
+            .requested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (title, body) = match (*requested, state) {
+            (Some(Action::Start | Action::Restart), EngineState::Running) => (
+                "Wisp engine is running",
+                "Docker commands now reach the engine.",
+            ),
+            (Some(Action::Stop), EngineState::Stopped) => (
+                "Wisp engine stopped",
+                "Start it again from the tray or the Wisp app.",
+            ),
+            (_, EngineState::Failed { .. }) => {
+                *requested = None;
+                return None;
+            }
+            _ => return None,
+        };
+        *requested = None;
+        Some(Notice {
+            level: NoticeLevel::Info,
+            title: title.to_owned(),
+            body: body.to_owned(),
+        })
     }
 
     pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
@@ -262,6 +296,12 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
 
     fn run(&self, action: Action) {
         info!(?action, "tray action");
+        if matches!(action, Action::Start | Action::Stop | Action::Restart) {
+            *self
+                .requested
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(action);
+        }
         match action {
             Action::Open | Action::Update => self.open(ShowGui::default()),
             Action::Troubleshoot => self.open(ShowGui::page(GuiPage::Troubleshoot)),
@@ -648,6 +688,53 @@ mod tests {
         h.controller.on_state(&EngineState::Stopped);
         h.controller.on_state(&failed);
         assert_eq!(h.shell.notices.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tray_engine_actions_are_confirmed_once_done() {
+        let mut h = harness(EngineState::Stopped, yes);
+        let mut states = h.engine.subscribe();
+        h.controller
+            .on_event(TrayEvent::Command(Action::Start.id()));
+        states
+            .wait_for(|s| *s == EngineState::Running)
+            .await
+            .unwrap();
+        h.controller.on_state(&EngineState::Starting);
+        assert!(h.shell.notices.lock().unwrap().is_empty());
+        h.controller.on_state(&EngineState::Running);
+        h.controller.on_state(&EngineState::Running);
+        let titles = |h: &Harness| -> Vec<String> {
+            h.shell
+                .notices
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|n| n.title.clone())
+                .collect()
+        };
+        assert_eq!(titles(&h), ["Wisp engine is running"]);
+
+        h.controller.on_event(TrayEvent::Command(Action::Stop.id()));
+        h.controller.on_state(&EngineState::Stopping);
+        h.controller.on_state(&EngineState::Stopped);
+        assert_eq!(
+            titles(&h),
+            ["Wisp engine is running", "Wisp engine stopped"],
+        );
+
+        h.controller.on_state(&EngineState::Starting);
+        h.controller.on_state(&EngineState::Running);
+        assert_eq!(
+            titles(&h).len(),
+            2,
+            "a start not chosen in the tray stays quiet",
+        );
+
+        h.config.send_modify(|c| c.general.notifications = false);
+        h.controller.on_event(TrayEvent::Command(Action::Stop.id()));
+        h.controller.on_state(&EngineState::Stopped);
+        assert_eq!(titles(&h).len(), 2);
     }
 
     #[tokio::test]
