@@ -212,6 +212,7 @@ fn a_started_gui_gets_the_instance_of_wispd() {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let paths = Paths::from_env()?;
+    let _ = wisp_platform::working_dir::leave_exe_dir();
     paths
         .ensure()
         .with_context(|| format!("cannot create {}", paths.data_dir.display()))?;

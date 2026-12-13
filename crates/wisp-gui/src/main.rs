@@ -36,6 +36,7 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     wisp_platform::machine_policy::install()?;
     let paths = Paths::from_env()?;
+    let _ = wisp_platform::working_dir::leave_exe_dir();
     if args.scheduled_backups {
         if args.endpoint.is_some()
             || args.distro.is_some()

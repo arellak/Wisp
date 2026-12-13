@@ -13,6 +13,7 @@ pub mod short_path;
 pub mod tray;
 pub mod user_path;
 pub mod vm_memory;
+pub mod working_dir;
 pub mod wsl;
 
 pub use engine::{EngineHost, HostError, Started};
