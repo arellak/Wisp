@@ -17,14 +17,16 @@ The **Host gateway settings** row covers the opposite direction, from a containe
 
 ## Forwarding matrix
 
-The automated tests use a Windows loopback listener and Docker API fixtures. They exercise the doctor check independently of WSL. The end-to-end cells below still need measurements on isolated Wisp test engines.
+The automated tests use a Windows loopback listener and Docker API fixtures. They exercise the doctor check independently of WSL. The NAT cells were measured on 13 December 2026 on Windows 11 x64 (WSL 3.0.5.0, kernel 6.18.58.1-1) with an isolated test engine ([#21](https://github.com/arellak/Wisp/issues/21)). The mirrored cells still need a host configured for mirrored mode.
 
 | Published host address | TCP NAT | UDP NAT | TCP mirrored | UDP mirrored |
 | --- | --- | --- | --- | --- |
-| `0.0.0.0` | Pending | Pending | Pending | Pending |
-| `127.0.0.1` | Pending | Pending | Pending | Pending |
-| `[::]` | Pending | Pending | Pending | Pending |
-| `[::1]` | Pending | Pending | Pending | Pending |
+| `0.0.0.0` | Works | Fails | Pending | Pending |
+| `127.0.0.1` | Works | Fails | Pending | Pending |
+| `[::]` | Works | Fails | Pending | Pending |
+| `[::1]` | Works | Fails | Pending | Pending |
+
+UDP in NAT mode fails for every address: the service answers inside its container, but a datagram from Windows loopback gets an ICMP port unreachable (`os error 10054`). WSL forwards `localhost` only to listening TCP sockets in the VM, and Wisp has no UDP forwarder yet ([#275](https://github.com/arellak/Wisp/issues/275)). Reaching the service at the VM's own address from Windows has not been measured.
 
 ### Run the disposable matrix
 

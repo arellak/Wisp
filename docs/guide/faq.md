@@ -289,7 +289,7 @@ That is the intended path: dockerd listens on the port inside the WSL VM, and WS
 
 `wisp doctor` checks published TCP ports while the engine runs: it connects to each from Windows over loopback and reports the ones that fail. It does not test UDP ports or ports bound to other addresses; check those with the application's own client. See [Published ports](troubleshooting.md#published-ports).
 
-Not measured yet: the full matrix of TCP and UDP, IPv4 and IPv6, and NAT and mirrored WSL networking ([#21](https://github.com/arellak/Wisp/issues/21), [ports.md](../research/ports.md)).
+In WSL's default NAT mode, published TCP ports work on `127.0.0.1` and `[::1]` for every bind address. Published UDP ports are not reachable from Windows `localhost` yet ([#275](https://github.com/arellak/Wisp/issues/275)). Mirrored mode has not been measured ([ports.md](../research/ports.md)).
 
 ### Does Wisp work with a VPN?
 
