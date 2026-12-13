@@ -1,6 +1,6 @@
 # Wisp
 
-[![Discord](https://img.shields.io/discord/1581506880310616159?logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/v872TWPH2G)
+[![Discord](https://img.shields.io/discord/1581506880310616159?logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/tUw4KZMWrq)
 [![GitHub stars](https://img.shields.io/github/stars/arellak/Wisp?logo=github&label=Stars)](https://github.com/arellak/Wisp/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/arellak/Wisp/total?logo=windows&label=Downloads)](https://github.com/arellak/Wisp/releases)
 [![Views](https://visitor-badge.laobi.icu/badge?page_id=arellak.Wisp&left_text=Views)](https://github.com/arellak/Wisp)
@@ -128,7 +128,7 @@ This creates a development MSI in `dist/`. The repository currently ships a plac
 
 ## Community
 
-[Join the Wisp Discord server](https://discord.gg/v872TWPH2G) to ask questions and follow releases.
+[Join the Wisp Discord server](https://discord.gg/tUw4KZMWrq) to ask questions and follow releases.
 
 ## Contributing and reporting problems
 
