@@ -14,6 +14,7 @@ are unregistered on exit.
 import base64, importlib.util, json, os, secrets, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("engine_fixture", Path(__file__).with_name("engine_fixture.py"))
 fx = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fx)
