@@ -16,6 +16,7 @@ wisp-agent-proto = { path = "crates/wisp-agent-proto" }
 wisp-core = { path = "crates/wisp-core" }
 wisp-doctor = { path = "crates/wisp-doctor" }
 wisp-engine = { path = "crates/wisp-engine" }
+wisp-icon = { path = "crates/wisp-icon" }
 wisp-ipc = { path = "crates/wisp-ipc" }
 wisp-migrate = { path = "crates/wisp-migrate" }
 wisp-platform = { path = "crates/wisp-platform" }

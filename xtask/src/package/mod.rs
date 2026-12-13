@@ -162,6 +162,10 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
     fs::write(&license_rtf, rtf::from_text(&license))
         .with_context(|| format!("cannot write {}", license_rtf.display()))?;
 
+    let icon = work.join("wisp.ico");
+    fs::write(&icon, wisp_icon::ico(wisp_icon::LOGO)?)
+        .with_context(|| format!("cannot write {}", icon.display()))?;
+
     step("build the MSI");
     let installer = InstallerVersions::load(&root.join("installer").join("versions.toml"))?;
     let toolset = WixToolset::prepare(&installer.wix, &downloads, &cache)?;
@@ -175,6 +179,7 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
             ("UpgradeCode", UPGRADE_CODE.to_owned()),
             ("MinWslVersion", MIN_WSL_VERSION.to_string()),
             ("LicenseRtf", license_rtf.display().to_string()),
+            ("Icon", icon.display().to_string()),
         ],
         &work.join("obj"),
         &msi,

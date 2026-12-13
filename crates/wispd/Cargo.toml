@@ -30,7 +30,7 @@ wisp-platform.workspace = true
 wisp-update.workspace = true
 
 [build-dependencies]
-resvg = { version = "0.49", default-features = false }
+wisp-icon.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

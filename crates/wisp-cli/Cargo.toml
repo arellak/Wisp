@@ -35,7 +35,11 @@ wisp-ipc.workspace = true
 wisp-migrate.workspace = true
 wisp-platform.workspace = true
 
+[build-dependencies]
+wisp-icon.workspace = true
+
 [dev-dependencies]
+wisp-icon.workspace = true
 tempfile.workspace = true
 wisp-doctor = { workspace = true, features = ["fixtures"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

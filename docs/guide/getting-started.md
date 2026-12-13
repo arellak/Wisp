@@ -117,15 +117,15 @@ Manual control:
 
 ## The tray icon
 
-While wispd runs, Wisp shows an icon in the notification area. Its shape and color follow the engine state:
+While wispd runs, Wisp shows an icon in the notification area. It carries the stroke of the Wisp logo, and its shape and color follow the engine state:
 
 | Icon | Engine |
 |---|---|
 | Gray ring with a slash | not installed yet |
-| Gray ring | stopped |
-| Amber ring with a dot | starting |
-| Amber ring | stopping |
-| Green disc | running |
+| Gray ring with the logo stroke | stopped |
+| Amber disc with a white stroke | starting |
+| Amber ring with the logo stroke | stopping |
+| Green disc with a white stroke | running |
 | Red disc with an exclamation mark | failed |
 
 The tooltip spells the state out. While the engine runs, it also shows the engine's memory use and limit.

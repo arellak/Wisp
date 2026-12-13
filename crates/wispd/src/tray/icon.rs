@@ -87,14 +87,16 @@ mod tests {
     }
 
     #[test]
-    fn running_is_a_solid_green_disc_and_stopped_a_hollow_ring() {
+    fn running_is_a_green_disc_with_the_logo_stroke_and_stopped_a_hollow_ring() {
         let running = render(IconKind::Running, 32);
-        let center = pixel(&running, 16, 16);
-        assert_eq!(center[3], 255);
-        assert!(center[1] > center[0] && center[1] > center[2], "{center:?}");
+        let disc = pixel(&running, 16, 26);
+        assert_eq!(disc[3], 255);
+        assert!(disc[1] > disc[0] && disc[1] > disc[2], "{disc:?}");
+        assert_eq!(pixel(&running, 16, 15), [255, 255, 255, 255]);
 
         let stopped = render(IconKind::Stopped, 32);
-        assert_eq!(pixel(&stopped, 16, 16)[3], 0);
+        assert_eq!(pixel(&stopped, 10, 10)[3], 0);
+        assert_eq!(pixel(&stopped, 16, 15)[3], 255);
         assert_eq!(pixel(&stopped, 16, 3)[3], 255);
     }
 

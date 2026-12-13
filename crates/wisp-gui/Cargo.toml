@@ -67,6 +67,7 @@ ureq = { workspace = true, features = ["native-tls-no-default"] }
 
 [build-dependencies]
 slint-build = "~1.19"
+wisp-icon.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

@@ -100,6 +100,8 @@ pub fn expected_facts(version: &str) -> Vec<(&'static str, String)> {
             "Name=\"PATH\" Part=\"first\" Separator=\";\" Value=\"[BINDIR]\"".to_owned(),
         ),
         ("Start Menu shortcut", "Target=\"[BINDIR]wispd.exe\"".to_owned()),
+        ("Wisp logo in Settings", "Id=\"ARPPRODUCTICON\" Value=\"wisp.ico\"".to_owned()),
+        ("Wisp logo on the shortcut", "Icon=\"wisp.ico\"".to_owned()),
         (
             "plugin setup",
             "<Custom Action=\"WispPlugins\" Condition=\"NOT REMOVE\"".to_owned(),

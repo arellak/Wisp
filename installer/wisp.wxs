@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Wisp's per-user MSI (GH-58), built by `cargo xtask package` with WiX 5. The xtask defines
-  Version, UpgradeCode, MinWslVersion and LicenseRtf, and generates files.wxs (WispFiles) from
-  the staged files. See docs/install.md.
+  Version, UpgradeCode, MinWslVersion, LicenseRtf and Icon (rendered from website/wisp.svg),
+  and generates files.wxs (WispFiles) from the staged files. See docs/install.md.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -20,6 +20,8 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Launch Condition="VersionNT64" Message="Wisp needs 64-bit Windows." />
 
+    <Icon Id="wisp.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="wisp.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/arellak/Wisp" />
     <Property Id="ARPHELPLINK" Value="https://github.com/arellak/Wisp/blob/main/docs/install.md" />
 
@@ -63,7 +65,7 @@
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
       <RegistryValue Root="HKCU" Key="Software\Wisp\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       <Shortcut Id="WispShortcut" Name="Wisp" Description="Open Wisp" Target="[BINDIR]wispd.exe"
-                Arguments="--show" WorkingDirectory="BINDIR" />
+                Arguments="--show" WorkingDirectory="BINDIR" Icon="wisp.ico" />
     </Component>
 
     <Feature Id="Wisp" Title="Wisp" AllowAbsent="no">
