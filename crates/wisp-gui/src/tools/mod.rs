@@ -242,6 +242,95 @@ pub fn bind(app: &AppWindow, paths: Paths) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn install_fixture(paths: &Paths, kind: Kind, id: &str, content: &str) -> std::path::PathBuf {
+        let file = paths.resources_dir.join(format!("{id}.json"));
+        let data = json!({"version":1,"id":id,"author":"Fixture","kind":kind,"content":content});
+        fs::write(&file, data.to_string()).unwrap();
+        let installed =
+            catalog_action(paths, kind, "install", "", file.to_str().unwrap(), None).unwrap();
+        assert_eq!(installed.id.as_deref(), Some(id));
+        file
+    }
+
+    #[test]
+    fn card_actions_require_consent_and_leave_the_source_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::under(tmp.path().join("home"), tmp.path().to_owned());
+        let content = "<b>Copy this as plain text</b>";
+        let source = install_fixture(&paths, Kind::Card, "notes", content);
+        let original = fs::read(&source).unwrap();
+        let act = |action| catalog_action(&paths, Kind::Card, action, "notes", "", None);
+        let listing = act("list").unwrap().result;
+        assert!(listing.contains("notes") && listing.contains("Disabled"));
+        assert!(act("open").is_err());
+        assert!(act("enable").is_err());
+        let review = act("review").unwrap();
+        assert!(review.result.contains("unverified"));
+        assert!(review.result.contains("No code, engine or network access"));
+        catalog_action(
+            &paths,
+            Kind::Card,
+            "enable",
+            "notes",
+            "",
+            review.reviewed.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(act("open").unwrap().result, content);
+        act("disable").unwrap();
+        assert!(act("open").is_err());
+        act("remove").unwrap();
+        assert!(act("review").is_err());
+        assert_eq!(fs::read(source).unwrap(), original);
+    }
+
+    #[test]
+    fn mcp_client_config_is_scoped_to_one_approved_server_and_revocable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::under(tmp.path().join("test home"), tmp.path().to_owned());
+        let image = format!("sha256:{}", "a".repeat(64));
+        for id in ["first", "second"] {
+            install_fixture(&paths, Kind::Mcp, id, &image);
+        }
+        let cli = paths.bin_dir().join("wisp.exe");
+        fs::create_dir_all(paths.bin_dir()).unwrap();
+        fs::write(&cli, []).unwrap();
+        let act = |action, id| catalog_action(&paths, Kind::Mcp, action, id, "", None);
+        let review = act("review", "first").unwrap();
+        assert!(review.result.contains(&image));
+        assert!(act("open", "first").is_err());
+        let approve = |id| {
+            catalog_action(
+                &paths,
+                Kind::Mcp,
+                "enable",
+                id,
+                "",
+                review.reviewed.as_ref(),
+            )
+        };
+        assert!(approve("second").is_err());
+        approve("first").unwrap();
+        assert!(act("open", "second").is_err());
+        let snippet = act("open", "first").unwrap().result;
+        let config: serde_json::Value = serde_json::from_str(&snippet).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers":{"first":{"command":cli,"args":["mcp","first",image]}}}),
+        );
+        let catalog = Catalog::new(&paths.data_dir);
+        assert!(catalog.server("first", &image).is_ok());
+        assert!(catalog.server("second", &image).is_err());
+        act("disable", "first").unwrap();
+        assert!(act("open", "first").is_err());
+        assert!(catalog.server("first", &image).is_err());
+        act("remove", "first").unwrap();
+        assert!(act("review", "first").is_err());
+        assert!(act("review", "second").is_ok());
+    }
 
     #[tokio::test]
     async fn cancellation_wins_before_the_first_request() {

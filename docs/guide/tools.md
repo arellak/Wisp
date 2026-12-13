@@ -79,10 +79,16 @@ the full local image ID. Replace the example value with that ID.
 ```
 
 Install the file disabled, review the exact image and permissions and enable
-the server. **Client config** displays JSON for a compatible stdio client.
-Add only that server's entry under the existing `mcpServers` object after
-checking for a name collision. Preserve other client settings and review
-the client's tool permissions. Wisp never rewrites client files.
+the server. **Client config** displays a JSON snippet for compatible stdio
+clients. Wisp leaves client files alone.
+
+1. Back up the client's current configuration in a private location. It may
+   contain credentials. Note whether the file and `mcpServers` already exist.
+2. Copy only the entry for this server into `mcpServers`. Create that object
+   if it is missing. If the ID is already in use, leave the original entry
+   intact and install the Wisp manifest with another ID.
+3. Check that the CLI path, server ID and image match your selection. Review
+   the client's tool permissions before connecting.
 
 When the client connects it runs the installed Wisp CLI. Wisp rechecks
 approval and the image ID before using the standard Linux engine. This can
@@ -93,7 +99,12 @@ privileges, one CPU, 512 MiB of memory and a 64-process limit. Servers
 requiring other capabilities will fail. The server receives client input.
 
 **Disable** prevents subsequent launches. Disconnect existing sessions in
-the client and remove only the configuration entry you added. If a server
-ignores EOF, stop its container from the Containers page. **Remove** keeps
-the image on the engine. The client must be reconfigured after an ID or
-image change.
+the client. If a server ignores EOF, stop its container from the Containers
+page. **Remove** keeps the image on the engine.
+
+To undo the client change, compare the entry with the snippet you added.
+If it still matches, delete only that entry. Remove an empty `mcpServers`
+object or file only if you created it for this step. If anything else
+changed, compare against the backup and preserve later edits. Reload the
+client and check that its other servers are still available. Configure the
+client again if you change the server ID or image.
