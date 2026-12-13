@@ -120,9 +120,7 @@ This creates a development MSI in `dist/`. The repository currently ships a plac
 
 ## Community
 
-Join the Wisp Discord server to ask questions and follow releases.
-
-<iframe src="https://discord.com/widget?id=1581506880310616159&theme=dark" width="350" height="500" allowtransparency="true" frameborder="0" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe>
+[Join the Wisp Discord server](https://discord.gg/v872TWPH2G) to ask questions and follow releases.
 
 ## Contributing and reporting problems
 
