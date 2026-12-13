@@ -1,5 +1,4 @@
 :root { scroll-padding-top: 40px }
-.mast [aria-current] { color: var(--accent) }
 main { display: grid; grid-template-columns: 248px minmax(0, 740px); gap: clamp(42px, 7vw, 100px); align-items: start; padding: 48px 0 96px }
 .contents {
   position: sticky;

@@ -1,0 +1,48 @@
+.thanks {
+  position: relative;
+  text-align: center;
+  background: radial-gradient(ellipse at 50% 0, #2563eb26, transparent 68%);
+  padding-block: clamp(42px, 6vw, 78px);
+}
+.thanks::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(#73a3f050 .9px, transparent 1px) center / 20px 20px;
+  mask-image: radial-gradient(ellipse 42% 85% at 50% 0, black, transparent);
+}
+.thanks .wrap { position: relative }
+.download-mark { display: block; width: 76px; margin: 0 auto 22px; filter: drop-shadow(0 6px 24px #2563eb55) }
+.thanks h1 { font-size: clamp(42px, 6vw, 72px) }
+#status { font-size: clamp(17px, 1.65vw, 21px); text-wrap: balance; overflow-wrap: anywhere }
+.download-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 16px; margin-top: 24px }
+#installer { min-width: 180px }
+#cancel, .alternatives a { color: var(--muted) }
+#cancel:hover { text-decoration: underline }
+#fallback, .alternatives, .note { font-size: 15px; color: var(--muted); margin-top: 16px }
+.alternatives a, .next a:not(.btn), #fallback a { text-decoration: underline; text-underline-offset: .2em }
+.next { display: grid; grid-template-columns: 1fr 1fr; gap: 8%; padding-block: clamp(38px, 5vw, 72px); border-top: 1px solid var(--line) }
+.next h2 { margin: 12px 0 18px; font-size: clamp(30px, 3.2vw, 40px) }
+.next ol { padding-left: 1.4em }
+.next li { padding-left: 6px; margin-block: 10px }
+.next li::marker { color: var(--accent); font-weight: 600 }
+.next p:not(.kicker) { color: var(--muted) }
+.support { display: flex; align-items: center; gap: 24px; margin-top: 24px; flex-wrap: wrap }
+.support .btn { padding: 12px 20px }
+.support .coffee { color: #080808; background: #ffdd00; font: 700 20px "Segoe Print", "Bradley Hand", cursive; border-color: transparent; padding-block: 8px }
+.support .coffee:hover { background: #ffe84c }
+.support .coffee svg { width: 25px; height: 32px }
+.sponsor { margin-top: 12px }
+.sponsor svg { color: #eb70ad }
+.qr { display: block; background: white; padding: 16px; border-radius: 12px }
+.qr img { width: 116px; height: auto; display: block }
+@media (max-width: 980px) {
+  .next { grid-template-columns: 1fr; max-width: 620px; gap: 44px }
+  .next section + section { border-top: 1px solid var(--line); padding-top: 44px }
+}
+@media (max-width: 480px) {
+  .support { justify-content: center; text-align: center }
+  .download-links { flex-direction: column }
+  .download-mark { width: 64px }
+}

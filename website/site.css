@@ -50,6 +50,7 @@ code, pre { font-family: var(--mono) }
 .mast nav { height: 74px; gap: clamp(18px, 3vw, 42px); font-size: 15px; font-weight: 500 }
 .mast a, .theme { color: var(--muted); text-decoration: none }
 .mast a:hover, .theme:hover { color: var(--fg) }
+.mast [aria-current] { color: var(--accent) }
 .mast .brand { margin-right: auto; font-size: 24px; font-weight: 650; color: var(--fg); letter-spacing: -.05em; gap: 6px }
 .mast .github { color: var(--fg); border: 1px solid var(--line); background: var(--soft); padding: 6px 14px; border-radius: 8px; font-size: 14px }
 .mast .github:hover, .theme:hover { background: var(--hover) }
@@ -71,7 +72,7 @@ h1 em { font-style: normal; color: var(--accent) }
   .light h1 em { background-image: linear-gradient(110deg, #1879d2, #204cd6) }
 }
 .intro p { margin: auto; max-width: 665px; text-wrap: balance; font-size: clamp(17px, 1.5vw, 20px); line-height: 1.55; color: var(--muted) }
-.actions { margin: 30px 0 56px; gap: 14px }
+.actions { margin: 30px 0 56px; gap: 14px; flex-wrap: wrap }
 .btn { border: 1px solid var(--line); padding: 11px 22px; border-radius: 9px; font-weight: 600; background: var(--soft); color: var(--fg) }
 .btn:hover { background: var(--hover); text-decoration: none; transform: translateY(-2px) }
 .btn.primary { background: #2563eb; border-color: #427fff; color: white; box-shadow: 0 4px 24px #2563eb30, inset 0 1px #ffffff18 }
@@ -140,6 +141,9 @@ footer { border-top: 1px solid var(--line); font-size: 13px; color: var(--muted)
 footer .wrap { gap: 12px 26px; padding-block: 34px; flex-wrap: wrap }
 footer span { margin-right: auto }
 footer a { color: inherit }
+@media (max-width: 880px) {
+  .mast .extra { display: none }
+}
 @media (max-width: 800px) {
   .split, .facts { grid-template-columns: 100%; gap: 34px }
   .facts article { border-left: 2px solid var(--line); padding-left: 20px }
@@ -150,7 +154,7 @@ footer a { color: inherit }
   footer .wrap { justify-content: start }
 }
 @media (max-width: 600px) {
-  .extra, .github span { display: none }
+  .github span { display: none }
   .mast .github { background: none; border: 0; padding: 0 5px }
   .eyebrow { font-size: 10px; letter-spacing: .04em }
   .eyebrow span { padding-inline: 2px }
@@ -164,6 +168,13 @@ footer a { color: inherit }
   .waves { inset-block-start: -140px; width: 130%; left: -15%; height: 300px }
   .caption { font-size: 13px }
   .terminal pre { font-size: min(3.2vw, 14px) }
+}
+@media (max-width: 420px) {
+  .mast nav { gap: 10px; font-size: 14px }
+  .theme { margin: 0 }
+  .mast .brand { gap: 5px; font-size: 21px }
+  .mast .brand img { width: 30px; height: 30px }
+  .intro .btn { width: min(100%, 260px) }
 }
 @media (forced-colors: active) {
   h1 em { color: CanvasText }
