@@ -7,8 +7,12 @@ use tracing::{info, warn};
 use wisp_core::Config;
 use wisp_platform::autostart::{Autostart, Repair, RunKey, RunValueName, UserRunKey};
 
-/// The entry for this wispd. A test instance (`--endpoint`) only touches `WispTest-*` values.
-pub fn for_current_exe(test_instance: bool) -> Option<Autostart<UserRunKey>> {
+fn allowed(args: &crate::Args, custom_home: bool, name: &RunValueName) -> bool {
+    name.is_test() || crate::normal_instance(args, custom_home)
+}
+
+/// Isolated daemons may only manage an explicit `WispTest-*` registration.
+pub fn for_current_exe(args: &crate::Args) -> Option<Autostart<UserRunKey>> {
     let name = match RunValueName::from_env() {
         Ok(name) => name,
         Err(e) => {
@@ -16,7 +20,7 @@ pub fn for_current_exe(test_instance: bool) -> Option<Autostart<UserRunKey>> {
             return None;
         }
     };
-    if test_instance && !name.is_test() {
+    if !allowed(args, std::env::var_os("WISP_HOME").is_some(), &name) {
         return None;
     }
     match std::env::current_exe() {
@@ -102,6 +106,33 @@ mod tests {
         let mut config = Config::default();
         config.general.start_at_login = start_at_login;
         config
+    }
+
+    #[test]
+    fn isolated_daemons_cannot_repair_the_regular_login_entry() {
+        let (_dir, exe) = exe();
+        let key = MemoryRunKey::default();
+        let name = RunValueName::default();
+        let test = RunValueName::new("WispTest-isolation").unwrap();
+        let entry = Autostart::new(key.clone(), name.clone(), exe);
+        entry.enable().unwrap();
+        let plain = crate::Args::default();
+        assert!(allowed(&plain, false, &name));
+        let verify = |args: crate::Args, home| {
+            if allowed(&args, home, &name) {
+                repair(&entry, false);
+            }
+            assert_eq!(key.command_of("Wisp"), Some(entry.command()));
+            assert!(allowed(&args, home, &test));
+        };
+        use clap::Parser;
+        verify(crate::Args::parse_from(["wispd", "--background"]), true);
+        for option in ["--endpoint", "--docker-pipe", "--distro", "--distro-bundle"] {
+            verify(
+                crate::Args::parse_from(["wispd", option, "wisp-test-login"]),
+                false,
+            );
+        }
     }
 
     async fn settle() {

@@ -260,7 +260,7 @@ fn login_start_wanted(paths: &Paths, args: &Args) -> bool {
     };
     if !wanted {
         info!("general.start_at_login is off; not starting at login");
-        if let Some(entry) = autostart::for_current_exe(args.endpoint.is_some()) {
+        if let Some(entry) = autostart::for_current_exe(args) {
             autostart::repair(&entry, false);
         }
     }
@@ -346,8 +346,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         ..Timeouts::default()
     };
     let config = Arc::new(watch::Sender::new(loaded.config));
-    let login_entry = autostart::for_current_exe(args.endpoint.is_some())
-        .map(|entry| autostart::follow(entry, config.subscribe()));
+    let login_entry =
+        autostart::for_current_exe(args).map(|entry| autostart::follow(entry, config.subscribe()));
     let connector = CarrierConnector::with_source({
         let config = config.subscribe();
         move || AgentSettings::from_config(&config.borrow())
