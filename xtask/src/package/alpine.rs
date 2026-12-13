@@ -1,45 +1,76 @@
 use std::{fs::File, io::Read, path::Path};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, ensure};
 use flate2::read::GzDecoder;
 
 use super::notices::ApkPackage;
+use crate::{arch::Arch, distro};
 
 const APK_DB: &str = "lib/apk/db/installed";
+const AGENT: &str = "usr/local/bin/wisp-agent";
+const MAX_MEMBER_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The packages recorded in the distro tarball's apk database, sorted by name.
-pub fn packages_in_tarball(
-    tarball: &Path,
-    arch: crate::arch::Arch,
-) -> anyhow::Result<Vec<ApkPackage>> {
+/// A prebuilt distro can bypass the agent check in build-distro. Check the
+/// actual agent and read the package list in the same pass, in either order.
+pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<ApkPackage>> {
     let file = File::open(tarball).with_context(|| format!("cannot open {}", tarball.display()))?;
     let mut archive = tar::Archive::new(GzDecoder::new(file));
     let entries = archive
         .entries()
         .with_context(|| format!("cannot read {}", tarball.display()))?;
+    let mut packages = None;
+    let mut agent_found = false;
     for entry in entries {
         let mut entry = entry.with_context(|| format!("cannot read {}", tarball.display()))?;
-        let path = entry.path()?.to_string_lossy().into_owned();
-        if path.trim_start_matches("./") != APK_DB {
+        let path = entry.path_bytes();
+        let Ok(path) = std::str::from_utf8(&path) else {
+            continue;
+        };
+        let member = match path.trim_start_matches("./") {
+            APK_DB => APK_DB,
+            AGENT => AGENT,
+            _ => continue,
+        };
+        ensure!(
+            entry.header().entry_type().is_file(),
+            "{member} must be a regular file",
+        );
+        ensure!(
+            entry.size() <= MAX_MEMBER_BYTES,
+            "{member} exceeds {MAX_MEMBER_BYTES} bytes",
+        );
+        let mut bytes = vec![0; usize::try_from(entry.size())?];
+        entry
+            .read_exact(&mut bytes)
+            .with_context(|| format!("cannot read {member}"))?;
+        if member == AGENT {
+            ensure!(!agent_found, "duplicate {AGENT}");
+            ensure!(
+                entry.header().mode()? & 0o111 != 0,
+                "{AGENT} is not executable",
+            );
+            distro::check_agent(arch, &bytes)
+                .with_context(|| format!("invalid {AGENT} for {}", arch.label()))?;
+            agent_found = true;
             continue;
         }
-        let mut text = String::new();
-        entry
-            .read_to_string(&mut text)
+        ensure!(packages.is_none(), "duplicate {APK_DB}");
+        let text = std::str::from_utf8(&bytes)
             .with_context(|| format!("{APK_DB} in {} is not UTF-8", tarball.display()))?;
         let machine = match arch {
-            crate::arch::Arch::X64 => "A:x86_64",
-            crate::arch::Arch::Arm64 => "A:aarch64",
+            Arch::X64 => "A:x86_64",
+            Arch::Arm64 => "A:aarch64",
         };
-        anyhow::ensure!(
+        ensure!(
             text.lines().any(|line| line == machine),
             "{} does not contain Alpine packages for {}",
             tarball.display(),
             arch.label(),
         );
-        return Ok(parse_installed(&text));
+        packages = Some(parse_installed(text));
     }
-    bail!("{} has no {APK_DB}", tarball.display())
+    ensure!(agent_found, "{} has no {AGENT}", tarball.display());
+    packages.with_context(|| format!("{} has no {APK_DB}", tarball.display()))
 }
 
 /// Parses apk's `installed` database: blank-line separated records of `X:value` lines.
@@ -101,8 +132,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn finds_the_database_in_a_tarball() {
+    type Member<'a> = (&'a str, tar::EntryType, u32, &'a [u8]);
+    const ARM_DB: Member<'static> = (
+        "./lib/apk/db/installed",
+        tar::EntryType::Regular,
+        0o644,
+        b"P:tini\nV:0.19.0-r3\nA:aarch64\nL:MIT\no:tini\n\n",
+    );
+    const X64_DB: Member<'static> = (
+        APK_DB,
+        tar::EntryType::Regular,
+        0o644,
+        b"P:tini\nV:0.19.0-r3\nA:x86_64\nL:MIT\no:tini\n\n",
+    );
+
+    fn agent(bytes: &[u8]) -> Member<'_> {
+        (AGENT, tar::EntryType::Regular, 0o755, bytes)
+    }
+
+    fn check(arch: Arch, members: &[Member<'_>]) -> anyhow::Result<Vec<ApkPackage>> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("distro.tar.gz");
         let file = File::create(&path).unwrap();
@@ -110,18 +158,93 @@ mod tests {
             file,
             flate2::Compression::fast(),
         ));
-        let body = b"P:tini\nV:0.19.0-r3\nA:aarch64\nL:MIT\no:tini\n\n";
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder
-            .append_data(&mut header, "./lib/apk/db/installed", &body[..])
-            .unwrap();
+        for &(name, kind, mode, body) in members {
+            let mut header = tar::Header::new_gnu();
+            // Preserve a leading "./" so aliases are tested on every platform.
+            header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_entry_type(kind);
+            header.set_size(body.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append(&header, body).unwrap();
+        }
         builder.into_inner().unwrap().finish().unwrap();
-        assert!(packages_in_tarball(&path, crate::arch::Arch::X64).is_err());
-        let packages = packages_in_tarball(&path, crate::arch::Arch::Arm64).unwrap();
-        assert_eq!(packages.len(), 1);
-        assert_eq!(packages[0].name, "tini");
+        packages_in_tarball(&path, arch)
+    }
+
+    #[test]
+    fn packaged_agent_and_apk_architecture_must_both_match_in_either_order() {
+        for (arch, db, other, wrong_db) in [
+            (Arch::Arm64, ARM_DB, Arch::X64, X64_DB),
+            (Arch::X64, X64_DB, Arch::Arm64, ARM_DB),
+        ] {
+            let valid = distro::agent_fixture(arch);
+            let wrong = distro::agent_fixture(other);
+            for agent_first in [false, true] {
+                let check_pair = |db: Member<'_>, bytes: &[u8]| {
+                    let mut members = [db, agent(bytes)];
+                    if agent_first {
+                        members.reverse();
+                    }
+                    check(arch, &members)
+                };
+                let packages = check_pair(db, &valid).unwrap();
+                assert_eq!(packages.len(), 1);
+                assert_eq!(packages[0].name, "tini");
+                let err = check_pair(db, &wrong).unwrap_err();
+                assert!(err.to_string().contains(AGENT));
+                let err = check_pair(wrong_db, &valid).unwrap_err();
+                assert!(err.to_string().contains("Alpine packages"));
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_agent_is_rejected_before_reading_the_body() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("distro.tar.gz");
+        let mut header = tar::Header::new_gnu();
+        header.set_path(AGENT).unwrap();
+        header.set_mode(0o755);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(MAX_MEMBER_BYTES + 1);
+        header.set_cksum();
+        let mut archive = flate2::write::GzEncoder::new(
+            File::create(&path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        archive.write_all(header.as_bytes()).unwrap();
+        archive.finish().unwrap();
+        let err = packages_in_tarball(&path, Arch::Arm64).unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err}");
+    }
+
+    #[test]
+    fn packaged_agent_must_be_a_unique_executable_regular_file() {
+        let arch = Arch::Arm64;
+        let elf = distro::agent_fixture(arch);
+        let valid = agent(&elf);
+        let mut dotted = valid;
+        dotted.0 = "./usr/local/bin/wisp-agent";
+        assert!(check(arch, &[dotted, ARM_DB]).is_ok());
+        for invalid in [
+            agent(b"not an ELF"),
+            agent(&elf[..elf.len() - 1]),
+            (AGENT, tar::EntryType::Regular, 0o644, elf.as_slice()),
+            (AGENT, tar::EntryType::Symlink, 0o777, &[][..]),
+        ] {
+            let err = check(arch, &[ARM_DB, invalid]).unwrap_err();
+            assert!(err.to_string().contains(AGENT), "{err}");
+        }
+        let missing = check(arch, &[ARM_DB]).unwrap_err();
+        assert!(missing.to_string().contains(AGENT));
+        let duplicate = check(arch, &[valid, ARM_DB, dotted]).unwrap_err();
+        assert!(duplicate.to_string().contains("duplicate"));
+        let missing_db = check(arch, &[valid]).unwrap_err();
+        assert!(missing_db.to_string().contains(APK_DB));
+        let duplicate_db = check(arch, &[ARM_DB, valid, ARM_DB]).unwrap_err();
+        assert!(duplicate_db.to_string().contains("duplicate"));
     }
 }

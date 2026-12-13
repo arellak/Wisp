@@ -160,10 +160,18 @@ fn zig_on_path() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const PHDR_OFFSET: usize = ELF_HEADER_LEN;
+
+    pub(crate) fn agent_fixture(arch: Arch) -> Vec<u8> {
+        let machine = match arch {
+            Arch::X64 => EM_X86_64,
+            Arch::Arm64 => EM_AARCH64,
+        };
+        elf(ELFCLASS64, machine, &[PT_LOAD])
+    }
 
     fn elf(class: u8, machine: u16, program_headers: &[u32]) -> Vec<u8> {
         let mut bytes = vec![0; PHDR_OFFSET + PHDR_LEN * program_headers.len()];

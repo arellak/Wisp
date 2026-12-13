@@ -97,6 +97,8 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
             distro_tarball.display(),
         );
     }
+    step("check the distro architecture and bundled agent");
+    let apk_packages = alpine::packages_in_tarball(&distro_tarball, args.arch)?;
     fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
 
     let target = crates::metadata(None)?.target_directory;
@@ -126,7 +128,7 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
 
     step("write THIRD_PARTY_NOTICES.md");
     let notices_path = work.join("THIRD_PARTY_NOTICES.md");
-    let notices = gather_notices(&root, &downloads, &distro_tarball, version, args.arch)?;
+    let notices = gather_notices(&root, &downloads, apk_packages, version, args.arch)?;
     fs::write(&notices_path, notices::render(&notices))
         .with_context(|| format!("cannot write {}", notices_path.display()))?;
 
@@ -209,7 +211,7 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
 fn gather_notices(
     root: &Path,
     downloads: &Path,
-    distro_tarball: &Path,
+    apk_packages: Vec<notices::ApkPackage>,
     version: &str,
     arch: crate::arch::Arch,
 ) -> anyhow::Result<Notices> {
@@ -244,7 +246,7 @@ fn gather_notices(
         wisp_version: version.to_owned(),
         programs,
         alpine_version: distro.alpine.version,
-        apk_packages: alpine::packages_in_tarball(distro_tarball, arch)?,
+        apk_packages,
         licenses,
         crates: crates::shipped_crates(arch)?,
     })
