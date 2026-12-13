@@ -32,8 +32,37 @@ use wisp_ipc::{Client, Endpoint, PeerInfo};
 use wisp_platform::wsl::KillOnCloseJob;
 
 const TARBALL_ENV: &str = "WISP_TEST_DISTRO_TARBALL";
-const CONFIG: &str = "[resources]\nmemory_max = \"2GiB\"\n";
+const OFFLINE_GATEWAY: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
 const BIG_IMAGE: &str = "wisp-test-relay-big:latest";
+
+fn relay_config(login: bool, offline_aliases: bool) -> String {
+    let mut config = format!(
+        "[resources]\nmemory_max = \"2GiB\"\n\
+         [general]\nstart_at_login = {login}\n\
+         [engine]\nstart_at_login = false\nlazy_start = true\ntransport = \"hvsocket\"\n",
+    );
+    if offline_aliases {
+        // The isolated namespace has no Windows route for the agent to discover.
+        config.push_str(&format!(
+            "[docker.daemon]\nhost-gateway-ip = \"{OFFLINE_GATEWAY}\"\n",
+        ));
+    }
+    config
+}
+
+#[test]
+fn only_the_offline_alias_fixture_pins_the_gateway() {
+    for offline in [false, true] {
+        let text = relay_config(false, offline);
+        let loaded = wisp_core::Config::parse(&text, Path::new("config.toml")).unwrap();
+        assert!(loaded.unknown_keys.is_empty());
+        let daemon = loaded.config.docker.daemon;
+        assert_eq!(daemon.has_host_gateway(), offline);
+        if offline {
+            assert_eq!(daemon.extra["host-gateway-ip"], "192.0.2.1");
+        }
+    }
+}
 
 struct Guard {
     child: Child,
@@ -525,7 +554,7 @@ fn suite(docker: &Docker, transport: EngineTransport, integration: bool) {
     check_transfer(docker, transport, integration);
 }
 
-fn check_build_aliases(docker: &Docker, transport: EngineTransport) {
+fn check_build_aliases(docker: &Docker, transport: EngineTransport) -> std::net::Ipv4Addr {
     let context = tempfile::tempdir().unwrap();
     std::fs::write(
         context.path().join("Dockerfile"),
@@ -551,7 +580,7 @@ fn check_build_aliases(docker: &Docker, transport: EngineTransport) {
     let during_build = list_hosts(docker, &tag, "/build-hosts");
     let runtime = list_hosts(docker, &tag, "/etc/hosts");
     docker.run(&["rmi", &tag]);
-    network_checks::compare_build_aliases(&during_build.unwrap(), &runtime.unwrap()).unwrap();
+    network_checks::compare_build_aliases(&during_build.unwrap(), &runtime.unwrap()).unwrap()
 }
 
 fn check_transfer(docker: &Docker, transport: EngineTransport, integration: bool) {
@@ -865,7 +894,7 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(
         home.path().join("config/config.toml"),
-        format!("{CONFIG}[general]\nstart_at_login = {login}\n[engine]\nstart_at_login = false\nlazy_start = true\ntransport = \"hvsocket\"\n"),
+        relay_config(login, rootfs.is_some() && !interactive),
     )
     .unwrap();
     let suffix = run_id.unwrap_or_else(|| {
@@ -984,7 +1013,10 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             }
             binds_and_streams(&docker, EngineTransport::Hvsocket, true);
             exec_and_compose(&docker);
-            check_build_aliases(&docker, EngineTransport::Hvsocket);
+            assert_eq!(
+                check_build_aliases(&docker, EngineTransport::Hvsocket),
+                OFFLINE_GATEWAY,
+            );
         });
         if !interactive && std::env::var("WISP_TEST_OFFLINE_TRANSFER").as_deref() == Ok("1") {
             check_dockerd_continuity(&test_distro, || {
