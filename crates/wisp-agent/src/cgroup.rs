@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(memory.oom_kill, 1);
         assert_eq!(
             memory.local_oom, None,
-            "kernels before 5.2 have no local events"
+            "kernels before 5.2 have no local events",
         );
         fs::write(
             wisp.join("memory.events.local"),

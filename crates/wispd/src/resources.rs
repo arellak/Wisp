@@ -195,6 +195,22 @@ impl OomWatch {
     }
 }
 
+// The snapshot carries the engine cap even when a descendant hit a lower
+// limit. Including that value on every warning misidentifies the cause.
+fn oom_warning(event: OomEvent) -> (&'static str, Option<u64>) {
+    match event.scope {
+        OomScope::Engine => (
+            "the kernel killed processes at the engine limit (resources.memory_max)",
+            event.memory_max,
+        ),
+        OomScope::Container => (
+            "the kernel killed processes at a container's own memory limit",
+            None,
+        ),
+        OomScope::Unknown => ("the kernel killed processes due to memory pressure", None),
+    }
+}
+
 pub struct ResourceMonitor<H> {
     engine: Arc<H>,
     config: watch::Receiver<Config>,
@@ -297,12 +313,13 @@ impl<H: EngineHost> ResourceMonitor<H> {
                         }));
                     }
                     if let Some(event) = oom.observe(&stats) {
+                        let (message, memory_max) = oom_warning(event);
                         warn!(
                             kills = event.kills,
                             total = event.total,
-                            memory_max = event.memory_max,
-                            "the kernel killed processes in the engine for going over \
-                             resources.memory_max",
+                            scope = ?event.scope,
+                            memory_max,
+                            "{message}",
                         );
                         self.events.publish(Event::Oom(event));
                     }
@@ -751,7 +768,7 @@ pub(crate) mod tests {
         assert_eq!(
             watch.observe(&sample(2, Some(2))),
             None,
-            "no kill, no event"
+            "no kill, no event",
         );
         assert_eq!(
             watch.observe(&sample(3, Some(2))).map(|e| e.scope),
@@ -762,6 +779,29 @@ pub(crate) mod tests {
             Some(OomScope::Unknown),
             "an agent without local events",
         );
+    }
+
+    #[test]
+    fn only_engine_oom_warnings_log_the_engine_cap() {
+        let warning = |scope| {
+            oom_warning(OomEvent {
+                kills: 1,
+                total: 1,
+                memory_max: Some(2 * GIB),
+                scope,
+            })
+        };
+        let (engine, cap) = warning(OomScope::Engine);
+        assert!(engine.contains("resources.memory_max"));
+        assert_eq!(cap, Some(2 * GIB));
+        let (container, cap) = warning(OomScope::Container);
+        assert!(container.contains("container"));
+        assert!(!container.contains("resources.memory_max"));
+        assert_eq!(cap, None);
+        let (unknown, cap) = warning(OomScope::Unknown);
+        assert!(!unknown.contains("engine") && !unknown.contains("container"));
+        assert!(!unknown.contains("resources.memory_max"));
+        assert_eq!(cap, None);
     }
 
     #[test]

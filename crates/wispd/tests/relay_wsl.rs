@@ -1244,7 +1244,6 @@ async fn relay_scenario(fixture: Fixture) {
         tokio::task::block_in_place(|| {
             docker.run_with_input(&["import", "-", "alpine:latest"], Some(&data));
             if runtime_only {
-                runtime::run(&docker, &guard.distro);
                 return;
             }
             if interactive {
@@ -1259,7 +1258,7 @@ async fn relay_scenario(fixture: Fixture) {
             );
         });
         if runtime_only {
-            runtime::check_default(&client, &docker, &guard.distro, &pipe).await;
+            runtime::run(&client, &docker, &guard.distro, &pipe).await;
         }
         if !runtime_only
             && !interactive

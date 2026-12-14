@@ -49,7 +49,7 @@ impl Client<'_> {
     }
 }
 
-pub(super) fn run(docker: &Docker, distro: &str) {
+fn containers(docker: &Docker, distro: &str) {
     assert!(distro.starts_with("wisp-test-relay-"));
     let cli = Client(docker);
     assert_eq!(
@@ -93,12 +93,22 @@ pub(super) fn run(docker: &Docker, distro: &str) {
     );
 }
 
-pub(super) async fn check_default(
-    client: &wisp_ipc::Client,
-    docker: &Docker,
-    distro: &str,
-    pipe: &str,
-) {
+pub(super) async fn run(client: &wisp_ipc::Client, docker: &Docker, distro: &str, pipe: &str) {
+    let mut notifications = client.subscribe(wisp_ipc::Topic::Oom).await.unwrap();
+    tokio::task::block_in_place(|| containers(docker, distro));
+    let received = tokio::time::timeout(Duration::from_secs(10), notifications.recv())
+        .await
+        .unwrap();
+    let Some(wisp_ipc::Event::Oom(event)) = received else {
+        panic!("missing OOM event: {received:?}");
+    };
+    assert_eq!(event.kills, 1);
+    assert_eq!(event.scope, wisp_core::resources::OomScope::Container);
+    drop(notifications);
+    check_default(client, docker, distro, pipe).await;
+}
+
+async fn check_default(client: &wisp_ipc::Client, docker: &Docker, distro: &str, pipe: &str) {
     let cli = Client(docker);
     for selected in ["wisp", "runc"] {
         let mut config = client.get_config().await.unwrap();
