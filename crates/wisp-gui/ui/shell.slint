@@ -1,7 +1,11 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "theme.slint";
 import { ButtonKind, ComposeRow, ContainerDetail, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EnginePhase, EngineStatus, FeedPhase, ImageDetail, ImageRow, ImageSelection, JsonRow, KeyValue, ListFilter, ListKey, ListStats, LogLine, LogOptions, LogSearch, NavEntry, NetworkRow, Page, PruneEstimate, PruneScope, ResourceFeed, ResourceKind, RunForm, RunPreview, SortState, StatTile, ToastAction, ToastData, VolumeRow } from "types.slint";
-import { AppHeader } from "components/app-header.slint";
+import { TopBar } from "components/top-bar.slint";
+import { StatusBar } from "components/status-bar.slint";
+import { SearchResults } from "components/search-results.slint";
+import { GlobalSearch } from "globals/global-search.slint";
+import { DashboardData } from "globals/dashboard.slint";
 import { TerminalState } from "globals/terminal-state.slint";
 import { ComposeState } from "globals/compose-state.slint";
 import { PullFlow } from "globals/pull-flow.slint";
@@ -142,21 +146,22 @@ export component AppWindow inherits Window {
         }
     }
     property <bool> confirm-stop;
+    property <bool> confirm-restart;
     property <bool> toast-open;
     property <ToastData> toast;
     property <[NavEntry]> base-entries: [
         { page: Page.dashboard, label: "Dashboard", icon: Icons.dashboard },
         { page: Page.containers, label: "Containers", icon: Icons.containers },
-        { page: Page.compose, label: "Compose", icon: Icons.compose },
         { page: Page.images, label: "Images", icon: Icons.images },
-        { page: Page.builds, label: "Builds", icon: Icons.compose },
         { page: Page.volumes, label: "Volumes", icon: Icons.volumes },
         { page: Page.networks, label: "Networks", icon: Icons.networks },
-        { page: Page.tools, label: "Tools", icon: Icons.gallery },
-        { page: Page.settings, label: "Settings", icon: Icons.settings },
-        { page: Page.troubleshoot, label: "Troubleshoot", icon: Icons.troubleshoot },
+        { page: Page.builds, label: "Builds", icon: Icons.hammer },
+    ];
+    property <[NavEntry]> tool-entries: [
+        { page: Page.tools, label: "Tools", icon: Icons.puzzle },
     ];
     property <[NavEntry]> debug-entries: [
+        { page: Page.tools, label: "Tools", icon: Icons.puzzle },
         { page: Page.gallery, label: "Gallery", icon: Icons.gallery },
     ];
 
@@ -188,6 +193,10 @@ export component AppWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.alt && (event.text == "k" || event.text == "K") {
+                top-bar.focus-search();
+                return accept;
+            }
             if event.modifiers.control && !event.modifiers.alt && (event.text == "p" || event.text == "P") {
                 PullFlow.begin("");
                 return accept;
@@ -199,301 +208,330 @@ export component AppWindow inherits Window {
             return reject;
         }
 
-        HorizontalLayout {
-            Sidebar {
-                entries: root.base-entries;
-                extra-entries: root.show-gallery ? root.debug-entries : [];
-                current: root.page;
-                version: "Version " + root.app-version;
-                navigate(page) => {
-                    root.page = page;
+        VerticalLayout {
+            top-bar := TopBar {
+                settings-active: root.page == Page.settings;
+                troubleshoot-active: root.page == Page.troubleshoot;
+                pull => {
+                    PullFlow.begin("");
+                }
+                open-settings => {
+                    root.page = Page.settings;
+                }
+                open-troubleshoot => {
+                    root.page = Page.troubleshoot;
                 }
             }
-            VerticalLayout {
-                AppHeader {
-                    title: root.page == Page.gallery ? "Gallery" : "Wisp";
-                    engine: root.engine;
-                    start-engine => {
-                        root.start-engine();
-                    }
-                    stop-engine => {
-                        root.confirm-stop = true;
-                    }
-                    pull => {
-                        PullFlow.begin("");
+            HorizontalLayout {
+                vertical-stretch: 1;
+                Sidebar {
+                    entries: root.base-entries;
+                    lower-entries: root.show-gallery ? root.debug-entries : root.tool-entries;
+                    current: root.page == Page.compose ? Page.containers : root.page;
+                    navigate(page) => {
+                        root.page = page;
                     }
                 }
-                if !root.engine.daemon-online && root.engine.phase == EnginePhase.offline: HorizontalLayout {
-                    padding: Theme.space-l;
-                    padding-bottom: 0;
-                    ConnectionBanner {
-                        title: root.engine.label;
-                        message: root.engine.detail;
-                        tone: root.engine.tone;
-                        action => {
-                            root.retry-connection();
+                VerticalLayout {
+                    if !root.engine.daemon-online && root.engine.phase == EnginePhase.offline: HorizontalLayout {
+                        padding: Theme.space-l;
+                        padding-bottom: 0;
+                        ConnectionBanner {
+                            title: root.engine.label;
+                            message: root.engine.detail;
+                            tone: root.engine.tone;
+                            action => {
+                                root.retry-connection();
+                            }
                         }
                     }
-                }
-                // Settings → About already shows this notice inside its update card.
-                if UpdateState.view.reboot-notice != "" && !(root.page == Page.settings && root.settings-tab == 4): RebootNotice {
-                    padding: Theme.space-l;
-                    padding-bottom: 0;
-                }
-                if UpdateState.view.stage == UpdateStage.available || UpdateState.view.stage == UpdateStage.rollback: HorizontalLayout {
-                    padding: Theme.space-l;
-                    padding-bottom: 0;
-                    UpdateBanner { }
-                }
-                Rectangle {
-                    vertical-stretch: 1;
+                    // Settings → About already shows this notice inside its update card.
+                    if UpdateState.view.reboot-notice != "" && !(root.page == Page.settings && root.settings-tab == 4): RebootNotice {
+                        padding: Theme.space-l;
+                        padding-bottom: 0;
+                    }
+                    if UpdateState.view.stage == UpdateStage.available || UpdateState.view.stage == UpdateStage.rollback: HorizontalLayout {
+                        padding: Theme.space-l;
+                        padding-bottom: 0;
+                        UpdateBanner { }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
 
-                    if root.page == Page.dashboard: DashboardPage {
-                        engine: root.engine;
-                        engine-details: root.engine-details;
-                        start-engine => {
-                            root.start-engine();
+                        if root.page == Page.dashboard: DashboardPage {
+                            engine: root.engine;
+                            engine-details: root.engine-details;
+                            start-engine => {
+                                root.start-engine();
+                            }
+                            stop-engine => {
+                                root.confirm-stop = true;
+                            }
                         }
-                        stop-engine => {
-                            root.confirm-stop = true;
+                        if root.page == Page.containers && !root.container-detail.open: ContainersPage {
+                            engine: root.engine;
+                            feed: root.resource-feed;
+                            rows: root.containers;
+                            selection: root.container-selection;
+                            stats: root.container-stats;
+                            sort: root.container-sort;
+                            filter: root.container-filter;
+                            row-clicked(index, ctrl, shift) => {
+                                root.resource-clicked(ResourceKind.containers, index, ctrl, shift);
+                            }
+                            key-pressed(key, shift) => {
+                                return root.resource-key(ResourceKind.containers, key, shift);
+                            }
+                            filter-changed(filter) => {
+                                root.container-filter = filter;
+                                root.resource-filter-changed(ResourceKind.containers, filter);
+                            }
+                            sort-requested(column) => {
+                                root.resource-sort-requested(ResourceKind.containers, column);
+                            }
+                            action(op) => {
+                                root.container-action(op);
+                            }
+                            remove(volumes) => {
+                                root.remove-containers(volumes);
+                            }
+                            open-link(url) => {
+                                root.open-link(url);
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                            show-images => {
+                                root.page = Page.images;
+                            }
+                            open-detail(tab) => {
+                                root.open-container(tab);
+                            }
+                            open-row(index, tab) => {
+                                root.open-container-row(index, tab);
+                            }
+                        }
+                        if root.page == Page.containers && root.container-detail.open: ContainerDetailPage {
+                            engine: root.engine;
+                            detail: root.container-detail;
+                            log-lines: root.container-logs;
+                            log-revision: root.container-log-revision;
+                            log-options: root.container-log-options;
+                            log-search: root.container-log-search;
+                            inspect: root.container-inspect;
+                            usage: root.container-usage;
+                            tab <=> root.container-tab;
+                            back => {
+                                root.close-container();
+                            }
+                            tab-changed(tab) => {
+                                root.container-tab-changed(tab);
+                            }
+                            action(op) => {
+                                root.container-detail-action(op);
+                            }
+                            remove(volumes) => {
+                                root.remove-detail-container(volumes);
+                            }
+                            open-terminal => {
+                                root.open-terminal();
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                            log-options-changed(options) => {
+                                root.container-log-options-changed(options);
+                            }
+                            log-search-changed(query) => {
+                                root.container-log-search-changed(query);
+                            }
+                            log-find(forward) => {
+                                return root.container-log-find(forward);
+                            }
+                            copy-logs => {
+                                root.copy-container-logs();
+                            }
+                            save-logs => {
+                                root.save-container-logs();
+                            }
+                            copy-inspect => {
+                                root.copy-container-inspect();
+                            }
+                            inspect-toggled(row) => {
+                                root.container-inspect-toggled(row);
+                            }
+                            open-link(url) => {
+                                root.open-link(url);
+                            }
+                        }
+                        if root.page == Page.compose: ComposePage {
+                            engine: root.engine;
+                            search: root.compose-search;
+                            feed: root.resource-feed;
+                            rows: root.compose-projects;
+                            row-clicked(index, ctrl, shift) => {
+                                root.resource-clicked(ResourceKind.compose, index, ctrl, shift);
+                            }
+                            key-pressed(key, shift) => {
+                                return root.resource-key(ResourceKind.compose, key, shift);
+                            }
+                            filter-changed(filter) => {
+                                root.compose-search = filter.search;
+                                root.resource-filter-changed(ResourceKind.compose, filter);
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                        }
+                        if root.page == Page.builds: BuildsPage {
+                            running: root.engine.phase == EnginePhase.running;
+                            start-engine => { root.start-engine(); }
+                        }
+                        if root.page == Page.images: ImagesPage {
+                            engine: root.engine;
+                            feed: root.resource-feed;
+                            rows: root.images;
+                            selection: root.image-selection;
+                            stats: root.image-stats;
+                            sort: root.image-sort;
+                            filter: root.image-filter;
+                            prune-estimate: root.prune-estimate;
+                            detail: root.image-detail;
+                            row-clicked(index, ctrl, shift) => {
+                                root.resource-clicked(ResourceKind.images, index, ctrl, shift);
+                            }
+                            key-pressed(key, shift) => {
+                                return root.resource-key(ResourceKind.images, key, shift);
+                            }
+                            filter-changed(filter) => {
+                                root.image-filter = filter;
+                                root.resource-filter-changed(ResourceKind.images, filter);
+                            }
+                            sort-requested(column) => {
+                                root.resource-sort-requested(ResourceKind.images, column);
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                            check-tag(target) => {
+                                return root.check-tag(target);
+                            }
+                            preview-run(form) => {
+                                return root.preview-run(form);
+                            }
+                            remove(force) => {
+                                root.remove-images(force);
+                            }
+                            tag(target) => {
+                                root.tag-image(target);
+                            }
+                            prune(scope) => {
+                                root.prune-images(scope);
+                            }
+                            run(form) => {
+                                root.run-image(form);
+                            }
+                            inspect => {
+                                root.inspect-image();
+                            }
+                        }
+                        if root.page == Page.volumes: VolumesPage {
+                            engine: root.engine;
+                            search: root.volume-search;
+                            feed: root.resource-feed;
+                            rows: root.volumes;
+                            row-clicked(index, ctrl, shift) => {
+                                root.resource-clicked(ResourceKind.volumes, index, ctrl, shift);
+                            }
+                            key-pressed(key, shift) => {
+                                return root.resource-key(ResourceKind.volumes, key, shift);
+                            }
+                            filter-changed(filter) => {
+                                root.volume-search = filter.search;
+                                root.resource-filter-changed(ResourceKind.volumes, filter);
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                        }
+                        if root.page == Page.networks: NetworksPage {
+                            engine: root.engine;
+                            search: root.network-search;
+                            feed: root.resource-feed;
+                            rows: root.networks;
+                            row-clicked(index, ctrl, shift) => {
+                                root.resource-clicked(ResourceKind.networks, index, ctrl, shift);
+                            }
+                            key-pressed(key, shift) => {
+                                return root.resource-key(ResourceKind.networks, key, shift);
+                            }
+                            filter-changed(filter) => {
+                                root.network-search = filter.search;
+                                root.resource-filter-changed(ResourceKind.networks, filter);
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                        }
+                        if root.page == Page.tools: ToolsPage { }
+                        if root.page == Page.settings: SettingsPage {
+                            tab <=> root.settings-tab;
+                        }
+                        if root.page == Page.troubleshoot: TroubleshootPage {
+                            engine: root.engine;
+                            diagnostics: root.diagnostics;
+                            log-lines: root.log-lines;
+                            retry-connection => {
+                                root.retry-connection();
+                            }
+                        }
+                        if root.page == Page.migrate: MigratePage {
+                            engine: root.engine;
+                            close => {
+                                root.page = Page.dashboard;
+                            }
+                            start-engine => {
+                                root.start-engine();
+                            }
+                        }
+                        if root.page == Page.gallery && root.show-gallery: GalleryPage {
+                            log-lines: root.sample-log-lines;
+                            theme-requested(preference) => {
+                                root.apply-theme(preference);
+                            }
                         }
                     }
-                    if root.page == Page.containers && !root.container-detail.open: ContainersPage {
-                        engine: root.engine;
-                        feed: root.resource-feed;
-                        rows: root.containers;
-                        selection: root.container-selection;
-                        stats: root.container-stats;
-                        sort: root.container-sort;
-                        filter: root.container-filter;
-                        row-clicked(index, ctrl, shift) => {
-                            root.resource-clicked(ResourceKind.containers, index, ctrl, shift);
-                        }
-                        key-pressed(key, shift) => {
-                            return root.resource-key(ResourceKind.containers, key, shift);
-                        }
-                        filter-changed(filter) => {
-                            root.container-filter = filter;
-                            root.resource-filter-changed(ResourceKind.containers, filter);
-                        }
-                        sort-requested(column) => {
-                            root.resource-sort-requested(ResourceKind.containers, column);
-                        }
-                        action(op) => {
-                            root.container-action(op);
-                        }
-                        remove(volumes) => {
-                            root.remove-containers(volumes);
-                        }
-                        open-link(url) => {
-                            root.open-link(url);
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                        show-images => {
-                            root.page = Page.images;
-                        }
-                        open-detail(tab) => {
-                            root.open-container(tab);
-                        }
-                        open-row(index, tab) => {
-                            root.open-container-row(index, tab);
-                        }
-                    }
-                    if root.page == Page.containers && root.container-detail.open: ContainerDetailPage {
-                        engine: root.engine;
-                        detail: root.container-detail;
-                        log-lines: root.container-logs;
-                        log-revision: root.container-log-revision;
-                        log-options: root.container-log-options;
-                        log-search: root.container-log-search;
-                        inspect: root.container-inspect;
-                        usage: root.container-usage;
-                        tab <=> root.container-tab;
-                        back => {
-                            root.close-container();
-                        }
-                        tab-changed(tab) => {
-                            root.container-tab-changed(tab);
-                        }
-                        action(op) => {
-                            root.container-detail-action(op);
-                        }
-                        remove(volumes) => {
-                            root.remove-detail-container(volumes);
-                        }
-                        open-terminal => {
-                            root.open-terminal();
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                        log-options-changed(options) => {
-                            root.container-log-options-changed(options);
-                        }
-                        log-search-changed(query) => {
-                            root.container-log-search-changed(query);
-                        }
-                        log-find(forward) => {
-                            return root.container-log-find(forward);
-                        }
-                        copy-logs => {
-                            root.copy-container-logs();
-                        }
-                        save-logs => {
-                            root.save-container-logs();
-                        }
-                        copy-inspect => {
-                            root.copy-container-inspect();
-                        }
-                        inspect-toggled(row) => {
-                            root.container-inspect-toggled(row);
-                        }
-                        open-link(url) => {
-                            root.open-link(url);
-                        }
-                    }
-                    if root.page == Page.compose: ComposePage {
-                        engine: root.engine;
-                        search: root.compose-search;
-                        feed: root.resource-feed;
-                        rows: root.compose-projects;
-                        row-clicked(index, ctrl, shift) => {
-                            root.resource-clicked(ResourceKind.compose, index, ctrl, shift);
-                        }
-                        key-pressed(key, shift) => {
-                            return root.resource-key(ResourceKind.compose, key, shift);
-                        }
-                        filter-changed(filter) => {
-                            root.compose-search = filter.search;
-                            root.resource-filter-changed(ResourceKind.compose, filter);
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                    }
-                    if root.page == Page.builds: BuildsPage {
-                        running: root.engine.phase == EnginePhase.running;
-                        start-engine => { root.start-engine(); }
-                    }
-                    if root.page == Page.images: ImagesPage {
-                        engine: root.engine;
-                        feed: root.resource-feed;
-                        rows: root.images;
-                        selection: root.image-selection;
-                        stats: root.image-stats;
-                        sort: root.image-sort;
-                        filter: root.image-filter;
-                        prune-estimate: root.prune-estimate;
-                        detail: root.image-detail;
-                        row-clicked(index, ctrl, shift) => {
-                            root.resource-clicked(ResourceKind.images, index, ctrl, shift);
-                        }
-                        key-pressed(key, shift) => {
-                            return root.resource-key(ResourceKind.images, key, shift);
-                        }
-                        filter-changed(filter) => {
-                            root.image-filter = filter;
-                            root.resource-filter-changed(ResourceKind.images, filter);
-                        }
-                        sort-requested(column) => {
-                            root.resource-sort-requested(ResourceKind.images, column);
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                        check-tag(target) => {
-                            return root.check-tag(target);
-                        }
-                        preview-run(form) => {
-                            return root.preview-run(form);
-                        }
-                        remove(force) => {
-                            root.remove-images(force);
-                        }
-                        tag(target) => {
-                            root.tag-image(target);
-                        }
-                        prune(scope) => {
-                            root.prune-images(scope);
-                        }
-                        run(form) => {
-                            root.run-image(form);
-                        }
-                        inspect => {
-                            root.inspect-image();
-                        }
-                    }
-                    if root.page == Page.volumes: VolumesPage {
-                        engine: root.engine;
-                        search: root.volume-search;
-                        feed: root.resource-feed;
-                        rows: root.volumes;
-                        row-clicked(index, ctrl, shift) => {
-                            root.resource-clicked(ResourceKind.volumes, index, ctrl, shift);
-                        }
-                        key-pressed(key, shift) => {
-                            return root.resource-key(ResourceKind.volumes, key, shift);
-                        }
-                        filter-changed(filter) => {
-                            root.volume-search = filter.search;
-                            root.resource-filter-changed(ResourceKind.volumes, filter);
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                    }
-                    if root.page == Page.networks: NetworksPage {
-                        engine: root.engine;
-                        search: root.network-search;
-                        feed: root.resource-feed;
-                        rows: root.networks;
-                        row-clicked(index, ctrl, shift) => {
-                            root.resource-clicked(ResourceKind.networks, index, ctrl, shift);
-                        }
-                        key-pressed(key, shift) => {
-                            return root.resource-key(ResourceKind.networks, key, shift);
-                        }
-                        filter-changed(filter) => {
-                            root.network-search = filter.search;
-                            root.resource-filter-changed(ResourceKind.networks, filter);
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                    }
-                    if root.page == Page.tools: ToolsPage { }
-                    if root.page == Page.settings: SettingsPage {
-                        tab <=> root.settings-tab;
-                    }
-                    if root.page == Page.troubleshoot: TroubleshootPage {
-                        engine: root.engine;
-                        diagnostics: root.diagnostics;
-                        log-lines: root.log-lines;
-                        retry-connection => {
-                            root.retry-connection();
-                        }
-                    }
-                    if root.page == Page.migrate: MigratePage {
-                        engine: root.engine;
-                        close => {
-                            root.page = Page.dashboard;
-                        }
-                        start-engine => {
-                            root.start-engine();
-                        }
-                    }
-                    if root.page == Page.gallery && root.show-gallery: GalleryPage {
-                        log-lines: root.sample-log-lines;
-                        theme-requested(preference) => {
-                            root.apply-theme(preference);
-                        }
-                    }
+                }
+            }
+            StatusBar {
+                engine: root.engine;
+                version: root.app-version;
+                start-engine => {
+                    root.start-engine();
+                }
+                stop-engine => {
+                    root.confirm-stop = true;
+                }
+                restart-engine => {
+                    root.confirm-restart = true;
                 }
             }
         }
 
+    }
+
+    if GlobalSearch.open: TouchArea {
+        y: top-bar.height;
+        height: parent.height - top-bar.height;
+        clicked => {
+            GlobalSearch.dismiss();
+        }
+    }
+
+    if GlobalSearch.open: SearchResults {
+        x: top-bar.search-x;
+        y: top-bar.height - Theme.space-xs;
+        width: top-bar.search-width;
     }
 
     if ComposeState.creating: ComposeCreateDialog {
@@ -535,6 +573,25 @@ export component AppWindow inherits Window {
         width: parent.width;
         height: parent.height;
         running-containers: root.engine.phase == EnginePhase.running ? root.container-stats.active : 0;
+    }
+
+    if root.confirm-restart: ConfirmDialog {
+        width: parent.width;
+        height: parent.height;
+        title: "Restart the engine?";
+        message: "Running containers stop; those with a restart policy start again.";
+        confirm-text: "Restart engine";
+        confirm-kind: ButtonKind.danger;
+        init => {
+            self.focus();
+        }
+        confirmed => {
+            root.confirm-restart = false;
+            DashboardData.restart-engine();
+        }
+        cancelled => {
+            root.confirm-restart = false;
+        }
     }
 
     if root.confirm-stop: ConfirmDialog {

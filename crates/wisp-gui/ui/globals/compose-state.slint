@@ -18,6 +18,7 @@ export global ComposeState {
     callback open-project(tab: DetailTab);
     callback close-project();
     callback action(op: ComposeOp, volumes: bool);
+    callback project-action(name: string, op: ComposeOp, volumes: bool);
     callback cancel-run();
     callback close-run();
     callback show-run();

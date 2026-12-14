@@ -14,7 +14,7 @@ use crate::{
         details::{self, Diagnostics},
         logs::{self, LogModel},
         navigation, networks, pull,
-        resources::{Change, FeedStatus, Resources, format},
+        resources::{Change, FeedStatus, Filter, Resources, format},
         settings::{self, startup::StartupProbe},
         troubleshoot, update, volumes,
     },
@@ -86,6 +86,7 @@ pub fn bind(app: &AppWindow, config: &Config, context: &StoreContext, requests: 
     networks::bind(app, requests);
     compose::bind(app, requests, context.downloads_dir.clone());
     detail::bind(app, requests, context.downloads_dir.clone());
+    super::search::bind(app, requests);
     render(app, &Connection::Connecting, context);
 }
 
@@ -100,7 +101,16 @@ fn bind_resources(app: &AppWindow, resources: &Resources) {
         show_all,
         grouped: false,
     };
-    app.set_container_filter(filter(resources.containers.show_all()));
+    let containers = ui::ListFilter {
+        grouped: true,
+        ..filter(resources.containers.show_all())
+    };
+    resources.containers.set_filter(&Filter {
+        search: String::new(),
+        show_all: containers.show_all,
+        grouped: true,
+    });
+    app.set_container_filter(containers);
     app.set_image_filter(filter(resources.images.show_all()));
     bindings::sync(app, &resources.view());
     dashboard::sync(app, &resources.view());

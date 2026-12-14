@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, StatusTone, ThemePreference } from "../theme.slint";
 import { ButtonKind, ColumnDef, EnginePhase, EngineStatus, LogLine } from "../types.slint";
-import { AppHeader } from "../components/app-header.slint";
+import { StatusBar } from "../components/status-bar.slint";
 import { Button } from "../components/button.slint";
 import { Card } from "../components/card.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
@@ -248,7 +248,7 @@ export component GalleryPage inherits ScrollView {
         }
 
         GallerySection {
-            title: "Card, PageHeader, AppHeader and ConnectionBanner";
+            title: "Card, PageHeader, StatusBar and ConnectionBanner";
             Card {
                 title: "Nested card";
                 PageHeader {
@@ -259,9 +259,9 @@ export component GalleryPage inherits ScrollView {
                     }
                 }
             }
-            AppHeader {
-                title: "Header";
+            StatusBar {
                 engine: root.sample-engine;
+                version: "0.0.0";
             }
             ConnectionBanner {
                 title: "wispd is not running";

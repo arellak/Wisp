@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { ColumnDef, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
+import { ColumnDef, ComposeOp, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
 import { ContainerCells, ContainerGroupCells } from "../components/container-cells.slint";
 import { ContainerRowMenu } from "../components/container-row-menu.slint";
 import { ContainerToolbar } from "../components/container-toolbar.slint";
@@ -8,6 +8,8 @@ import { ContainersEmptyState } from "../components/containers-empty.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { RemoveContainerDialog } from "../components/remove-container-dialog.slint";
+import { ComposeDownDialog } from "../components/compose-down-dialog.slint";
+import { ComposeState } from "../globals/compose-state.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
@@ -33,20 +35,38 @@ export component ContainersPage inherits Rectangle {
     callback open-row(index: int, tab: DetailTab);
 
     property <[ColumnDef]> columns: [
-        { title: "Name", width: 220px, sortable: true },
-        { title: "Image", width: 190px, sortable: true },
-        { title: "State", width: 140px, sortable: true },
-        { title: "Ports", width: 160px, sortable: true },
-        { title: "Created", width: 130px, sortable: true },
-        { title: "", width: 48px, sortable: false },
+        { title: "Name", width: 200px, sortable: true },
+        { title: "Image", width: 170px, sortable: true },
+        { title: "Status", width: 130px, sortable: true },
+        { title: "Ports", width: 130px, sortable: true },
+        { title: "Created", width: 110px, sortable: true },
+        { title: "Actions", width: 108px, sortable: false },
     ];
     property <int> cursor: -1;
     property <bool> confirm-remove;
+    property <string> down-project;
+
+    function target(i: int) {
+        root.cursor = i;
+        if !root.rows[i].selected {
+            root.row-clicked(i, false, false);
+        }
+    }
+
+    function only(i: int) {
+        root.cursor = i;
+        root.row-clicked(i, false, false);
+    }
 
     ResourcePage {
         title: "Containers";
         subtitle: root.stats.summary + (root.selection.count > 0 ? "  ·  " + root.selection.count + " selected" : "");
         noun: "containers";
+        create-label: "New project";
+        create => {
+            ComposeState.create-error = "";
+            ComposeState.creating = true;
+        }
         search: root.filter.search;
         search-edited(text) => {
             root.filter-changed({ search: text, show-all: root.filter.show-all, grouped: root.filter.grouped });
@@ -62,8 +82,8 @@ export component ContainersPage inherits Rectangle {
             remove => {
                 root.confirm-remove = true;
             }
-            open(tab) => {
-                root.open-detail(tab);
+            clear-selection => {
+                root.key-pressed(ListKey.clear, false);
             }
             filter-changed(filter) => {
                 root.filter-changed(filter);
@@ -83,8 +103,14 @@ export component ContainersPage inherits Rectangle {
             columns: root.columns;
             sort-column: root.sort.column;
             sort-ascending: root.sort.ascending;
+            selectable: true;
+            row-count: root.stats.shown;
+            selected-count: root.selection.count;
             sort-requested(column) => {
                 root.sort-requested(column);
+            }
+            toggle-all => {
+                root.key-pressed(root.selection.count > 0 ? ListKey.clear : ListKey.select-all, false);
             }
             start-engine => {
                 root.start-engine();
@@ -112,13 +138,26 @@ export component ContainersPage inherits Rectangle {
                 }
 
                 list := ListView {
-                    for row[i] in root.rows: ContainerRowMenu {
-                        height: Theme.table-row-height;
-                        group: row.group;
+                    for row[i] in root.rows: menu := ContainerRowMenu {
+                        height: Theme.table-row-height + 8px;
+                        item: row;
+                        engine-running: root.engine.can-stop;
                         open(tab) => {
                             keys.focus();
                             root.cursor = i;
                             root.open-row(i, tab);
+                        }
+                        action(op) => {
+                            root.target(i);
+                            root.action(op);
+                        }
+                        remove => {
+                            if row.group {
+                                root.down-project = row.name;
+                            } else {
+                                root.target(i);
+                                root.confirm-remove = root.selection.can-remove;
+                            }
                         }
 
                         DataTableRow {
@@ -140,25 +179,66 @@ export component ContainersPage inherits Rectangle {
                             if row.group: ContainerGroupCells {
                                 item: row;
                                 columns: root.columns;
-                                logs => {
-                                    root.open-row(i, DetailTab.logs);
+                                engine-running: root.engine.can-stop;
+                                open => {
+                                    root.open-row(i, DetailTab.first);
+                                }
+                                toggle-run => {
+                                    ComposeState.project-action(row.name, row.running ? ComposeOp.stop : ComposeOp.up, false);
+                                }
+                                remove => {
+                                    root.down-project = row.name;
+                                }
+                                more => {
+                                    menu.show({ x: menu.width - 72px, y: menu.height });
                                 }
                             }
                             if !row.group: ContainerCells {
                                 item: row;
                                 columns: root.columns;
                                 indent: root.filter.grouped && row.nested;
+                                engine-running: root.engine.can-stop;
+                                check => {
+                                    keys.focus();
+                                    root.cursor = i;
+                                    root.row-clicked(i, true, false);
+                                }
+                                open => {
+                                    root.cursor = i;
+                                    root.open-row(i, DetailTab.first);
+                                }
                                 open-link(url) => {
                                     root.open-link(url);
                                 }
-                                logs => {
-                                    root.open-row(i, DetailTab.logs);
+                                toggle-run => {
+                                    root.only(i);
+                                    root.action(row.running || row.paused ? ContainerOp.stop : ContainerOp.start);
+                                }
+                                more => {
+                                    menu.show({ x: menu.width - 72px, y: menu.height });
+                                }
+                                remove => {
+                                    root.only(i);
+                                    root.confirm-remove = root.selection.can-remove;
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if root.down-project != "": ComposeDownDialog {
+        width: parent.width;
+        height: parent.height;
+        project: root.down-project;
+        down(volumes) => {
+            ComposeState.project-action(root.down-project, ComposeOp.down, volumes);
+            root.down-project = "";
+        }
+        cancelled => {
+            root.down-project = "";
         }
     }
 

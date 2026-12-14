@@ -12,6 +12,13 @@ export struct DiskSummary {
     busy: bool,
 }
 
+export struct FooterStats {
+    known: bool,
+    memory: string,
+    cpu: string,
+    disk: string,
+}
+
 export struct CountTile {
     label: string,
     value: string,
@@ -39,6 +46,7 @@ export global DashboardData {
     in property <int> points: 150;
     in property <[StatTile]> tiles;
     in property <DiskSummary> disk;
+    in property <FooterStats> footer;
     in property <[CountTile]> counts;
     in property <[RunningRow]> running;
     in property <string> running-more;

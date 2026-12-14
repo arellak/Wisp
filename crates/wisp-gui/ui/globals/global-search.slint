@@ -1,0 +1,31 @@
+export struct SearchHit {
+    kind: string,
+    name: string,
+    detail: string,
+}
+
+export global GlobalSearch {
+    in-out property <string> query;
+    in property <[SearchHit]> hits;
+    in-out property <int> current;
+    in-out property <bool> open;
+    callback query-changed(text: string);
+    callback choose(index: int);
+
+    public function edit(text: string) {
+        self.query = text;
+        self.current = 0;
+        self.open = text != "";
+        self.query-changed(text);
+    }
+
+    public function pick(index: int) {
+        self.open = false;
+        self.query = "";
+        self.choose(index);
+    }
+
+    public function dismiss() {
+        self.open = false;
+    }
+}

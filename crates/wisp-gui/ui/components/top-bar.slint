@@ -1,0 +1,150 @@
+import { Theme } from "../theme.slint";
+import { GlobalSearch } from "../globals/global-search.slint";
+import { IconButton } from "icon-button.slint";
+import { Icons } from "icon.slint";
+import { SearchField } from "search-field.slint";
+
+export component TopBar inherits Rectangle {
+    in property <bool> settings-active;
+    in property <bool> troubleshoot-active;
+    out property <length> search-x: search.x;
+    out property <length> search-width: search.width;
+    callback pull();
+    callback open-settings();
+    callback open-troubleshoot();
+
+    public function focus-search() {
+        search.focus();
+    }
+
+    height: Theme.topbar-height;
+    background: Theme.sidebar;
+    accessible-role: AccessibleRole.banner;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-l;
+        padding-right: Theme.space-m;
+        spacing: Theme.space-s;
+
+        HorizontalLayout {
+            width: Theme.sidebar-width - Theme.space-l;
+            spacing: Theme.space-s;
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 22px;
+                    height: 22px;
+                    source: @image-url("../../../../website/wisp.svg");
+                    accessible-role: AccessibleRole.none;
+                }
+            }
+            Text {
+                text: "Wisp";
+                color: Theme.fg;
+                font-size: Theme.font-size-l;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        search-scope := FocusScope {
+            min-width: 220px;
+            max-width: 480px;
+            horizontal-stretch: 6;
+            capture-key-pressed(event) => {
+                if !GlobalSearch.open {
+                    return reject;
+                }
+                if event.text == Key.DownArrow {
+                    GlobalSearch.current = min(GlobalSearch.current + 1, GlobalSearch.hits.length - 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    GlobalSearch.current = max(GlobalSearch.current - 1, 0);
+                    return accept;
+                }
+                if event.text == Key.Return && GlobalSearch.hits.length > 0 {
+                    GlobalSearch.pick(GlobalSearch.current);
+                    search.text = "";
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    GlobalSearch.dismiss();
+                    return accept;
+                }
+                return reject;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                search := SearchField {
+                    preferred-width: 480px;
+                    placeholder: "Search containers, images, volumes  (Ctrl+K)";
+                    text: GlobalSearch.query;
+                    edited(text) => {
+                        GlobalSearch.edit(text);
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.download;
+                label: "Pull image (Ctrl+P)";
+                clicked => {
+                    root.pull();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: troubleshoot.width;
+                height: troubleshoot.height;
+                border-radius: Theme.radius-m;
+                background: root.troubleshoot-active ? Theme.selection : transparent;
+                troubleshoot := IconButton {
+                    icon: Icons.bug;
+                    label: "Troubleshoot";
+                    clicked => {
+                        root.open-troubleshoot();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: settings.width;
+                height: settings.height;
+                border-radius: Theme.radius-m;
+                background: root.settings-active ? Theme.selection : transparent;
+                settings := IconButton {
+                    icon: Icons.gear;
+                    label: "Settings";
+                    clicked => {
+                        root.open-settings();
+                    }
+                }
+            }
+        }
+    }
+}

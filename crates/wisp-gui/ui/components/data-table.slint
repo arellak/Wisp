@@ -1,6 +1,7 @@
 import { Theme } from "../theme.slint";
 import { ColumnDef } from "../types.slint";
 import { Icon, Icons } from "icon.slint";
+import { CheckCell } from "row-parts.slint";
 
 component HeaderCell inherits Rectangle {
     in property <ColumnDef> column;
@@ -55,13 +56,25 @@ export component DataTableHeader inherits Rectangle {
     in property <[ColumnDef]> columns;
     in property <int> sort-column: -1;
     in property <bool> sort-ascending: true;
+    in property <bool> selectable;
+    in property <int> row-count;
+    in property <int> selected-count;
     callback sort-requested(column: int);
+    callback toggle-all();
 
     height: Theme.table-row-height;
     background: Theme.surface;
 
     HorizontalLayout {
         alignment: start;
+        if root.selectable: CheckCell {
+            label: "Select all";
+            checked: root.row-count > 0 && root.selected-count >= root.row-count;
+            mixed: root.selected-count > 0;
+            toggled => {
+                root.toggle-all();
+            }
+        }
         for column[i] in root.columns: HeaderCell {
             column: column;
             sorted: i == root.sort-column;
@@ -88,7 +101,7 @@ export component DataTableRow inherits Rectangle {
     callback double-clicked(index: int);
 
     height: Theme.table-row-height;
-    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : header ? Theme.surface : mod(index, 2) == 1 ? Theme.row-alt : Theme.bg;
+    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : header ? Theme.surface : Theme.bg;
     border-width: focused ? 1px : 0px;
     border-color: Theme.accent;
     accessible-role: AccessibleRole.list-item;
@@ -106,6 +119,13 @@ export component DataTableRow inherits Rectangle {
         double-clicked => {
             root.double-clicked(root.index);
         }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+        opacity: 0.6;
     }
 
     HorizontalLayout {
@@ -142,7 +162,11 @@ export component DataTable inherits Rectangle {
     in property <[ColumnDef]> columns;
     in property <int> sort-column: -1;
     in property <bool> sort-ascending: true;
+    in property <bool> selectable;
+    in property <int> row-count;
+    in property <int> selected-count;
     callback sort-requested(column: int);
+    callback toggle-all();
 
     border-radius: Theme.radius-l;
     border-width: 1px;
@@ -157,8 +181,14 @@ export component DataTable inherits Rectangle {
             columns: root.columns;
             sort-column: root.sort-column;
             sort-ascending: root.sort-ascending;
+            selectable: root.selectable;
+            row-count: root.row-count;
+            selected-count: root.selected-count;
             sort-requested(column) => {
                 root.sort-requested(column);
+            }
+            toggle-all => {
+                root.toggle-all();
             }
         }
         @children

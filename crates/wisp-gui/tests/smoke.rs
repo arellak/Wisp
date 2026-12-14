@@ -169,7 +169,11 @@ fn renders_every_page_in_light_and_dark() {
         &context,
         Update::Resources(vec![Change::Reset(Box::new(sample_snapshot()))]),
     );
-    assert_eq!(app.get_containers().row_count(), 40);
+    assert_eq!(
+        app.get_containers().row_count(),
+        44,
+        "GH-297: 40 containers under 4 Compose group rows",
+    );
     assert_eq!(app.get_images().row_count(), 2);
     assert_eq!(app.get_images().row_data(0).unwrap().in_use, "In use (40)");
     assert_eq!(app.get_compose_projects().row_count(), 4);
@@ -190,7 +194,7 @@ fn renders_every_page_in_light_and_dark() {
         &context,
         Update::Resources(vec![Change::ContainerRemoved(format!("{:064x}", 0))]),
     );
-    assert_eq!(app.get_containers().row_count(), 39);
+    assert_eq!(app.get_containers().row_count(), 43);
     render(&window);
 
     app.hide().unwrap();

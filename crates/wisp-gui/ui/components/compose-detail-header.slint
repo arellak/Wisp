@@ -2,10 +2,10 @@ import { Theme } from "../theme.slint";
 import { ComposeDetail, ComposeOp, EngineStatus } from "../types.slint";
 import { ComposeActions } from "compose-actions.slint";
 import { StartEngineButton } from "engine-gate.slint";
-import { IconButton } from "icon-button.slint";
 import { Icons } from "icon.slint";
 import { StatusBadge } from "status-badge.slint";
 import { Toolbar } from "toolbar.slint";
+import { Breadcrumb } from "breadcrumb.slint";
 
 component ProjectTitle inherits VerticalLayout {
     in property <ComposeDetail> detail;
@@ -44,7 +44,7 @@ component ProjectTitle inherits VerticalLayout {
     }
 }
 
-export component ComposeDetailHeader inherits HorizontalLayout {
+export component ComposeDetailHeader inherits VerticalLayout {
     in property <ComposeDetail> detail;
     in property <EngineStatus> engine;
     in property <bool> busy;
@@ -55,41 +55,42 @@ export component ComposeDetailHeader inherits HorizontalLayout {
 
     property <bool> running: root.engine.can-stop;
 
-    spacing: Theme.space-m;
+    spacing: Theme.space-s;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Compose project " + root.detail.name;
 
-    VerticalLayout {
-        alignment: center;
-        IconButton {
-            icon: Icons.chevron-left;
-            label: "Back to Compose projects";
-            clicked => {
-                root.back();
-            }
+    Breadcrumb {
+        parent-title: "Containers";
+        current: root.detail.name;
+        back => {
+            root.back();
         }
     }
-    ProjectTitle {
-        detail: root.detail;
-    }
-    Toolbar {
-        alignment: end;
-        accessible-label: "Project actions";
+    HorizontalLayout {
+        spacing: Theme.space-m;
 
-        if !root.running: StartEngineButton {
-            engine: root.engine;
-            clicked => {
-                root.start-engine();
-            }
+        ProjectTitle {
+            detail: root.detail;
         }
-        ComposeActions {
-            actions: root.detail.actions;
-            enabled: root.running && !root.busy;
-            action(op) => {
-                root.action(op);
+        Toolbar {
+            alignment: end;
+            accessible-label: "Project actions";
+
+            if !root.running: StartEngineButton {
+                engine: root.engine;
+                clicked => {
+                    root.start-engine();
+                }
             }
-            down => {
-                root.down();
+            ComposeActions {
+                actions: root.detail.actions;
+                enabled: root.running && !root.busy;
+                action(op) => {
+                    root.action(op);
+                }
+                down => {
+                    root.down();
+                }
             }
         }
     }

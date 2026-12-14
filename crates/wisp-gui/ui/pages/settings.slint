@@ -13,7 +13,7 @@ import { GeneralSettings } from "../components/settings-general.slint";
 import { Notice } from "../components/notice.slint";
 import { PageHeader } from "../components/page-header.slint";
 import { ResourceSettings } from "../components/settings-resources.slint";
-import { Tabs } from "../components/tabs.slint";
+import { SectionNav } from "../components/section-nav.slint";
 import { TextViewerDialog } from "../components/text-viewer-dialog.slint";
 
 export component SettingsPage inherits Rectangle {
@@ -28,49 +28,64 @@ export component SettingsPage inherits Rectangle {
     accessible-label: "Settings";
 
     VerticalLayout {
-        ScrollView {
+        HorizontalLayout {
+            padding-left: Theme.space-xl;
+            padding-right: Theme.space-xl;
+            padding-top: Theme.space-xl;
+            PageHeader {
+                title: "Settings";
+                subtitle: "Stored in config.toml and applied through wispd";
+            }
+        }
+        HorizontalLayout {
             vertical-stretch: 1;
-            VerticalLayout {
-                padding: Theme.space-xl;
-                spacing: Theme.space-l;
-                alignment: start;
+            padding-left: Theme.space-l;
+            spacing: Theme.space-s;
 
-                PageHeader {
-                    title: "Settings";
-                    subtitle: "Stored in config.toml and applied through wispd";
-                }
-                if SettingsData.dedicated-vm-required: Notice {
-                    text: "Your administrator requires a dedicated virtual machine. This version only supports shared WSL. Wisp cannot start the engine under this policy.";
-                }
-                Tabs {
-                    tabs: ["General", "Engine", "Resources", "Docker", "About"];
+            VerticalLayout {
+                padding-top: Theme.space-l;
+                SectionNav {
+                    sections: ["General", "Engine", "Resources", "Docker Engine", "About"];
                     current <=> root.tab;
                 }
-                if SettingsData.restart.engine && root.tab != 4: ConnectionBanner {
-                    title: "Restart the engine to finish applying";
-                    message: SettingsData.restart.engine-text;
-                    tone: StatusTone.warning;
-                    action-text: "Restart engine";
-                    action => {
-                        root.confirm-restart = true;
+            }
+            ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: Theme.space-xl;
+                    padding-top: Theme.space-l;
+                    spacing: Theme.space-l;
+                    alignment: start;
+
+                    if SettingsData.dedicated-vm-required: Notice {
+                        text: "Your administrator requires a dedicated virtual machine. This version only supports shared WSL. Wisp cannot start the engine under this policy.";
                     }
-                }
-                if SettingsData.restart.daemon-text != "" && root.tab != 4: Notice {
-                    text: SettingsData.restart.daemon-text;
-                    tone: StatusTone.info;
-                }
-                if root.tab == 0: GeneralSettings {
-                    reset-requested => {
-                        root.confirm-reset = true;
+                    if SettingsData.restart.engine && root.tab != 4: ConnectionBanner {
+                        title: "Restart the engine to finish applying";
+                        message: SettingsData.restart.engine-text;
+                        tone: StatusTone.warning;
+                        action-text: "Restart engine";
+                        action => {
+                            root.confirm-restart = true;
+                        }
                     }
-                }
-                if root.tab == 1: EngineSettings { }
-                if root.tab == 2: ResourceSettings { }
-                if root.tab == 3: DockerSettings { }
-                if root.tab == 4: AboutPanel {
-                    show-document(doc) => {
-                        root.document = doc;
-                        root.viewing = true;
+                    if SettingsData.restart.daemon-text != "" && root.tab != 4: Notice {
+                        text: SettingsData.restart.daemon-text;
+                        tone: StatusTone.info;
+                    }
+                    if root.tab == 0: GeneralSettings {
+                        reset-requested => {
+                            root.confirm-reset = true;
+                        }
+                    }
+                    if root.tab == 1: EngineSettings { }
+                    if root.tab == 2: ResourceSettings { }
+                    if root.tab == 3: DockerSettings { }
+                    if root.tab == 4: AboutPanel {
+                        show-document(doc) => {
+                            root.document = doc;
+                            root.viewing = true;
+                        }
                     }
                 }
             }

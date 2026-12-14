@@ -1,9 +1,11 @@
+import { Theme } from "../theme.slint";
 import { ListView } from "std-widgets.slint";
 import { ButtonKind, ColumnDef, EngineStatus, ImageDetail, ImageRow, ImageSelection, ListFilter, ListKey, ListStats, PruneEstimate, PruneScope, ResourceFeed, RunForm, RunPreview, SortState } from "../types.slint";
 import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ImageCells } from "../components/image-cells.slint";
+import { ImageRowMenu } from "../components/image-row-menu.slint";
 import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
 import { ImageReportDialog } from "../components/image-report-dialog.slint";
 import { ImageReportState } from "../globals/image-report.slint";
@@ -45,17 +47,30 @@ export component ImagesPage inherits Rectangle {
     callback inspect();
 
     property <[ColumnDef]> columns: [
-        { title: "Repository", width: 240px, sortable: true },
-        { title: "Tag", width: 120px, sortable: true },
-        { title: "Image ID", width: 130px, sortable: true },
-        { title: "In use", width: 130px, sortable: true },
-        { title: "Created", width: 150px, sortable: true },
-        { title: "Size", width: 90px, sortable: true },
+        { title: "Name", width: 220px, sortable: true },
+        { title: "Tag", width: 100px, sortable: true },
+        { title: "Image ID", width: 120px, sortable: true },
+        { title: "Status", width: 120px, sortable: true },
+        { title: "Created", width: 120px, sortable: true },
+        { title: "Size", width: 80px, sortable: true },
+        { title: "Actions", width: 108px, sortable: false },
     ];
     property <int> cursor: -1;
     property <bool> force;
     property <ImageDialog> dialog;
     property <string> registry;
+
+    function target(i: int) {
+        root.cursor = i;
+        if !root.rows[i].selected {
+            root.row-clicked(i, false, false);
+        }
+    }
+
+    function only(i: int) {
+        root.cursor = i;
+        root.row-clicked(i, false, false);
+    }
 
     function details() {
         root.inspect();
@@ -95,6 +110,9 @@ export component ImagesPage inherits Rectangle {
             prune => {
                 root.dialog = ImageDialog.prune;
             }
+            clear-selection => {
+                root.key-pressed(ListKey.clear, false);
+            }
             filter-changed(filter) => {
                 root.filter-changed(filter);
             }
@@ -112,8 +130,14 @@ export component ImagesPage inherits Rectangle {
             columns: root.columns;
             sort-column: root.sort.column;
             sort-ascending: root.sort.ascending;
+            selectable: true;
+            row-count: root.rows.length;
+            selected-count: root.selection.count;
             sort-requested(column) => {
                 root.sort-requested(column);
+            }
+            toggle-all => {
+                root.key-pressed(root.selection.count > 0 ? ListKey.clear : ListKey.select-all, false);
             }
             start-engine => {
                 root.start-engine();
@@ -161,19 +185,73 @@ export component ImagesPage inherits Rectangle {
                             self.ensure-row-visible(root.cursor, ScrollBehavior.instant);
                         }
                     }
-                    for row[i] in root.rows: DataTableRow {
-                        index: i;
-                        selected: row.selected;
-                        focused: i == root.cursor && keys.has-focus;
-                        label: row.repository + ":" + row.tag + ", " + row.in-use;
-                        clicked(index, ctrl, shift) => {
-                            keys.focus();
-                            root.cursor = index;
-                            root.row-clicked(index, ctrl, shift);
+                    for row[i] in root.rows: menu := ImageRowMenu {
+                        height: Theme.table-row-height;
+                        engine-running: root.engine.can-stop;
+                        run => {
+                            root.target(i);
+                            root.dialog = ImageDialog.run;
                         }
-                        ImageCells {
-                            item: row;
-                            columns: root.columns;
+                        details => {
+                            root.target(i);
+                            root.details();
+                        }
+                        tag => {
+                            root.target(i);
+                            root.dialog = ImageDialog.tag;
+                        }
+                        push => {
+                            root.target(i);
+                            root.dialog = ImageDialog.push;
+                        }
+                        remove => {
+                            root.target(i);
+                            root.force = false;
+                            root.dialog = ImageDialog.remove;
+                        }
+
+                        DataTableRow {
+                            width: parent.width;
+                            height: parent.height;
+                            index: i;
+                            selected: row.selected;
+                            focused: i == root.cursor && keys.has-focus;
+                            label: row.repository + ":" + row.tag + ", " + row.in-use;
+                            clicked(index, ctrl, shift) => {
+                                keys.focus();
+                                root.cursor = index;
+                                root.row-clicked(index, ctrl, shift);
+                            }
+                            double-clicked(index) => {
+                                root.only(index);
+                                root.details();
+                            }
+                            ImageCells {
+                                item: row;
+                                columns: root.columns;
+                                engine-running: root.engine.can-stop;
+                                check => {
+                                    keys.focus();
+                                    root.cursor = i;
+                                    root.row-clicked(i, true, false);
+                                }
+                                open => {
+                                    root.only(i);
+                                    root.details();
+                                }
+                                run => {
+                                    root.only(i);
+                                    root.dialog = ImageDialog.run;
+                                }
+                                more => {
+                                    menu.show({ x: menu.width - 72px, y: menu.height });
+                                }
+                                remove => {
+                                    root.only(i);
+                                    root.force = false;
+                                    root.dialog = ImageDialog.remove;
+                                }
+                            }
                         }
                     }
                 }

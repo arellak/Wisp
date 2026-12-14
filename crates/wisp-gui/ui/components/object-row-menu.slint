@@ -1,0 +1,33 @@
+export component ObjectRowMenu inherits ContextMenuArea {
+    in property <bool> engine-running;
+    in property <bool> can-remove: true;
+    in property <string> extra-title;
+    callback details();
+    callback extra();
+    callback remove();
+
+    Menu {
+        MenuItem {
+            title: "View details";
+            enabled: root.engine-running;
+            activated => {
+                root.details();
+            }
+        }
+        if root.extra-title != "": MenuItem {
+            title: root.extra-title;
+            enabled: root.engine-running;
+            activated => {
+                root.extra();
+            }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Delete";
+            enabled: root.engine-running && root.can-remove;
+            activated => {
+                root.remove();
+            }
+        }
+    }
+}

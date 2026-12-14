@@ -485,16 +485,13 @@ struct Folders {
     diagnostics: PathBuf,
 }
 
-/// Follows the visible page: only the dashboard keeps wispd's metrics sampler running, and
-/// the health checks run on the first visit to Troubleshoot.
+/// Follows the visible page: the health checks run on the first visit to Troubleshoot.
 fn page_shown(app: &AppWindow, senders: &Senders, page: Page) {
     let browser = app.global::<crate::ui::VolumeBrowserState>();
     if page != Page::Volumes && !browser.get_volume().is_empty() {
         browser.invoke_reset();
     }
-    let dashboard = page == Page::Dashboard;
-    senders.command(Command::WatchMetrics(dashboard));
-    if dashboard {
+    if page == Page::Dashboard {
         senders.troubleshoot(TroubleshootCommand::ProbeDockerDesktop);
     }
     let doctor = app.global::<TroubleshootData>().get_doctor();
@@ -514,6 +511,7 @@ fn wire_pages(app: &AppWindow, senders: &Senders, folders: Folders) {
         commands: senders.commands.clone(),
         troubleshoot: senders.troubleshoot.clone(),
     });
+    senders.command(Command::WatchMetrics(true));
     page_shown(app, &senders, app.get_page());
     let on = senders.clone();
     let window = app.as_weak();

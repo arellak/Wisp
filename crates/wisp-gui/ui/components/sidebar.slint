@@ -61,11 +61,30 @@ component NavItem inherits Rectangle {
     }
 }
 
+component NavSection inherits VerticalLayout {
+    in property <[NavEntry]> entries;
+    in property <int> offset;
+    in property <int> count;
+    in property <Page> current;
+    callback navigate(page: Page);
+
+    spacing: Theme.space-xs;
+
+    for entry[i] in root.entries: NavItem {
+        entry: entry;
+        index: root.offset + i;
+        count: root.count;
+        active: entry.page == root.current;
+        clicked => {
+            root.navigate(entry.page);
+        }
+    }
+}
+
 export component Sidebar inherits Rectangle {
     in property <[NavEntry]> entries;
-    in property <[NavEntry]> extra-entries;
+    in property <[NavEntry]> lower-entries;
     in property <Page> current;
-    in property <string> version;
     callback navigate(page: Page);
 
     width: Theme.sidebar-width;
@@ -73,63 +92,39 @@ export component Sidebar inherits Rectangle {
     accessible-role: AccessibleRole.navigation;
     accessible-label: "Main navigation";
 
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+
     VerticalLayout {
         padding: Theme.space-m;
-        spacing: Theme.space-xs;
+        spacing: Theme.space-m;
 
-        HorizontalLayout {
-            padding-left: Theme.space-s;
-            padding-top: Theme.space-s;
-            padding-bottom: Theme.space-l;
-            spacing: Theme.space-s;
-
-            Image {
-                width: 24px;
-                height: 24px;
-                source: @image-url("../../../../website/wisp.svg");
-                accessible-role: AccessibleRole.none;
-            }
-            Text {
-                text: "Wisp";
-                color: Theme.fg;
-                font-size: Theme.font-size-l;
-                font-weight: Theme.weight-semibold;
-                vertical-alignment: center;
-                accessible-role: AccessibleRole.none;
+        NavSection {
+            entries: root.entries;
+            count: root.entries.length + root.lower-entries.length;
+            current: root.current;
+            navigate(page) => {
+                root.navigate(page);
             }
         }
-
-        for entry[i] in root.entries: NavItem {
-            entry: entry;
-            index: i;
-            count: root.entries.length + root.extra-entries.length;
-            active: entry.page == root.current;
-            clicked => {
-                root.navigate(entry.page);
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+        NavSection {
+            entries: root.lower-entries;
+            offset: root.entries.length;
+            count: root.entries.length + root.lower-entries.length;
+            current: root.current;
+            navigate(page) => {
+                root.navigate(page);
             }
         }
-        for entry[i] in root.extra-entries: NavItem {
-            entry: entry;
-            index: root.entries.length + i;
-            count: root.entries.length + root.extra-entries.length;
-            active: entry.page == root.current;
-            clicked => {
-                root.navigate(entry.page);
-            }
-        }
-
         Rectangle {
             vertical-stretch: 1;
-        }
-
-        HorizontalLayout {
-            padding-left: Theme.space-s;
-            Text {
-                text: root.version;
-                color: Theme.fg-muted;
-                font-size: Theme.font-size-s;
-                accessible-role: AccessibleRole.text;
-            }
         }
     }
 }

@@ -1,11 +1,11 @@
-import { ButtonKind, ContainerDetail, ContainerOp, EngineStatus } from "../types.slint";
+import { ContainerDetail, ContainerOp, EngineStatus } from "../types.slint";
 import { Theme } from "../theme.slint";
-import { Button } from "button.slint";
 import { StartEngineButton } from "engine-gate.slint";
 import { IconButton } from "icon-button.slint";
 import { Icons } from "icon.slint";
 import { StatusBadge } from "status-badge.slint";
-import { Toolbar, ToolbarSeparator, ToolbarSpacer } from "toolbar.slint";
+import { Toolbar } from "toolbar.slint";
+import { Breadcrumb } from "breadcrumb.slint";
 
 component ContainerTitle inherits VerticalLayout {
     in property <ContainerDetail> detail;
@@ -44,7 +44,25 @@ component ContainerTitle inherits VerticalLayout {
     }
 }
 
-export component ContainerDetailHeader inherits HorizontalLayout {
+component HeaderAction inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    alignment: center;
+    IconButton {
+        icon: root.icon;
+        label: root.label;
+        enabled: root.enabled;
+        size: 36px;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component ContainerDetailHeader inherits VerticalLayout {
     in property <ContainerDetail> detail;
     in property <EngineStatus> engine;
     callback back();
@@ -55,76 +73,76 @@ export component ContainerDetailHeader inherits HorizontalLayout {
 
     property <bool> running: root.engine.can-stop;
 
-    spacing: Theme.space-m;
+    spacing: Theme.space-s;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Container " + root.detail.name;
 
-    VerticalLayout {
-        alignment: center;
-        IconButton {
-            icon: Icons.chevron-left;
-            label: "Back to containers";
-            clicked => {
-                root.back();
-            }
+    Breadcrumb {
+        parent-title: "Containers";
+        current: root.detail.name;
+        back => {
+            root.back();
         }
     }
-    ContainerTitle {
-        detail: root.detail;
-    }
-    Toolbar {
-        alignment: end;
-        accessible-label: "Container actions";
+    HorizontalLayout {
+        spacing: Theme.space-m;
 
-        if !root.running: StartEngineButton {
-            engine: root.engine;
-            clicked => {
-                root.start-engine();
-            }
+        ContainerTitle {
+            detail: root.detail;
         }
-        Button {
-            text: "Start";
-            icon: Icons.play;
-            kind: ButtonKind.ghost;
-            enabled: root.running && root.detail.can-start;
-            clicked => {
-                root.action(ContainerOp.start);
+        Toolbar {
+            alignment: end;
+            spacing: Theme.space-xs;
+            accessible-label: "Container actions";
+
+            if !root.running: VerticalLayout {
+                alignment: center;
+                StartEngineButton {
+                    engine: root.engine;
+                    clicked => {
+                        root.start-engine();
+                    }
+                }
             }
-        }
-        Button {
-            text: "Stop";
-            icon: Icons.stop;
-            kind: ButtonKind.ghost;
-            enabled: root.running && root.detail.can-stop;
-            clicked => {
-                root.action(ContainerOp.stop);
+            if !root.detail.can-stop: HeaderAction {
+                icon: Icons.play;
+                label: "Start";
+                enabled: root.running && root.detail.can-start;
+                clicked => {
+                    root.action(ContainerOp.start);
+                }
             }
-        }
-        Button {
-            text: "Restart";
-            icon: Icons.refresh;
-            kind: ButtonKind.ghost;
-            enabled: root.running && root.detail.can-restart;
-            clicked => {
-                root.action(ContainerOp.restart);
+            if root.detail.can-stop: HeaderAction {
+                icon: Icons.stop;
+                label: "Stop";
+                enabled: root.running;
+                clicked => {
+                    root.action(ContainerOp.stop);
+                }
             }
-        }
-        Button {
-            text: "Delete";
-            icon: Icons.trash;
-            kind: ButtonKind.ghost;
-            enabled: root.running && !root.detail.removed;
-            clicked => {
-                root.remove();
+            HeaderAction {
+                icon: Icons.refresh;
+                label: "Restart";
+                enabled: root.running && root.detail.can-restart;
+                clicked => {
+                    root.action(ContainerOp.restart);
+                }
             }
-        }
-        ToolbarSeparator { }
-        Button {
-            text: "Terminal";
-            icon: Icons.terminal;
-            enabled: root.running && root.detail.can-exec;
-            clicked => {
-                root.open-terminal();
+            HeaderAction {
+                icon: Icons.terminal;
+                label: "Open terminal";
+                enabled: root.running && root.detail.can-exec;
+                clicked => {
+                    root.open-terminal();
+                }
+            }
+            HeaderAction {
+                icon: Icons.trash;
+                label: "Delete";
+                enabled: root.running && !root.detail.removed;
+                clicked => {
+                    root.remove();
+                }
             }
         }
     }

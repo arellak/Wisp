@@ -1,4 +1,6 @@
 import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ObjectRowMenu } from "../components/object-row-menu.slint";
 import { ButtonKind, ColumnDef, EngineStatus, ListFilter, ListKey, ResourceFeed, VolumeRow } from "../types.slint";
 import { VolumeBrowserState } from "../globals/volume-browser.slint";
 import { VolumeState } from "../globals/volume-state.slint";
@@ -29,15 +31,28 @@ export component VolumesPage inherits Rectangle {
     callback start-engine();
 
     property <[ColumnDef]> columns: [
-        { title: "Name", width: 300px, sortable: true },
-        { title: "Driver", width: 100px, sortable: true },
-        { title: "In use", width: 130px, sortable: true },
-        { title: "Size", width: 100px, sortable: true },
-        { title: "Compose project", width: 180px, sortable: true },
+        { title: "Name", width: 280px, sortable: true },
+        { title: "Driver", width: 90px, sortable: true },
+        { title: "Status", width: 120px, sortable: true },
+        { title: "Size", width: 90px, sortable: true },
+        { title: "Compose project", width: 160px, sortable: true },
+        { title: "Actions", width: 76px, sortable: false },
     ];
     property <int> cursor: -1;
     property <VolumeDialog> dialog;
     property <bool> managing-backups;
+
+    function target(i: int) {
+        root.cursor = i;
+        if !root.rows[i].selected {
+            root.row-clicked(i, false, false);
+        }
+    }
+
+    function only(i: int) {
+        root.cursor = i;
+        root.row-clicked(i, false, false);
+    }
 
     function details() {
         VolumeState.inspect();
@@ -102,8 +117,14 @@ export component VolumesPage inherits Rectangle {
             columns: root.columns;
             sort-column: VolumeState.sort.column;
             sort-ascending: VolumeState.sort.ascending;
+            selectable: true;
+            row-count: root.rows.length;
+            selected-count: VolumeState.selection.count;
             sort-requested(column) => {
                 VolumeState.sort-requested(column);
+            }
+            toggle-all => {
+                root.key-pressed(VolumeState.selection.count > 0 ? ListKey.clear : ListKey.select-all, false);
             }
             start-engine => {
                 root.start-engine();
@@ -128,22 +149,60 @@ export component VolumesPage inherits Rectangle {
                 }
 
                 list := ListView {
-                    for row[i] in root.rows: DataTableRow {
-                        index: i;
-                        selected: row.selected;
-                        focused: i == root.cursor && keys.has-focus;
-                        label: row.name + ", " + row.in-use;
-                        clicked(index, ctrl, shift) => {
-                            keys.focus();
-                            root.cursor = index;
-                            root.row-clicked(index, ctrl, shift);
+                    for row[i] in root.rows: menu := ObjectRowMenu {
+                        height: Theme.table-row-height;
+                        engine-running: root.engine.can-stop;
+                        extra-title: "Export…";
+                        extra => {
+                            root.only(i);
+                            root.dialog = VolumeDialog.export;
                         }
-                        double-clicked => {
+                        details => {
+                            root.only(i);
                             root.details();
                         }
-                        VolumeCells {
-                            item: row;
-                            columns: root.columns;
+                        remove => {
+                            root.target(i);
+                            root.dialog = VolumeDialog.remove;
+                        }
+
+                        DataTableRow {
+                            width: parent.width;
+                            height: parent.height;
+                            index: i;
+                            selected: row.selected;
+                            focused: i == root.cursor && keys.has-focus;
+                            label: row.name + ", " + row.in-use;
+                            clicked(index, ctrl, shift) => {
+                                keys.focus();
+                                root.cursor = index;
+                                root.row-clicked(index, ctrl, shift);
+                            }
+                            double-clicked(index) => {
+                                root.only(index);
+                                root.details();
+                            }
+                            VolumeCells {
+                                item: row;
+                                columns: root.columns;
+                                engine-running: root.engine.can-stop;
+                                check => {
+                                    keys.focus();
+                                    root.cursor = i;
+                                    root.row-clicked(i, true, false);
+                                }
+                                open => {
+                                    root.only(i);
+                                    root.details();
+                                }
+                                more => {
+                                    menu.show({ x: menu.width - 64px, y: menu.height });
+                                }
+                                remove => {
+                                    root.only(i);
+                                    root.dialog = VolumeDialog.remove;
+                                }
+                            }
                         }
                     }
                 }

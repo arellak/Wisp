@@ -98,6 +98,12 @@ impl Resource for Container {
             expanded: false,
             nested: self.compose.is_some(),
             members: Default::default(),
+            short_id: format::short_id(&self.id).into(),
+            running: matches!(
+                self.state,
+                ContainerState::Running | ContainerState::Restarting,
+            ),
+            paused: self.state == ContainerState::Paused,
         }
     }
 
@@ -149,6 +155,7 @@ impl Resource for Container {
             group: true,
             expanded,
             members: project.count_label().into(),
+            running: project.running > 0,
             ..ContainerRow::default()
         })
     }

@@ -1,0 +1,123 @@
+import { Theme } from "../theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { IconButton } from "icon-button.slint";
+
+export component CheckCell inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> mixed;
+    in property <string> label;
+    callback toggled();
+
+    width: 36px;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.toggled();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: Theme.radius-s;
+        border-width: root.checked || root.mixed ? 0px : 1px;
+        border-color: touch.has-hover ? Theme.accent : Theme.border;
+        background: root.checked || root.mixed ? Theme.accent : Theme.surface-raised;
+
+        if root.checked: Icon {
+            data: Icons.check;
+            color: Theme.fg-on-accent;
+            size: 12px;
+        }
+        if root.mixed && !root.checked: Rectangle {
+            width: 8px;
+            height: 2px;
+            background: Theme.fg-on-accent;
+        }
+    }
+}
+
+export component NameCell inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <string> label;
+    callback clicked();
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-s;
+
+        VerticalLayout {
+            alignment: center;
+
+            HorizontalLayout {
+                alignment: start;
+                Text {
+                    text: root.text;
+                    color: touch.has-hover ? Theme.accent-hover : Theme.accent;
+                    font-size: Theme.font-size-m;
+                    font-weight: Theme.weight-semibold;
+                    overflow: elide;
+                    accessible-role: AccessibleRole.none;
+
+                    touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.clicked();
+                        }
+                    }
+                }
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                font-family: Theme.mono-family;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+    }
+}
+
+export component RowButton inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    alignment: center;
+    IconButton {
+        icon: root.icon;
+        label: root.label;
+        enabled: root.enabled;
+        size: 28px;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component RowActions inherits HorizontalLayout {
+    alignment: end;
+    padding-right: Theme.space-s;
+    spacing: 2px;
+}
+
+export component MoreButton inherits RowButton {
+    icon: Icons.more;
+}

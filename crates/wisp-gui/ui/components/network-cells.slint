@@ -1,14 +1,31 @@
 import { ColumnDef, NetworkRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
+import { Icons } from "icon.slint";
+import { CheckCell, MoreButton, NameCell, RowActions, RowButton } from "row-parts.slint";
 
 export component NetworkCells inherits HorizontalLayout {
     in property <NetworkRow> item;
     in property <[ColumnDef]> columns;
+    in property <bool> engine-running;
+    callback check();
+    callback open();
+    callback more();
+    callback remove();
 
-    TextCell {
+    CheckCell {
+        checked: root.item.selected;
+        label: "Select " + root.item.name;
+        toggled => {
+            root.check();
+        }
+    }
+    NameCell {
         width: root.columns[0].width;
         text: root.item.name;
-        muted: root.item.predefined;
+        label: "Open " + root.item.name;
+        clicked => {
+            root.open();
+        }
     }
     TextCell {
         width: root.columns[1].width;
@@ -28,5 +45,22 @@ export component NetworkCells inherits HorizontalLayout {
     TextCell {
         width: root.columns[4].width;
         text: root.item.project;
+    }
+    RowActions {
+        width: root.columns[5].width;
+        MoreButton {
+            label: "More actions for " + root.item.name;
+            clicked => {
+                root.more();
+            }
+        }
+        RowButton {
+            icon: Icons.trash;
+            label: "Delete " + root.item.name;
+            enabled: root.engine-running && !root.item.predefined;
+            clicked => {
+                root.remove();
+            }
+        }
     }
 }

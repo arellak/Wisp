@@ -7,7 +7,7 @@ use wisp_core::{
     metrics::MetricsSample,
 };
 
-use crate::ui::{DiskSummary, StatTile};
+use crate::ui::{DiskSummary, FooterStats, StatTile};
 
 /// Five minutes at wispd's one sample per 2 s, as much as `get_metrics` returns.
 pub const POINTS: usize = 150;
@@ -176,6 +176,28 @@ impl MetricsHistory {
             detail: detail.into(),
             line: self.line(self.peak(vm).max(1.0), vm).into(),
             second_line: "".into(),
+        }
+    }
+
+    /// The status bar's short values: engine memory, CPU and the disk's use.
+    pub fn footer(&self) -> FooterStats {
+        let engine = self.latest.as_ref().and_then(|sample| sample.engine);
+        let disk = self
+            .disk
+            .as_ref()
+            .and_then(|report| report.filesystem.as_ref());
+        FooterStats {
+            known: engine.is_some(),
+            memory: engine
+                .map_or_else(|| "--".to_owned(), |engine| size(engine.memory.current))
+                .into(),
+            cpu: percent(engine.and_then(|engine| engine.cpu_percent)).into(),
+            disk: disk
+                .map_or_else(
+                    || "--".to_owned(),
+                    |fs| format!("{} of {}", size(fs.used_bytes), size(fs.total_bytes)),
+                )
+                .into(),
         }
     }
 

@@ -1,15 +1,33 @@
 import { ColumnDef, ImageRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
+import { Icons } from "icon.slint";
+import { CheckCell, MoreButton, NameCell, RowActions, RowButton } from "row-parts.slint";
 import { StatusCell } from "status-cell.slint";
 
 export component ImageCells inherits HorizontalLayout {
     in property <ImageRow> item;
     in property <[ColumnDef]> columns;
+    in property <bool> engine-running;
+    callback check();
+    callback open();
+    callback run();
+    callback more();
+    callback remove();
 
-    TextCell {
+    CheckCell {
+        checked: root.item.selected;
+        label: "Select " + root.item.repository + ":" + root.item.tag;
+        toggled => {
+            root.check();
+        }
+    }
+    NameCell {
         width: root.columns[0].width;
         text: root.item.repository;
-        muted: root.item.repository == "<none>";
+        label: "Open " + root.item.repository + ":" + root.item.tag;
+        clicked => {
+            root.open();
+        }
     }
     TextCell {
         width: root.columns[1].width;
@@ -35,5 +53,30 @@ export component ImageCells inherits HorizontalLayout {
     TextCell {
         width: root.columns[5].width;
         text: root.item.size;
+    }
+    RowActions {
+        width: root.columns[6].width;
+        RowButton {
+            icon: Icons.play;
+            label: "Run " + root.item.repository + ":" + root.item.tag;
+            enabled: root.engine-running;
+            clicked => {
+                root.run();
+            }
+        }
+        MoreButton {
+            label: "More actions for " + root.item.repository + ":" + root.item.tag;
+            clicked => {
+                root.more();
+            }
+        }
+        RowButton {
+            icon: Icons.trash;
+            label: "Delete " + root.item.repository + ":" + root.item.tag;
+            enabled: root.engine-running;
+            clicked => {
+                root.remove();
+            }
+        }
     }
 }

@@ -31,8 +31,15 @@ const HEIGHT: u32 = 720;
 const CONTAINERS: usize = 200;
 const IMAGES: usize = 100;
 const LARGE: usize = 500;
-const FIRST_ROW: (f32, f32) = (332.0, 245.0);
-const ROW_HEIGHT: f32 = 32.0;
+/// Inside the Image column, clear of the name links and the row buttons.
+const FIRST_ROW: (f32, f32) = (560.0, 249.0);
+const ROW_HEIGHT: f32 = 40.0;
+const CHECK_X: f32 = 251.0;
+const HEADER_Y: f32 = 213.0;
+/// The left edge of the Actions column; its first button is Start or Stop.
+const ACTIONS_X: f32 = 1010.0;
+const FIRST_IMAGE_ROW: (f32, f32) = (560.0, 245.0);
+const IMAGE_ROW_HEIGHT: f32 = 32.0;
 
 fn image_id(i: usize) -> String {
     format!("sha256:{i:04x}{:060x}", 0)
@@ -110,8 +117,20 @@ fn with_modifier(app: &AppWindow, modifier: Key, key: impl Into<SharedString>) {
 }
 
 fn click_row(app: &AppWindow, row: usize) {
+    click_at(app, FIRST_ROW, ROW_HEIGHT, row);
+}
+
+fn click_image_row(app: &AppWindow, row: usize) {
+    click_at(app, FIRST_IMAGE_ROW, IMAGE_ROW_HEIGHT, row);
+}
+
+fn click_at(app: &AppWindow, first: (f32, f32), height: f32, row: usize) {
     #[allow(clippy::cast_precision_loss)]
-    let position = LogicalPosition::new(FIRST_ROW.0, FIRST_ROW.1 + row as f32 * ROW_HEIGHT);
+    click(app, (first.0, first.1 + row as f32 * height));
+}
+
+fn click(app: &AppWindow, (x, y): (f32, f32)) {
+    let position = LogicalPosition::new(x, y);
     let window = app.window();
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed {
@@ -182,6 +201,11 @@ fn containers_and_images_pages_with_data() {
     eprintln!("reset with {CONTAINERS} containers: {:?}", loaded.elapsed());
 
     app.set_page(Page::Containers);
+    assert!(
+        app.get_container_filter().grouped,
+        "GH-297: Compose projects show as groups by default",
+    );
+    filter(&app, ResourceKind::Containers, "", true, false);
     assert_eq!(
         app.get_containers().row_count(),
         CONTAINERS,
@@ -329,6 +353,43 @@ fn containers_and_images_pages_with_data() {
     press(&app, Key::Escape);
     assert_eq!(app.get_container_selection().count, 0);
 
+    click(&app, (CHECK_X, FIRST_ROW.1));
+    click(&app, (CHECK_X, FIRST_ROW.1 + 2.0 * ROW_HEIGHT));
+    assert_eq!(
+        app.get_container_selection().count,
+        2,
+        "GH-296: a row's checkbox adds it to the selection",
+    );
+    click(&app, (CHECK_X, HEADER_Y));
+    assert_eq!(
+        app.get_container_selection().count,
+        0,
+        "GH-296: the header checkbox clears a partial selection",
+    );
+    click(&app, (CHECK_X, HEADER_Y));
+    assert_eq!(
+        app.get_container_selection().count,
+        i32::try_from(CONTAINERS).unwrap(),
+        "GH-296: and then selects every row",
+    );
+    press(&app, Key::Escape);
+    recorded.take();
+    let mut x = ACTIONS_X;
+    while recorded.take().is_empty() && x < ACTIONS_X + 100.0 {
+        click(&app, (x, FIRST_ROW.1));
+        x += 4.0;
+    }
+    assert!(
+        x < ACTIONS_X + 100.0,
+        "GH-296: the row's first action button sends a request",
+    );
+    assert_eq!(
+        app.get_container_selection().names,
+        "svc-000",
+        "GH-296: a row button acts on its own row only",
+    );
+    press(&app, Key::Escape);
+
     app.invoke_resource_sort_requested(ResourceKind::Containers, 2);
     assert_eq!(app.get_container_sort().column, 2);
     assert_eq!(app.get_containers().row_data(0).unwrap().state, "Running");
@@ -403,7 +464,7 @@ fn containers_and_images_pages_with_data() {
     let images = shot("images-100");
 
     // The title can move to another image while inspection is in flight.
-    click_row(&app, 1);
+    click_image_row(&app, 1);
     app.invoke_inspect_image();
     assert_eq!(app.get_image_detail().reference, "app-98:latest");
     let first_inspect = app.get_image_detail().generation;
@@ -457,7 +518,7 @@ fn containers_and_images_pages_with_data() {
     assert!(app.get_image_detail().error.is_empty());
     assert_eq!(app.get_image_detail().labels.row_count(), 1);
 
-    click_row(&app, 0);
+    click_image_row(&app, 0);
     assert_eq!(app.get_image_selection().reference, image_id(99));
     press(&app, Key::Return);
     assert_eq!(

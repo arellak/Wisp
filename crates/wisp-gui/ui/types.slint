@@ -105,6 +105,9 @@ export struct ContainerRow {
     expanded: bool,
     nested: bool,
     members: string,
+    short-id: string,
+    running: bool,
+    paused: bool,
 }
 
 export enum ContainerOp { start, stop, restart, pause, unpause }

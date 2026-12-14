@@ -1,33 +1,22 @@
 import { Theme } from "../theme.slint";
-import { ButtonKind, ContainerOp, ContainerSelection, DetailTab, EngineStatus, ListFilter } from "../types.slint";
+import { ButtonKind, ContainerOp, ContainerSelection, EngineStatus, ListFilter } from "../types.slint";
 import { Button } from "button.slint";
 import { Checkbox } from "checkbox.slint";
 import { StartEngineButton } from "engine-gate.slint";
 import { Icons } from "icon.slint";
-import { Toolbar, ToolbarSeparator, ToolbarSpacer } from "toolbar.slint";
+import { SelectionBar } from "selection-bar.slint";
+import { Toolbar, ToolbarSpacer } from "toolbar.slint";
 
-export component ContainerToolbar inherits Toolbar {
+component ContainerBulkActions inherits SelectionBar {
     in property <ContainerSelection> selection;
-    in property <ListFilter> filter;
-    in property <EngineStatus> engine;
+    in property <bool> running;
     callback action(op: ContainerOp);
     callback remove();
-    callback open(tab: DetailTab);
-    callback filter-changed(filter: ListFilter);
-    callback start-engine();
 
-    property <bool> running: root.engine.can-stop;
     property <bool> resume: root.selection.can-unpause && !root.selection.can-pause;
 
-    spacing: Theme.space-xs;
-    accessible-label: "Container actions";
+    count: root.selection.count;
 
-    if !root.running: StartEngineButton {
-        engine: root.engine;
-        clicked => {
-            root.start-engine();
-        }
-    }
     Button {
         text: "Start";
         icon: Icons.play;
@@ -73,38 +62,64 @@ export component ContainerToolbar inherits Toolbar {
             root.remove();
         }
     }
-    ToolbarSeparator { }
-    Button {
-        text: "Logs";
-        icon: Icons.logs;
-        kind: ButtonKind.ghost;
-        enabled: root.selection.count == 1;
-        clicked => {
-            root.open(DetailTab.logs);
+}
+
+export component ContainerToolbar inherits Toolbar {
+    in property <ContainerSelection> selection;
+    in property <ListFilter> filter;
+    in property <EngineStatus> engine;
+    callback action(op: ContainerOp);
+    callback remove();
+    callback clear-selection();
+    callback filter-changed(filter: ListFilter);
+    callback start-engine();
+
+    height: Theme.control-height + 2 * Theme.space-xs;
+    spacing: Theme.space-m;
+    accessible-label: "Container actions";
+
+    if !root.engine.can-stop: VerticalLayout {
+        alignment: center;
+        StartEngineButton {
+            engine: root.engine;
+            clicked => {
+                root.start-engine();
+            }
         }
     }
-    Button {
-        text: "Details";
-        icon: Icons.info;
-        kind: ButtonKind.ghost;
-        enabled: root.selection.count == 1;
-        clicked => {
-            root.open(DetailTab.details);
+    if root.selection.count > 0: ContainerBulkActions {
+        horizontal-stretch: 1;
+        selection: root.selection;
+        running: root.engine.can-stop;
+        action(op) => {
+            root.action(op);
+        }
+        remove => {
+            root.remove();
+        }
+        clear => {
+            root.clear-selection();
         }
     }
-    ToolbarSpacer { }
-    Checkbox {
-        text: "Show stopped";
-        checked: root.filter.show-all;
-        toggled(checked) => {
-            root.filter-changed({ search: root.filter.search, show-all: checked, grouped: root.filter.grouped });
+    if root.selection.count == 0: ToolbarSpacer { }
+    VerticalLayout {
+        alignment: center;
+        Checkbox {
+            text: "Only show running";
+            checked: !root.filter.show-all;
+            toggled(checked) => {
+                root.filter-changed({ search: root.filter.search, show-all: !checked, grouped: root.filter.grouped });
+            }
         }
     }
-    Checkbox {
-        text: "Group projects";
-        checked: root.filter.grouped;
-        toggled(checked) => {
-            root.filter-changed({ search: root.filter.search, show-all: root.filter.show-all, grouped: checked });
+    VerticalLayout {
+        alignment: center;
+        Checkbox {
+            text: "Group projects";
+            checked: root.filter.grouped;
+            toggled(checked) => {
+                root.filter-changed({ search: root.filter.search, show-all: root.filter.show-all, grouped: checked });
+            }
         }
     }
 }

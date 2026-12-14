@@ -1,0 +1,168 @@
+import { Theme } from "../theme.slint";
+import { EngineStatus } from "../types.slint";
+import { DashboardData } from "../globals/dashboard.slint";
+import { Icon, Icons } from "icon.slint";
+
+component EngineChip inherits Rectangle {
+    in property <EngineStatus> engine;
+    callback start-engine();
+    callback stop-engine();
+    callback restart-engine();
+
+    width: layout.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-s;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.button;
+    accessible-label: "Engine " + root.engine.label;
+    accessible-description: root.engine.detail;
+    accessible-action-default => {
+        menu.show({ x: 0, y: 0 });
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            menu.show({ x: 0, y: -4px });
+        }
+    }
+
+    menu := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Start engine";
+                enabled: root.engine.can-start;
+                activated => {
+                    root.start-engine();
+                }
+            }
+            MenuItem {
+                title: "Stop engine";
+                enabled: root.engine.can-stop;
+                activated => {
+                    root.stop-engine();
+                }
+            }
+            MenuItem {
+                title: "Restart engine";
+                enabled: root.engine.can-stop;
+                activated => {
+                    root.restart-engine();
+                }
+            }
+        }
+    }
+
+    layout := HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-s;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.tone-color(root.engine.tone);
+            }
+        }
+        Text {
+            text: "Engine " + root.engine.label.to-lowercase();
+            color: Theme.fg;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+component Reading inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> value;
+
+    spacing: Theme.space-xs;
+    horizontal-stretch: 0;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label + " " + root.value;
+
+    VerticalLayout {
+        alignment: center;
+        Icon {
+            data: root.icon;
+            color: Theme.fg-muted;
+            size: 13px;
+        }
+    }
+    Text {
+        text: root.label + " " + root.value;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component StatusBar inherits Rectangle {
+    in property <EngineStatus> engine;
+    in property <string> version;
+    callback start-engine();
+    callback stop-engine();
+    callback restart-engine();
+
+    height: Theme.statusbar-height;
+    background: Theme.sidebar;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Status";
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-l;
+        spacing: Theme.space-l;
+
+        EngineChip {
+            engine: root.engine;
+            start-engine => {
+                root.start-engine();
+            }
+            stop-engine => {
+                root.stop-engine();
+            }
+            restart-engine => {
+                root.restart-engine();
+            }
+        }
+        if DashboardData.footer.known: Reading {
+            icon: Icons.memory;
+            label: "RAM";
+            value: DashboardData.footer.memory;
+        }
+        if DashboardData.footer.known: Reading {
+            icon: Icons.cpu;
+            label: "CPU";
+            value: DashboardData.footer.cpu;
+        }
+        if DashboardData.footer.known: Reading {
+            icon: Icons.disk;
+            label: "Disk";
+            value: DashboardData.footer.disk;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "v" + root.version;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+        }
+    }
+}

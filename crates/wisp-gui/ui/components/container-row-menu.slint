@@ -1,20 +1,86 @@
-import { DetailTab } from "../types.slint";
+import { ComposeOp, ContainerOp, ContainerRow, DetailTab } from "../types.slint";
+import { ComposeState } from "../globals/compose-state.slint";
 
 export component ContainerRowMenu inherits ContextMenuArea {
-    in property <bool> group;
+    in property <ContainerRow> item;
+    in property <bool> engine-running;
     callback open(tab: DetailTab);
+    callback action(op: ContainerOp);
+    callback remove();
+
+    property <bool> active: root.item.running || root.item.paused;
 
     Menu {
         MenuItem {
-            title: root.group ? "Open project" : "Show logs";
+            title: root.item.group ? "Open project" : "View details";
             activated => {
-                root.open(root.group ? DetailTab.first : DetailTab.logs);
+                root.open(root.item.group ? DetailTab.first : DetailTab.details);
             }
         }
         MenuItem {
-            title: root.group ? "Show project logs" : "Details";
+            title: "View logs";
             activated => {
-                root.open(root.group ? DetailTab.logs : DetailTab.details);
+                root.open(DetailTab.logs);
+            }
+        }
+        if root.item.group: MenuSeparator { }
+        if root.item.group: MenuItem {
+            title: "Start (up)";
+            enabled: root.engine-running;
+            activated => {
+                ComposeState.project-action(root.item.name, ComposeOp.up, false);
+            }
+        }
+        if root.item.group: MenuItem {
+            title: "Stop";
+            enabled: root.engine-running && root.item.running;
+            activated => {
+                ComposeState.project-action(root.item.name, ComposeOp.stop, false);
+            }
+        }
+        if root.item.group: MenuItem {
+            title: "Restart";
+            enabled: root.engine-running && root.item.running;
+            activated => {
+                ComposeState.project-action(root.item.name, ComposeOp.restart, false);
+            }
+        }
+        if root.item.group: MenuSeparator { }
+        if root.item.group: MenuItem {
+            title: "Down…";
+            enabled: root.engine-running;
+            activated => {
+                root.remove();
+            }
+        }
+        if !root.item.group: MenuSeparator { }
+        if !root.item.group: MenuItem {
+            title: root.active ? "Stop" : "Start";
+            enabled: root.engine-running;
+            activated => {
+                root.action(root.active ? ContainerOp.stop : ContainerOp.start);
+            }
+        }
+        if !root.item.group: MenuItem {
+            title: "Restart";
+            enabled: root.engine-running && root.active;
+            activated => {
+                root.action(ContainerOp.restart);
+            }
+        }
+        if !root.item.group: MenuItem {
+            title: root.item.paused ? "Resume" : "Pause";
+            enabled: root.engine-running && root.active;
+            activated => {
+                root.action(root.item.paused ? ContainerOp.unpause : ContainerOp.pause);
+            }
+        }
+        if !root.item.group: MenuSeparator { }
+        if !root.item.group: MenuItem {
+            title: "Delete";
+            enabled: root.engine-running;
+            activated => {
+                root.remove();
             }
         }
     }

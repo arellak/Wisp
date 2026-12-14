@@ -1,0 +1,62 @@
+import { Theme } from "../theme.slint";
+
+component SectionItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <int> index;
+    in property <int> count;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-m;
+    background: root.active ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Text {
+        x: Theme.space-m;
+        width: parent.width - 2 * Theme.space-m;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? Theme.fg : Theme.fg-muted;
+        font-size: Theme.font-size-m;
+        font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+export component SectionNav inherits VerticalLayout {
+    in property <[string]> sections;
+    in-out property <int> current;
+
+    width: 200px;
+    spacing: 2px;
+    alignment: start;
+    accessible-role: AccessibleRole.tab-list;
+
+    for section[i] in root.sections: SectionItem {
+        text: section;
+        index: i;
+        count: root.sections.length;
+        active: i == root.current;
+        clicked => {
+            root.current = i;
+        }
+    }
+}

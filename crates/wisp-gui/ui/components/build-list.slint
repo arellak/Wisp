@@ -1,42 +1,87 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { BuildState } from "../globals/build-state.slint";
-import { Button } from "button.slint";
+import { Icons } from "icon.slint";
+import { NameCell, RowActions, RowButton } from "row-parts.slint";
+
+component BuildRow inherits Rectangle {
+    in property <string> name;
+    in property <string> id;
+    in property <string> summary;
+    callback open();
+
+    height: 52px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.name + " " + root.summary;
+
+    touch := TouchArea {
+        double-clicked => {
+            root.open();
+        }
+    }
+
+    menu := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "View log";
+                enabled: !BuildState.busy;
+                activated => {
+                    root.open();
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+        opacity: 0.6;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        spacing: Theme.space-m;
+
+        NameCell {
+            horizontal-stretch: 1;
+            text: root.name;
+            detail: root.id;
+            label: "View the log of " + root.name;
+            clicked => {
+                root.open();
+            }
+        }
+        Text {
+            text: root.summary;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-m;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        RowActions {
+            width: 52px;
+            RowButton {
+                icon: Icons.logs;
+                label: "View the log of " + root.name;
+                enabled: !BuildState.busy;
+                clicked => {
+                    root.open();
+                }
+            }
+        }
+    }
+}
 
 export component BuildList inherits ListView {
-    for row in BuildState.rows: Rectangle {
-        height: 56px;
-        accessible-role: AccessibleRole.list-item;
-        accessible-label: row.name + " " + row.summary;
-        HorizontalLayout {
-            spacing: Theme.space-m;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Text {
-                    text: row.name;
-                    color: Theme.fg;
-                    overflow: elide;
-                }
-                Text {
-                    text: row.id;
-                    color: Theme.fg-muted;
-                    font-size: Theme.font-size-s;
-                    overflow: elide;
-                }
-            }
-            Text {
-                text: row.summary;
-                color: Theme.fg;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "View log";
-                    enabled: !BuildState.busy;
-                    clicked => { BuildState.inspect(row.id); }
-                }
+    for row in BuildState.rows: BuildRow {
+        name: row.name;
+        id: row.id;
+        summary: row.summary;
+        open => {
+            if !BuildState.busy {
+                BuildState.inspect(row.id);
             }
         }
     }

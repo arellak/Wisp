@@ -1,0 +1,93 @@
+import { Theme } from "../theme.slint";
+import { GlobalSearch, SearchHit } from "../globals/global-search.slint";
+
+component SearchResultRow inherits Rectangle {
+    in property <SearchHit> hit;
+    in property <bool> current;
+    callback picked();
+
+    height: 44px;
+    border-radius: Theme.radius-m;
+    background: root.current || touch.has-hover ? Theme.hover : transparent;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.hit.kind + " " + root.hit.name;
+    accessible-item-selected: root.current;
+    accessible-action-default => {
+        root.picked();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.picked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-m;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.hit.name;
+                color: Theme.fg;
+                font-size: Theme.font-size-m;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+            Text {
+                text: root.hit.detail;
+                color: Theme.fg-muted;
+                font-size: Theme.font-size-s;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        Text {
+            text: root.hit.kind;
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-s;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+    }
+}
+
+export component SearchResults inherits Rectangle {
+    background: Theme.surface-raised;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000040;
+    drop-shadow-offset-y: 4px;
+    height: layout.preferred-height;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Search results";
+
+    TouchArea { }
+
+    layout := VerticalLayout {
+        padding: Theme.space-xs;
+
+        for hit[i] in GlobalSearch.hits: SearchResultRow {
+            hit: hit;
+            current: i == GlobalSearch.current;
+            picked => {
+                GlobalSearch.pick(i);
+            }
+        }
+        if GlobalSearch.hits.length == 0: Text {
+            height: 40px;
+            text: "Nothing matches \"" + GlobalSearch.query + "\"";
+            color: Theme.fg-muted;
+            font-size: Theme.font-size-m;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            accessible-role: AccessibleRole.text;
+        }
+    }
+}

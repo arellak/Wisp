@@ -39,7 +39,7 @@ export component DashboardPage inherits Rectangle {
 
             PageHeader {
                 title: "Dashboard";
-                subtitle: "Engine status and resource usage";
+                subtitle: "Your containers, images and the engine at a glance";
             }
             if DashboardData.coexistence != "": Notice {
                 text: DashboardData.coexistence;
@@ -63,6 +63,24 @@ export component DashboardPage inherits Rectangle {
                             DashboardData.wsl-setup = WslSetup.confirming;
                         }
                     }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-l;
+                for tile in DashboardData.counts: CountCard {
+                    tile: tile;
+                    clicked => {
+                        DashboardData.open-page(tile.page);
+                    }
+                }
+            }
+            if root.running: HorizontalLayout {
+                spacing: Theme.space-l;
+                height: 168px;
+                for tile in DashboardData.tiles: StatCard {
+                    horizontal-stretch: 1;
+                    tile: tile;
+                    points: DashboardData.points;
                 }
             }
             if !DashboardData.wsl-missing || DashboardData.wsl-setup == WslSetup.idle: HorizontalLayout {
@@ -93,15 +111,6 @@ export component DashboardPage inherits Rectangle {
                     }
                 }
             }
-            if root.running: HorizontalLayout {
-                spacing: Theme.space-l;
-                height: 168px;
-                for tile in DashboardData.tiles: StatCard {
-                    horizontal-stretch: 1;
-                    tile: tile;
-                    points: DashboardData.points;
-                }
-            }
             if !root.running && !DashboardData.wsl-missing: Card {
                 EmptyState {
                     icon: Icons.dashboard;
@@ -114,15 +123,6 @@ export component DashboardPage inherits Rectangle {
                         clicked => {
                             root.start-engine();
                         }
-                    }
-                }
-            }
-            HorizontalLayout {
-                spacing: Theme.space-l;
-                for tile in DashboardData.counts: CountCard {
-                    tile: tile;
-                    clicked => {
-                        DashboardData.open-page(tile.page);
                     }
                 }
             }

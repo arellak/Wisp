@@ -28,10 +28,10 @@ use wisp_gui::{
 
 const WIDTH: u32 = 1180;
 const HEIGHT: u32 = 720;
-const FIRST_ROW: (f32, f32) = (332.0, 245.0);
+const FIRST_ROW: (f32, f32) = (560.0, 238.0);
 const ROW_HEIGHT: f32 = 32.0;
-const SEARCH_FIELD: (f32, f32) = (1036.0, 102.0);
-const CLEAR_SEARCH: (f32, f32) = (1140.0, 102.0);
+const SEARCH_FIELD: (f32, f32) = (1036.0, 88.0);
+const CLEAR_SEARCH: (f32, f32) = (1140.0, 88.0);
 
 fn container(i: usize, volumes: &[&str]) -> Container {
     Container {

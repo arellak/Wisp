@@ -49,15 +49,12 @@ fn stats(lazy: bool) -> EngineStats {
     }
 }
 
-/// Clicks along the header from the right edge until the Start button answers; it is the
-/// header's rightmost control.
-fn click_header_start(app: &wisp_gui::ui::AppWindow, started: &Cell<u32>) {
+/// Clicks down the engine card's left column until its Start button answers.
+fn click_engine_start(app: &wisp_gui::ui::AppWindow, started: &Cell<u32>) {
     let window = app.window();
-    #[allow(clippy::cast_precision_loss)]
-    let right = WIDTH as f32;
-    let mut x = right - 1.0;
-    while started.get() == 0 && x > right - 160.0 {
-        let position = LogicalPosition::new(x, HEADER_MIDDLE);
+    let mut y = ENGINE_CARD_TOP;
+    while started.get() == 0 && y < ENGINE_CARD_TOP + 360.0 {
+        let position = LogicalPosition::new(ENGINE_BUTTON_X, y);
         window.dispatch_event(WindowEvent::PointerMoved { position });
         window.dispatch_event(WindowEvent::PointerPressed {
             position,
@@ -67,12 +64,14 @@ fn click_header_start(app: &wisp_gui::ui::AppWindow, started: &Cell<u32>) {
             position,
             button: PointerEventButton::Left,
         });
-        x -= 4.0;
+        y += 4.0;
     }
 }
 
 const WIDTH: u32 = 1180;
-const HEADER_MIDDLE: f32 = 28.0;
+/// Below the count tiles, which open other pages.
+const ENGINE_CARD_TOP: f32 = 270.0;
+const ENGINE_BUTTON_X: f32 = 300.0;
 const HEIGHT: u32 = 720;
 const MIB: u64 = 1 << 20;
 
@@ -188,8 +187,8 @@ fn dashboard_shows_live_data() {
     let clicks = started.clone();
     app.on_start_engine(move || clicks.set(clicks.get() + 1));
     render(&window);
-    click_header_start(&app, &started);
-    assert_eq!(started.get(), 1, "the header's Start sends a start");
+    click_engine_start(&app, &started);
+    assert_eq!(started.get(), 1, "the engine card's Start sends a start");
 
     start(&app, &context, EngineState::Stopped);
     check(&render(&window), "dashboard-stopped", snapshots.as_deref());

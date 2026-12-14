@@ -194,6 +194,9 @@ pub fn close(app: &AppWindow, requests: &Requests) {
     }
     detail.open = false;
     state.set_detail(detail);
+    if app.get_page() == Page::Compose {
+        app.set_page(Page::Containers);
+    }
     state.set_services(ModelRc::default());
     with_model(&state.get_log_lines(), LogModel::clear);
     requests(Request::Compose(ComposeCommand::CloseLogs));
@@ -433,6 +436,18 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
             return;
         };
         if let Some(project) = target(&app) {
+            start(&app, &send, project, op(kind, volumes));
+        }
+    });
+    let (weak, send) = (app.as_weak(), requests.clone());
+    state.on_project_action(move |name, kind, volumes| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let project = view(&app, |view| view.projects.get(name.as_str()))
+            .flatten()
+            .map(|project| reference(&project));
+        if let Some(project) = project {
             start(&app, &send, project, op(kind, volumes));
         }
     });

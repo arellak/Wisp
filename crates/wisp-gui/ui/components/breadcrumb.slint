@@ -1,0 +1,41 @@
+import { Theme } from "../theme.slint";
+
+export component Breadcrumb inherits HorizontalLayout {
+    in property <string> parent-title;
+    in property <string> current;
+    callback back();
+
+    alignment: start;
+    spacing: Theme.space-xs;
+
+    Text {
+        text: root.parent-title;
+        color: touch.has-hover ? Theme.accent-hover : Theme.accent;
+        font-size: Theme.font-size-s;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Back to " + root.parent-title;
+        accessible-action-default => {
+            root.back();
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.back();
+            }
+        }
+    }
+    Text {
+        text: "/";
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        text: root.current;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+}

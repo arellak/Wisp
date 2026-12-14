@@ -2,42 +2,41 @@ import { Theme } from "../theme.slint";
 import { ColumnDef, ContainerRow } from "../types.slint";
 import { TextCell } from "data-table.slint";
 import { Icon, Icons } from "icon.slint";
-import { IconButton } from "icon-button.slint";
 import { PortLinks } from "port-links.slint";
+import { CheckCell, MoreButton, NameCell, RowActions, RowButton } from "row-parts.slint";
 import { StatusCell } from "status-cell.slint";
-
-component RowLogsButton inherits HorizontalLayout {
-    in property <string> label;
-    callback clicked();
-
-    alignment: center;
-    VerticalLayout {
-        alignment: center;
-        IconButton {
-            icon: Icons.logs;
-            label: root.label;
-            size: 26px;
-            clicked => {
-                root.clicked();
-            }
-        }
-    }
-}
 
 export component ContainerCells inherits HorizontalLayout {
     in property <ContainerRow> item;
     in property <[ColumnDef]> columns;
     in property <bool> indent;
+    in property <bool> engine-running;
+    callback check();
+    callback open();
     callback open-link(url: string);
-    callback logs();
+    callback toggle-run();
+    callback more();
+    callback remove();
 
+    CheckCell {
+        checked: root.item.selected;
+        label: "Select " + root.item.name;
+        toggled => {
+            root.check();
+        }
+    }
     HorizontalLayout {
         width: root.columns[0].width;
         if root.indent: Rectangle {
-            width: Theme.space-xl;
+            width: Theme.space-l;
         }
-        TextCell {
+        NameCell {
             text: root.item.name;
+            detail: root.item.short-id;
+            label: "Open " + root.item.name;
+            clicked => {
+                root.open();
+            }
         }
     }
     TextCell {
@@ -62,11 +61,29 @@ export component ContainerCells inherits HorizontalLayout {
         text: root.item.created;
         muted: true;
     }
-    RowLogsButton {
+    RowActions {
         width: root.columns[5].width;
-        label: "Logs of " + root.item.name;
-        clicked => {
-            root.logs();
+        RowButton {
+            icon: root.item.running || root.item.paused ? Icons.stop : Icons.play;
+            label: (root.item.running || root.item.paused ? "Stop " : "Start ") + root.item.name;
+            enabled: root.engine-running;
+            clicked => {
+                root.toggle-run();
+            }
+        }
+        MoreButton {
+            label: "More actions for " + root.item.name;
+            clicked => {
+                root.more();
+            }
+        }
+        RowButton {
+            icon: Icons.trash;
+            label: "Delete " + root.item.name;
+            enabled: root.engine-running;
+            clicked => {
+                root.remove();
+            }
         }
     }
 }
@@ -74,11 +91,17 @@ export component ContainerCells inherits HorizontalLayout {
 export component ContainerGroupCells inherits HorizontalLayout {
     in property <ContainerRow> item;
     in property <[ColumnDef]> columns;
-    callback logs();
+    in property <bool> engine-running;
+    callback open();
+    callback toggle-run();
+    callback more();
+    callback remove();
 
+    Rectangle {
+        width: 36px;
+    }
     HorizontalLayout {
         width: root.columns[0].width + root.columns[1].width;
-        padding-left: Theme.space-s;
         spacing: Theme.space-xs;
 
         VerticalLayout {
@@ -97,9 +120,13 @@ export component ContainerGroupCells inherits HorizontalLayout {
                 size: 14px;
             }
         }
-        TextCell {
-            text: root.item.name + "  ·  " + root.item.members;
-            bold: true;
+        NameCell {
+            text: root.item.name;
+            detail: root.item.members;
+            label: "Open the Compose project " + root.item.name;
+            clicked => {
+                root.open();
+            }
         }
     }
     StatusCell {
@@ -110,11 +137,29 @@ export component ContainerGroupCells inherits HorizontalLayout {
     Rectangle {
         width: root.columns[3].width + root.columns[4].width;
     }
-    RowLogsButton {
+    RowActions {
         width: root.columns[5].width;
-        label: "Logs of the Compose project " + root.item.name;
-        clicked => {
-            root.logs();
+        RowButton {
+            icon: root.item.running ? Icons.stop : Icons.play;
+            label: (root.item.running ? "Stop " : "Start ") + "the Compose project " + root.item.name;
+            enabled: root.engine-running;
+            clicked => {
+                root.toggle-run();
+            }
+        }
+        MoreButton {
+            label: "More actions for " + root.item.name;
+            clicked => {
+                root.more();
+            }
+        }
+        RowButton {
+            icon: Icons.trash;
+            label: "Take down the Compose project " + root.item.name;
+            enabled: root.engine-running;
+            clicked => {
+                root.remove();
+            }
         }
     }
 }

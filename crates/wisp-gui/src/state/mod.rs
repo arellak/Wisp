@@ -21,6 +21,7 @@ pub mod reference;
 pub(crate) mod registry;
 pub mod resources;
 pub mod run_form;
+pub mod search;
 pub mod settings;
 pub mod store;
 pub mod terminal;

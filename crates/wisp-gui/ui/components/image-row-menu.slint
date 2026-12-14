@@ -1,0 +1,48 @@
+export component ImageRowMenu inherits ContextMenuArea {
+    in property <bool> engine-running;
+    callback run();
+    callback details();
+    callback tag();
+    callback push();
+    callback remove();
+
+    Menu {
+        MenuItem {
+            title: "Run…";
+            enabled: root.engine-running;
+            activated => {
+                root.run();
+            }
+        }
+        MenuItem {
+            title: "View details";
+            enabled: root.engine-running;
+            activated => {
+                root.details();
+            }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Tag…";
+            enabled: root.engine-running;
+            activated => {
+                root.tag();
+            }
+        }
+        MenuItem {
+            title: "Push…";
+            enabled: root.engine-running;
+            activated => {
+                root.push();
+            }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Delete";
+            enabled: root.engine-running;
+            activated => {
+                root.remove();
+            }
+        }
+    }
+}

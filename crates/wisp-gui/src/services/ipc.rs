@@ -124,7 +124,7 @@ pub enum Command {
     TrimDisk,
     /// Trim or compact on request, with the result as a toast.
     Disk(DiskAction),
-    /// Follow the `metrics` topic while the dashboard is visible, so wispd samples only then.
+    /// Follow the `metrics` topic, which the dashboard's charts and the status bar show.
     WatchMetrics(bool),
     /// Shut wispd down and start it again.
     RestartDaemon,

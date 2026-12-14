@@ -1,43 +1,24 @@
+import { Theme } from "../theme.slint";
 import { ButtonKind, EngineStatus, ImageSelection, ListFilter } from "../types.slint";
 import { Button } from "button.slint";
 import { Checkbox } from "checkbox.slint";
 import { StartEngineButton } from "engine-gate.slint";
 import { Icons } from "icon.slint";
+import { SelectionBar } from "selection-bar.slint";
 import { Toolbar, ToolbarSpacer } from "toolbar.slint";
 
-export component ImageToolbar inherits Toolbar {
+component ImageBulkActions inherits SelectionBar {
     in property <ImageSelection> selection;
-    in property <ListFilter> filter;
-    in property <EngineStatus> engine;
-    callback pull();
-    callback registries();
+    in property <bool> running;
     callback run();
     callback tag();
     callback details();
     callback remove();
-    callback prune();
-    callback filter-changed(filter: ListFilter);
-    callback start-engine();
 
-    property <bool> running: root.engine.can-stop;
     property <bool> single: root.selection.count == 1;
 
-    accessible-label: "Image actions";
+    count: root.selection.count;
 
-    if !root.running: StartEngineButton {
-        engine: root.engine;
-        clicked => {
-            root.start-engine();
-        }
-    }
-    Button {
-        text: "Pull";
-        icon: Icons.download;
-        kind: ButtonKind.primary;
-        clicked => {
-            root.pull();
-        }
-    }
     Button {
         text: "Run";
         icon: Icons.play;
@@ -69,31 +50,105 @@ export component ImageToolbar inherits Toolbar {
         text: "Delete";
         icon: Icons.trash;
         kind: ButtonKind.ghost;
-        enabled: root.running && root.selection.count > 0;
+        enabled: root.running;
         clicked => {
             root.remove();
         }
     }
-    Button {
-        text: "Registries";
-        kind: ButtonKind.ghost;
-        clicked => { root.registries(); }
-    }
-    ToolbarSpacer { }
-    Checkbox {
-        text: "Show dangling";
-        checked: root.filter.show-all;
-        toggled(checked) => {
-            root.filter-changed({ search: root.filter.search, show-all: checked, grouped: false });
+}
+
+export component ImageToolbar inherits Toolbar {
+    in property <ImageSelection> selection;
+    in property <ListFilter> filter;
+    in property <EngineStatus> engine;
+    callback pull();
+    callback registries();
+    callback run();
+    callback tag();
+    callback details();
+    callback remove();
+    callback prune();
+    callback clear-selection();
+    callback filter-changed(filter: ListFilter);
+    callback start-engine();
+
+    property <bool> running: root.engine.can-stop;
+
+    height: Theme.control-height + 2 * Theme.space-xs;
+    spacing: Theme.space-m;
+    accessible-label: "Image actions";
+
+    if !root.running: VerticalLayout {
+        alignment: center;
+        StartEngineButton {
+            engine: root.engine;
+            clicked => {
+                root.start-engine();
+            }
         }
     }
-    Button {
-        text: "Prune";
-        icon: Icons.sweep;
-        kind: ButtonKind.ghost;
-        enabled: root.running;
-        clicked => {
-            root.prune();
+    if root.selection.count > 0: ImageBulkActions {
+        horizontal-stretch: 1;
+        selection: root.selection;
+        running: root.running;
+        run => {
+            root.run();
+        }
+        tag => {
+            root.tag();
+        }
+        details => {
+            root.details();
+        }
+        remove => {
+            root.remove();
+        }
+        clear => {
+            root.clear-selection();
+        }
+    }
+    if root.selection.count == 0: VerticalLayout {
+        alignment: center;
+        Button {
+            text: "Pull";
+            icon: Icons.download;
+            kind: ButtonKind.primary;
+            clicked => {
+                root.pull();
+            }
+        }
+    }
+    if root.selection.count == 0: ToolbarSpacer { }
+    VerticalLayout {
+        alignment: center;
+        Checkbox {
+            text: "Show dangling";
+            checked: root.filter.show-all;
+            toggled(checked) => {
+                root.filter-changed({ search: root.filter.search, show-all: checked, grouped: false });
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            text: "Registries";
+            kind: ButtonKind.ghost;
+            clicked => {
+                root.registries();
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            text: "Prune";
+            icon: Icons.sweep;
+            kind: ButtonKind.ghost;
+            enabled: root.running;
+            clicked => {
+                root.prune();
+            }
         }
     }
 }

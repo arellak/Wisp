@@ -126,16 +126,17 @@ pub fn apply_metrics(app: &AppWindow, update: MetricsUpdate) {
     let data = app.global::<DashboardData>();
     let busy = data.get_disk().busy;
     metrics(app, |model| {
-        let disk = model.update(|history| {
+        let (disk, footer) = model.update(|history| {
             match update {
                 MetricsUpdate::History(samples) => history.replace(samples),
                 MetricsUpdate::Sample(sample) => {
                     history.push(*sample);
                 }
             }
-            history.disk(busy)
+            (history.disk(busy), history.footer())
         });
         data.set_disk(disk);
+        data.set_footer(footer);
     });
     activity(app, |model| model.refresh(unix_now()));
 }

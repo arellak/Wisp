@@ -1,0 +1,44 @@
+import { Theme } from "../theme.slint";
+import { ButtonKind } from "../types.slint";
+import { Button } from "button.slint";
+import { Toolbar, ToolbarSeparator } from "toolbar.slint";
+
+export component SelectionBar inherits Rectangle {
+    in property <int> count;
+    callback clear();
+
+    height: Theme.control-height + 2 * Theme.space-xs;
+    border-radius: Theme.radius-m;
+    background: Theme.selection;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.count + " selected";
+
+    Toolbar {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-xs;
+        padding-top: Theme.space-xs;
+        padding-bottom: Theme.space-xs;
+        spacing: Theme.space-xs;
+
+        Text {
+            text: root.count + " selected";
+            color: Theme.fg;
+            font-size: Theme.font-size-m;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        ToolbarSeparator { }
+        @children
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Clear selection";
+            kind: ButtonKind.ghost;
+            clicked => {
+                root.clear();
+            }
+        }
+    }
+}
