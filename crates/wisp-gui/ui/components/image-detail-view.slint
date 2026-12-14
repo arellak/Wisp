@@ -1,0 +1,228 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { RegistryState } from "../globals/registry-state.slint";
+import { ImageDetail, ImageLayerRow } from "../types.slint";
+import { ImageReportState } from "../globals/image-report.slint";
+import { Breadcrumb } from "breadcrumb.slint";
+import { IconButton } from "icon-button.slint";
+import { EmptyState } from "empty-state.slint";
+import { Icons } from "icon.slint";
+import { KeyValueList } from "key-value-list.slint";
+import { Spinner } from "spinner.slint";
+import { Tabs } from "tabs.slint";
+
+component LayerRow inherits HorizontalLayout {
+    in property <ImageLayerRow> layer;
+
+    height: 24px;
+    spacing: Theme.space-m;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.layer.size + " " + root.layer.command;
+
+    Text {
+        width: 80px;
+        text: root.layer.size;
+        color: Theme.fg;
+        font-size: Theme.font-size-s;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        width: 130px;
+        text: root.layer.created;
+        color: Theme.fg-muted;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.layer.command;
+        color: Theme.fg;
+        font-family: Theme.mono-family;
+        font-size: Theme.font-size-s;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+}
+
+component ViewAction inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    alignment: center;
+    IconButton {
+        icon: root.icon;
+        label: root.label;
+        enabled: root.enabled;
+        size: 36px;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component ImageDetailView inherits FocusScope {
+    in property <ImageDetail> detail;
+    in property <bool> engine-running;
+    callback back();
+    callback run();
+    callback tag();
+    callback push();
+    callback remove();
+
+    property <int> tab;
+    property <bool> ready: !root.detail.loading && root.detail.error == "";
+    property <string> name: root.detail.reference == root.detail.id ? "Untagged image" : root.detail.reference;
+
+    init => {
+        self.focus();
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.back();
+            return accept;
+        }
+        return reject;
+    }
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-m;
+        accessible-role: AccessibleRole.main;
+        accessible-label: "Image " + root.name;
+
+        Breadcrumb {
+            parent-title: "Images";
+            current: root.name;
+            back => {
+                root.back();
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-m;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: root.name;
+                    color: Theme.fg;
+                    font-size: Theme.font-size-xl;
+                    font-weight: Theme.weight-semibold;
+                    overflow: elide;
+                    accessible-role: AccessibleRole.text;
+                }
+                Text {
+                    text: root.detail.id;
+                    color: Theme.fg-muted;
+                    font-family: Theme.mono-family;
+                    font-size: Theme.font-size-s;
+                    overflow: elide;
+                    accessible-role: AccessibleRole.text;
+                }
+            }
+            ViewAction {
+                icon: Icons.play;
+                label: "Run";
+                enabled: root.engine-running && root.ready;
+                clicked => {
+                    root.run();
+                }
+            }
+            ViewAction {
+                icon: Icons.tag;
+                label: "Tag";
+                enabled: root.engine-running && root.ready;
+                clicked => {
+                    root.tag();
+                }
+            }
+            if root.detail.reference != root.detail.id && RegistryState.destination(root.detail.reference) != "": ViewAction {
+                icon: Icons.upload;
+                label: "Push";
+                enabled: !RegistryState.busy && root.ready;
+                clicked => {
+                    root.push();
+                }
+            }
+            ViewAction {
+                icon: Icons.info;
+                label: "Local report";
+                enabled: root.ready;
+                clicked => {
+                    ImageReportState.opened = true;
+                }
+            }
+            ViewAction {
+                icon: Icons.trash;
+                label: "Delete";
+                enabled: root.engine-running;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+
+        Tabs {
+            tabs: ["Layers (" + root.detail.layers.length + ")", "Labels (" + root.detail.labels.length + ")", "Containers (" + root.detail.containers.length + ")", "Analysis"];
+            current <=> root.tab;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+
+            if root.detail.loading && root.tab != 2: Spinner {
+                label: "Reading the image from the engine";
+            }
+            if !root.detail.loading && root.detail.error != "" && root.tab != 2: EmptyState {
+                icon: Icons.alert;
+                title: "Cannot read the image";
+                message: root.detail.error;
+            }
+            if root.tab == 0 && !root.detail.loading && root.detail.error == "": ListView {
+                for layer in root.detail.layers: LayerRow {
+                    layer: layer;
+                }
+            }
+            if root.tab == 1 && !root.detail.loading && root.detail.error == "": ScrollView {
+                KeyValueList {
+                    width: parent.width - Theme.space-l;
+                    items: root.detail.labels;
+                    key-width: 260px;
+                }
+            }
+            if root.tab == 2 && root.detail.containers.length == 0: EmptyState {
+                icon: Icons.containers;
+                title: "No containers use this image";
+                message: "Prune removes unused images.";
+            }
+            if root.tab == 2 && root.detail.containers.length > 0: ScrollView {
+                KeyValueList {
+                    width: parent.width - Theme.space-l;
+                    items: root.detail.containers;
+                    key-width: 260px;
+                }
+            }
+            if root.tab == 3 && !root.detail.loading && root.detail.error == "": VerticalLayout {
+                alignment: start;
+                spacing: Theme.space-m;
+                KeyValueList {
+                    items: root.detail.analysis;
+                    key-width: 260px;
+                }
+                Text {
+                    text: "Sizes come from local Docker history. Shared layers may already exist on disk or at the registry.";
+                    font-size: Theme.font-size-s;
+                    color: Theme.fg-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

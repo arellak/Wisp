@@ -32,7 +32,7 @@ export component NetworkToolbar inherits Toolbar {
             root.create();
         }
     }
-    Button {
+    if root.selection.count > 0: Button {
         text: "Details";
         icon: Icons.info;
         kind: ButtonKind.ghost;
@@ -41,7 +41,7 @@ export component NetworkToolbar inherits Toolbar {
             root.details();
         }
     }
-    Button {
+    if root.selection.count > 0: Button {
         text: "Delete";
         icon: Icons.trash;
         kind: ButtonKind.ghost;

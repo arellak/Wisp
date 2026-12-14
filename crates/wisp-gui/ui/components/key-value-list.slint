@@ -31,6 +31,7 @@ export component KeyValueList inherits VerticalLayout {
     in property <length> key-width: 160px;
 
     spacing: Theme.space-s;
+    alignment: start;
 
     for item in root.items: KeyValueRow {
         item: item;

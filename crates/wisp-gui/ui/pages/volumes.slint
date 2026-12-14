@@ -9,7 +9,7 @@ import { ConfirmDialog } from "../components/confirm-dialog.slint";
 import { CreateVolumeDialog } from "../components/create-volume-dialog.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
-import { ObjectDetailDialog } from "../components/object-detail-dialog.slint";
+import { ObjectDetailView } from "../components/object-detail-view.slint";
 import { PruneChoiceDialog } from "../components/prune-choice-dialog.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
@@ -18,7 +18,7 @@ import { VolumeCells } from "../components/volume-cells.slint";
 import { VolumeToolbar } from "../components/volume-toolbar.slint";
 import { CloneVolumeDialog, ExportVolumeDialog, ImportVolumeDialog } from "../components/volume-transfer-dialogs.slint";
 
-export enum VolumeDialog { none, create, remove, prune, details, export, import, clone, empty }
+export enum VolumeDialog { none, create, remove, prune, export, import, clone, empty }
 
 export component VolumesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -41,6 +41,7 @@ export component VolumesPage inherits Rectangle {
     property <int> cursor: -1;
     property <VolumeDialog> dialog;
     property <bool> managing-backups;
+    property <bool> viewing;
 
     function target(i: int) {
         root.cursor = i;
@@ -56,16 +57,16 @@ export component VolumesPage inherits Rectangle {
 
     function details() {
         VolumeState.inspect();
-        root.dialog = VolumeDialog.details;
+        root.viewing = true;
     }
 
-    changed dialog => {
-        if root.dialog != VolumeDialog.details {
+    changed viewing => {
+        if !root.viewing {
             VolumeBrowserState.reset();
         }
     }
 
-    ResourcePage {
+    if !root.viewing: ResourcePage {
         title: "Volumes";
         subtitle: VolumeState.stats.summary + (VolumeState.selection.count > 0 ? "  ·  " + VolumeState.selection.count + " selected" : "");
         noun: "volumes";
@@ -210,6 +211,23 @@ export component VolumesPage inherits Rectangle {
         }
     }
 
+    if root.viewing: ObjectDetailView {
+        width: parent.width;
+        height: parent.height;
+        detail: VolumeState.detail;
+        parent-title: "Volumes";
+        icon: Icons.volumes;
+        show-explorer: true;
+        show-clone: true;
+        show-empty: true;
+        exploring: VolumeState.exploring;
+        explore => { VolumeState.explore(); }
+        clone-volume => { root.dialog = VolumeDialog.clone; }
+        empty-volume => { root.dialog = VolumeDialog.empty; }
+        back => {
+            root.viewing = false;
+        }
+    }
     if root.managing-backups: VolumeBackups {
         width: parent.width;
         height: parent.height;
@@ -263,22 +281,6 @@ export component VolumesPage inherits Rectangle {
             root.dialog = VolumeDialog.none;
         }
     }
-    if root.dialog == VolumeDialog.details: ObjectDetailDialog {
-        width: parent.width;
-        height: parent.height;
-        detail: VolumeState.detail;
-        icon: Icons.volumes;
-        show-explorer: true;
-        show-clone: true;
-        clone-volume => { root.dialog = VolumeDialog.clone; }
-        show-empty: true;
-        empty-volume => { root.dialog = VolumeDialog.empty; }
-        exploring: VolumeState.exploring;
-        explore => { VolumeState.explore(); }
-        closed => {
-            root.dialog = VolumeDialog.none;
-        }
-    }
     if root.dialog == VolumeDialog.empty: ConfirmDialog {
         width: parent.width;
         height: parent.height;
@@ -291,7 +293,7 @@ export component VolumesPage inherits Rectangle {
             VolumeState.empty-volume(VolumeState.detail.key, VolumeState.detail-created);
             root.dialog = VolumeDialog.none;
         }
-        cancelled => { root.dialog = VolumeDialog.details; }
+        cancelled => { root.dialog = VolumeDialog.none; }
     }
     if root.dialog == VolumeDialog.clone: CloneVolumeDialog {
         source: VolumeState.detail.key;
@@ -300,7 +302,7 @@ export component VolumesPage inherits Rectangle {
             VolumeState.clone-volume(self.source, target);
             root.dialog = VolumeDialog.none;
         }
-        cancelled => { root.dialog = VolumeDialog.details; }
+        cancelled => { root.dialog = VolumeDialog.none; }
     }
     if root.dialog == VolumeDialog.export: ExportVolumeDialog {
         width: parent.width;

@@ -50,7 +50,7 @@ export component VolumeToolbar inherits Rectangle {
                 root.create();
             }
         }
-        Button {
+        if root.selection.count > 0: Button {
             text: "Details";
             icon: Icons.info;
             kind: ButtonKind.ghost;
@@ -59,7 +59,7 @@ export component VolumeToolbar inherits Rectangle {
                 root.details();
             }
         }
-        Button {
+        if root.selection.count > 0: Button {
             text: "Delete";
             icon: Icons.trash;
             kind: ButtonKind.ghost;
@@ -76,7 +76,7 @@ export component VolumeToolbar inherits Rectangle {
         height: Theme.control-height;
         accessible-label: "Transfer and maintain volumes";
 
-        Button {
+        if root.selection.count > 0: Button {
             text: "Export";
             icon: Icons.download;
             kind: ButtonKind.ghost;

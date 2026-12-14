@@ -6,7 +6,7 @@ import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { ImageCells } from "../components/image-cells.slint";
 import { ImageRowMenu } from "../components/image-row-menu.slint";
-import { ImageDetailDialog } from "../components/image-detail-dialog.slint";
+import { ImageDetailView } from "../components/image-detail-view.slint";
 import { ImageReportDialog } from "../components/image-report-dialog.slint";
 import { ImageReportState } from "../globals/image-report.slint";
 import { ImageToolbar } from "../components/image-toolbar.slint";
@@ -21,7 +21,7 @@ import { TableKeys } from "../components/table-keys.slint";
 import { TagDialog } from "../components/tag-dialog.slint";
 import { PullFlow } from "../globals/pull-flow.slint";
 
-export enum ImageDialog { none, run, tag, prune, remove, details, push, registries, catalog }
+export enum ImageDialog { none, run, tag, prune, remove, push, registries, catalog }
 
 export component ImagesPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -59,6 +59,7 @@ export component ImagesPage inherits Rectangle {
     property <bool> force;
     property <ImageDialog> dialog;
     property <string> registry;
+    property <bool> viewing;
 
     function target(i: int) {
         root.cursor = i;
@@ -74,10 +75,10 @@ export component ImagesPage inherits Rectangle {
 
     function details() {
         root.inspect();
-        root.dialog = ImageDialog.details;
+        root.viewing = true;
     }
 
-    ResourcePage {
+    if !root.viewing: ResourcePage {
         title: "Images";
         subtitle: root.stats.summary + (root.selection.count > 0 ? "  ·  " + root.selection.count + " selected" : "");
         noun: "images";
@@ -259,6 +260,29 @@ export component ImagesPage inherits Rectangle {
         }
     }
 
+    if root.viewing: ImageDetailView {
+        width: parent.width;
+        height: parent.height;
+        detail: root.detail;
+        engine-running: root.engine.can-stop;
+        back => {
+            ImageReportState.close();
+            root.viewing = false;
+        }
+        run => {
+            root.dialog = ImageDialog.run;
+        }
+        tag => {
+            root.dialog = ImageDialog.tag;
+        }
+        push => {
+            root.dialog = ImageDialog.push;
+        }
+        remove => {
+            root.force = false;
+            root.dialog = ImageDialog.remove;
+        }
+    }
     if root.dialog == ImageDialog.registries: RegistryDialog {
         width: parent.width;
         height: parent.height;
@@ -280,7 +304,7 @@ export component ImagesPage inherits Rectangle {
         reference: root.detail.reference;
         image-id: root.detail.id;
         running: root.engine.can-stop;
-        closed => { root.dialog = ImageDialog.details; }
+        closed => { root.dialog = ImageDialog.none; }
     }
     if root.dialog == ImageDialog.run: RunDialog {
         width: parent.width;
@@ -340,23 +364,14 @@ export component ImagesPage inherits Rectangle {
         }
         confirmed => {
             root.dialog = ImageDialog.none;
+            root.viewing = false;
             root.remove(root.force);
         }
         cancelled => {
             root.dialog = ImageDialog.none;
         }
     }
-    if root.dialog == ImageDialog.details: ImageDetailDialog {
-        width: parent.width;
-        height: parent.height;
-        detail: root.detail;
-        push => { root.dialog = ImageDialog.push; }
-        closed => {
-            ImageReportState.close();
-            root.dialog = ImageDialog.none;
-        }
-    }
-    if root.dialog == ImageDialog.details && ImageReportState.opened: ImageReportDialog {
+    if root.viewing && ImageReportState.opened: ImageReportDialog {
         width: parent.width;
         height: parent.height;
         image-id: root.detail.id;

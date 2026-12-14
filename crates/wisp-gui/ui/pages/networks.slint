@@ -9,12 +9,12 @@ import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
 import { NetworkCells } from "../components/network-cells.slint";
 import { NetworkToolbar } from "../components/network-toolbar.slint";
-import { ObjectDetailDialog } from "../components/object-detail-dialog.slint";
+import { ObjectDetailView } from "../components/object-detail-view.slint";
 import { ResourcePage } from "../components/resource-page.slint";
 import { ResourceTable } from "../components/resource-table.slint";
 import { TableKeys } from "../components/table-keys.slint";
 
-export enum NetworkDialog { none, create, remove, prune, details }
+export enum NetworkDialog { none, create, remove, prune }
 
 export component NetworksPage inherits Rectangle {
     in property <EngineStatus> engine;
@@ -36,6 +36,7 @@ export component NetworksPage inherits Rectangle {
     ];
     property <int> cursor: -1;
     property <NetworkDialog> dialog;
+    property <bool> viewing;
 
     function target(i: int) {
         root.cursor = i;
@@ -51,10 +52,10 @@ export component NetworksPage inherits Rectangle {
 
     function details() {
         NetworkState.inspect();
-        root.dialog = NetworkDialog.details;
+        root.viewing = true;
     }
 
-    ResourcePage {
+    if !root.viewing: ResourcePage {
         title: "Networks";
         subtitle: NetworkState.stats.summary + (NetworkState.selection.count > 0 ? "  ·  " + NetworkState.selection.count + " selected" : "");
         noun: "networks";
@@ -181,6 +182,17 @@ export component NetworksPage inherits Rectangle {
         }
     }
 
+    if root.viewing: ObjectDetailView {
+        width: parent.width;
+        height: parent.height;
+        detail: NetworkState.detail;
+        parent-title: "Networks";
+        icon: Icons.networks;
+        key-width: 220px;
+        back => {
+            root.viewing = false;
+        }
+    }
     if root.dialog == NetworkDialog.create: CreateNetworkDialog {
         width: parent.width;
         height: parent.height;
@@ -230,16 +242,6 @@ export component NetworksPage inherits Rectangle {
             NetworkState.prune();
         }
         cancelled => {
-            root.dialog = NetworkDialog.none;
-        }
-    }
-    if root.dialog == NetworkDialog.details: ObjectDetailDialog {
-        width: parent.width;
-        height: parent.height;
-        detail: NetworkState.detail;
-        icon: Icons.networks;
-        key-width: 220px;
-        closed => {
             root.dialog = NetworkDialog.none;
         }
     }

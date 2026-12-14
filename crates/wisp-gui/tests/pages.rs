@@ -554,7 +554,11 @@ fn containers_and_images_pages_with_data() {
     assert!(!detail.loading);
     assert_eq!(detail.layers.row_data(0).unwrap().command, "CMD [\"sh\"]");
     let details = shot("images-details");
-    assert!(table_luminance(&details) < table_luminance(&images));
+    assert_ne!(
+        table_luminance(&details),
+        table_luminance(&images),
+        "GH-299: the image details replace the list",
+    );
     press(&app, Key::Escape);
 
     let flow = app.global::<ui::PullFlow>();
