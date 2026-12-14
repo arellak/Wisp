@@ -142,7 +142,7 @@ fn set_workspace_version(manifest: &str, version: &Version) -> anyhow::Result<St
     Ok(format!(
         "{}{version}{}",
         &manifest[..value],
-        &manifest[end..]
+        &manifest[end..],
     ))
 }
 
@@ -265,12 +265,12 @@ mod tests {
     fn commit_types_choose_the_bump() {
         assert_eq!(
             Commit::parse("feat(gui): new table", "").bump(),
-            Bump::Minor
+            Bump::Minor,
         );
         assert_eq!(Commit::parse("fix: crash", "").bump(), Bump::Patch);
         assert_eq!(
             Commit::parse("perf(platform): faster", "").bump(),
-            Bump::Patch
+            Bump::Patch,
         );
         assert_eq!(Commit::parse("docs: guide", "").bump(), Bump::None);
         assert_eq!(Commit::parse("Merge branch x", "").bump(), Bump::None);
