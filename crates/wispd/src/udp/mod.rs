@@ -12,24 +12,16 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::UdpSocket,
-    sync::watch,
-    task::JoinHandle,
-};
+use tokio::{net::UdpSocket, sync::watch, task::JoinHandle};
 use tracing::{debug, info, warn};
 use wisp_core::{Config, EngineState};
-use wisp_engine::relay::{
-    Activity,
-    http::{self, HttpError},
-};
+use wisp_engine::relay::Activity;
 use wisp_platform::{
     EngineHost,
     wsl::{DistroName, cli},
 };
 
-use crate::containers::{ContainerError, get_json};
+use crate::containers::{ContainerError, DockerGets, events_on, next_event};
 use forward::{RelayIo, Spawner};
 use ports::{Listed, published};
 
@@ -37,8 +29,6 @@ use ports::{Listed, published};
 const EVENTS: &str = "/events?filters=%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22start%22%2C%22die%22%5D%7D";
 const RELAY_IDLE: Duration = Duration::from_secs(120);
 const RETRY: Duration = Duration::from_secs(2);
-/// Containers often start in groups, as with Compose.
-const SETTLE: Duration = Duration::from_millis(250);
 
 struct Wsl(DistroName);
 
@@ -110,49 +100,14 @@ impl Ports {
     }
 }
 
-/// Sends `GET` for the event stream and returns once dockerd has answered its head.
-async fn open_events<S>(stream: S) -> Result<BufReader<S>, ContainerError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut stream = BufReader::new(stream);
-    let request = format!("GET {EVENTS} HTTP/1.1\r\nHost: docker\r\n\r\n");
-    stream
-        .get_mut()
-        .write_all(request.as_bytes())
-        .await
-        .map_err(HttpError::from)?;
-    stream.get_mut().flush().await.map_err(HttpError::from)?;
-    let head = http::read_head(&mut stream)
-        .await?
-        .ok_or(HttpError::UnexpectedEof)?;
-    let response = http::parse_response(&head)?;
-    if response.status != 200 {
-        return Err(ContainerError::Status {
-            path: EVENTS.to_owned(),
-            status: response.status,
-        });
-    }
-    Ok(stream)
-}
-
-/// Any bytes on the stream mean a container started or stopped.
-async fn next_event<S: AsyncRead + Unpin>(events: &mut S) -> Result<(), ContainerError> {
-    let mut buf = [0; 4096];
-    match events.read(&mut buf).await.map_err(HttpError::from)? {
-        0 => Err(HttpError::UnexpectedEof.into()),
-        _ => Ok(()),
-    }
-}
-
 async fn sync<H: EngineHost>(engine: &H, ports: &mut Ports) -> Result<(), ContainerError> {
     let transport = engine.transport().ok_or(ContainerError::NotRunning)?;
-    let mut events = open_events(transport.connect().await?).await?;
+    let mut events = events_on(transport.connect().await?, EVENTS).await?;
+    let mut gets = DockerGets::new(transport);
     loop {
-        let list: Vec<Listed> = get_json(transport.connect().await?, "/containers/json").await?;
+        let list: Vec<Listed> = gets.json("/containers/json").await?;
         ports.reconcile(&published(&list)).await;
         next_event(&mut events).await?;
-        tokio::time::sleep(SETTLE).await;
     }
 }
 
@@ -197,7 +152,7 @@ pub async fn run<H: EngineHost>(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use tokio::io::duplex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
     use super::*;
 
@@ -240,6 +195,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_refresh_covers_events_arriving_during_the_settle_delay() {
+        tokio::time::pause();
+        let (mut client, mut server) = duplex(256);
+        server.write_all(b"start\n").await.unwrap();
+        let more = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            server.write_all(b"die\n").await.unwrap();
+            server
+        });
+        next_event(&mut client).await.unwrap();
+        let _server = more.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), next_event(&mut client))
+                .await
+                .is_err(),
+        );
+    }
+
+    #[tokio::test]
     async fn the_event_stream_wakes_on_any_event_and_fails_when_it_ends() {
         let (client, mut server) = duplex(4096);
         let dockerd = tokio::spawn(async move {
@@ -253,7 +227,7 @@ mod tests {
             server.write_all(b"5\r\n{...}\r\n").await.unwrap();
             request
         });
-        let mut events = open_events(client).await.unwrap();
+        let mut events = events_on(client, EVENTS).await.unwrap();
         let request = dockerd.await.unwrap();
         assert!(request.starts_with(&format!("GET {EVENTS} HTTP/1.1\r\n")));
         next_event(&mut events).await.unwrap();
@@ -272,7 +246,7 @@ mod tests {
                 .unwrap();
         });
         assert!(matches!(
-            open_events(client).await,
+            events_on(client, EVENTS).await,
             Err(ContainerError::Status { status: 500, .. }),
         ));
     }

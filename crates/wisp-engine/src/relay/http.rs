@@ -49,6 +49,40 @@ pub enum Framing {
     UntilClose,
 }
 
+impl Framing {
+    /// The complete wire body if it fits in the bytes already read. Leave incomplete
+    /// or malformed chunks to the streaming path, which reports the framing error.
+    pub(super) fn buffered_body(self, bytes: &[u8]) -> Option<&[u8]> {
+        match self {
+            Self::Length(n) => bytes.get(..usize::try_from(n).ok()?),
+            Self::Chunked => {
+                let mut rest = bytes;
+                loop {
+                    let size = chunk_size(buffered_line(&mut rest)?).ok()?;
+                    if size == 0 {
+                        while !trim_line(buffered_line(&mut rest)?).is_empty() {}
+                        return Some(&bytes[..bytes.len() - rest.len()]);
+                    }
+                    rest = rest
+                        .get(usize::try_from(size).ok()?..)?
+                        .strip_prefix(b"\r\n")?;
+                }
+            }
+            Self::Empty | Self::UntilClose => None,
+        }
+    }
+}
+
+fn buffered_line<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let end = bytes
+        .iter()
+        .take(MAX_CHUNK_LINE_LEN)
+        .position(|&b| b == b'\n')?;
+    let (line, rest) = bytes.split_at(end + 1);
+    *bytes = rest;
+    Some(line)
+}
+
 /// Reads one message head including the blank line. `None` means the peer closed the
 /// connection cleanly before the first byte.
 pub async fn read_head<R: AsyncBufRead + Unpin>(
@@ -560,6 +594,24 @@ mod tests {
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).await.unwrap();
         assert_eq!(rest, b"NEXT");
+    }
+
+    #[test]
+    fn incomplete_or_invalid_chunks_stay_on_the_streaming_path() {
+        let body = b"2\r\n{}\r\n0\r\nTrailer: true\r\n\r\n";
+        for end in 0..body.len() {
+            assert_eq!(Framing::Chunked.buffered_body(&body[..end]), None);
+        }
+        assert_eq!(Framing::Chunked.buffered_body(body), Some(body.as_slice()));
+        for bad in [
+            b"1\r\naxx0\r\n\r\n".as_slice(),
+            b"ffffffffffffffff\r\n",
+            b"?\r\n",
+        ] {
+            assert_eq!(Framing::Chunked.buffered_body(bad), None);
+        }
+        let long = format!("0;{}\r\n\r\n", "a".repeat(MAX_CHUNK_LINE_LEN));
+        assert_eq!(Framing::Chunked.buffered_body(long.as_bytes()), None);
     }
 
     #[tokio::test]

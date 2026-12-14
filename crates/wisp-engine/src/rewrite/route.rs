@@ -86,18 +86,23 @@ pub fn is_heavy(method: &str, target: &str) -> bool {
     let Some(path) = percent_decode(raw) else {
         return false;
     };
-    let path = strip_api_version(&path);
-    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    matches!(
-        (method, segments.as_slice()),
-        ("POST", ["images", "create" | "load"])
-            | ("POST", ["build" | "session" | "grpc" | "commit"])
-            | ("POST", [_, "prune"])
-            | ("GET", ["images", .., "get"])
-            | ("POST", ["images", .., "push"])
-            | ("GET", ["containers", _, "export"])
-            | ("GET" | "PUT", ["containers", _, "archive"]),
-    )
+    let path = strip_api_version(&path).trim_start_matches('/');
+    let Some((resource, rest)) = path.split_once('/') else {
+        return method == "POST" && matches!(path, "build" | "session" | "grpc" | "commit");
+    };
+    if method == "POST" && rest == "prune" {
+        return true;
+    }
+    match (method, resource) {
+        ("POST", "images") => {
+            matches!(rest, "create" | "load") || rest.rsplit('/').next() == Some("push")
+        }
+        ("GET", "images") => rest.rsplit('/').next() == Some("get"),
+        ("GET" | "PUT", "containers") => rest.split_once('/').is_some_and(|(_, action)| {
+            action == "archive" || (method == "GET" && action == "export")
+        }),
+        _ => false,
+    }
 }
 
 /// Paths longer than this are cut in a [`request_summary`].
@@ -312,8 +317,12 @@ mod tests {
             ("GET", "/images/get?names=alpine", true),
             ("GET", "/images/registry.example%2Fapp/get", true),
             ("POST", "/images/registry.example/app/push?tag=1", true),
+            ("POST", "/images/push", true),
             ("GET", "/containers/abc/export", true),
             ("PUT", "/containers/abc/archive?path=%2Ftmp", true),
+            ("GET", "/containers/abc/def/export", false),
+            ("POST", "/containers/abc/prune", false),
+            ("GET", "/images/a/get/more", false),
             ("GET", "/images/json", false),
             ("POST", "/containers/create", false),
             ("POST", "/containers/abc/start", false),

@@ -1,14 +1,16 @@
 use std::{
     collections::VecDeque,
+    io,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 
 use tokio::{
-    io::{AsyncReadExt, DuplexStream, duplex},
+    io::{AsyncReadExt, DuplexStream, ReadBuf, duplex},
     sync::watch,
     time::timeout,
 };
@@ -20,6 +22,40 @@ use crate::rewrite::PathRewriter;
 const LIMIT: Duration = Duration::from_secs(5);
 
 struct FakeUpstream(Mutex<Option<EngineStream>>);
+
+struct CountWrites(DuplexStream, Arc<AtomicUsize>);
+
+impl AsyncRead for CountWrites {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CountWrites {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.0).poll_write(cx, buf);
+        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
 
 impl Upstream for FakeUpstream {
     async fn connect(&self) -> Result<EngineStream, UpstreamError> {
@@ -81,6 +117,92 @@ async fn read_to_end(stream: &mut DuplexStream) -> Vec<u8> {
         .unwrap()
         .unwrap();
     out
+}
+
+#[tokio::test]
+async fn small_complete_messages_use_one_write_each_without_swallowing_the_next_request() {
+    let (mut client, downstream) = duplex(4096);
+    let (upstream, mut dockerd) = duplex(4096);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let responses = Arc::new(AtomicUsize::new(0));
+    let relay = Relay::new(
+        FakeUpstream(Mutex::new(Some(Box::new(CountWrites(
+            upstream,
+            requests.clone(),
+        ))))),
+        Arc::new(PathRewriter::new(WslHostPaths::default())),
+    );
+    let downstream = CountWrites(downstream, responses.clone());
+    tokio::spawn(async move { relay.serve(downstream).await });
+
+    let bodies = [
+        ("/v1.47/containers/create", r#"{"Image":"alpine"}"#),
+        ("/v1.47/exec/abc/start", r#"{"Detach":false}"#),
+        ("/v1.47/exec/def/start", r#"{"Detach":true}"#),
+    ];
+    let pipeline: String = bodies
+        .iter()
+        .map(|(path, body)| {
+            format!(
+                "POST {path} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len(),
+            )
+        })
+        .collect();
+    client.write_all(pipeline.as_bytes()).await.unwrap();
+    for (path, body) in bodies {
+        let (head, received) = read_message(&mut dockerd).await;
+        assert!(head.starts_with(format!("POST {path} ").as_bytes()));
+        assert_eq!(received, body.as_bytes());
+        dockerd
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+            .await
+            .unwrap();
+        assert_eq!(read_message(&mut client).await.1, b"{}");
+    }
+    assert_eq!(requests.load(Ordering::Relaxed), bodies.len());
+    assert_eq!(responses.load(Ordering::Relaxed), bodies.len());
+}
+
+#[tokio::test]
+async fn a_buffered_chunked_reply_includes_trailers_but_stops_at_the_next_head() {
+    let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let body = b"1;ext=value\r\n{\r\n1\r\n}\r\n0\r\nTrailer: ok\r\n\r\n";
+    let next = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let bytes = [body.as_slice(), next.as_slice()].concat();
+    let mut reader = BufReader::new(bytes.as_slice());
+    reader.fill_buf().await.unwrap();
+    let (writer, mut peer) = duplex(4096);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let mut writer = CountWrites(writer, writes.clone());
+    forward_message(head.to_vec(), Framing::Chunked, &mut reader, &mut writer)
+        .await
+        .unwrap();
+    drop(writer);
+    assert_eq!(
+        read_to_end(&mut peer).await,
+        [head.as_slice(), body].concat(),
+    );
+    assert_eq!(reader.buffer(), next);
+    assert_eq!(writes.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_partial_exec_body_goes_through_before_the_rest_arrives() {
+    let (mut client, mut dockerd) = relayed();
+    let first = b"POST /exec/abc/start HTTP/1.1\r\nContent-Length: 2\r\n\r\n{";
+    client.write_all(first).await.unwrap();
+    let mut received = vec![0; first.len()];
+    timeout(LIMIT, dockerd.read_exact(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, first);
+    client.write_all(b"}").await.unwrap();
+    assert_eq!(
+        timeout(LIMIT, dockerd.read_u8()).await.unwrap().unwrap(),
+        b'}',
+    );
 }
 
 #[tokio::test]

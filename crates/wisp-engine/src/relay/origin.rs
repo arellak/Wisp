@@ -32,8 +32,12 @@ pub struct StartCause {
 
 impl StartCause {
     pub fn of(origin: Origin, head: &[u8]) -> Self {
-        let request = http::parse_request(head).map_or_else(
-            |_| "an unreadable request".to_owned(),
+        Self::from_request(origin, http::parse_request(head).ok().as_ref())
+    }
+
+    pub(super) fn from_request(origin: Origin, head: Option<&http::RequestHead>) -> Self {
+        let request = head.map_or_else(
+            || "an unreadable request".to_owned(),
             |request| request_summary(&request.method, &request.target),
         );
         Self { origin, request }

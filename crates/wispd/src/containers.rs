@@ -5,11 +5,11 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tracing::{debug, info, warn};
 use wisp_engine::relay::http::{self, Framing, HttpError};
 use wisp_platform::{
@@ -190,7 +190,7 @@ impl<H: EngineHost> DockerContainers<H> {
 
     /// `docker update --restart` changes a running container's policy, so the policies of
     /// containers with an `update` event since the last check are read again (GH-93).
-    async fn forget_updated(&self) {
+    async fn forget_updated(&self, gets: &mut DockerGets) {
         let until = (self.clock)().saturating_sub(CLOCK_MARGIN_SECS);
         let Some(since) = self.policies().checked.replace(until) else {
             return;
@@ -200,8 +200,8 @@ impl<H: EngineHost> DockerContainers<H> {
             return;
         }
         let path = format!("/events?since={since}&until={until}&filters={UPDATE_FILTER}");
-        match self
-            .get_bytes(&path)
+        match gets
+            .body(&path)
             .await
             .and_then(|body| event_ids(&body, &path))
         {
@@ -222,43 +222,41 @@ impl<H: EngineHost> DockerContainers<H> {
         self.running.subscribe()
     }
 
-    async fn restarts(&self, id: &str) -> Result<bool, ContainerError> {
+    async fn restarts(&self, gets: &mut DockerGets, id: &str) -> Result<bool, ContainerError> {
         if let Some(restarts) = self.policies().known.get(id).copied() {
             return Ok(restarts);
         }
-        let inspected: Inspected = self.get(&format!("/containers/{id}/json")).await?;
+        let inspected: Inspected = gets.json(&format!("/containers/{id}/json")).await?;
         let restarts = inspected.host_config.restart_policy.restarts();
         self.policies().known.insert(id.to_owned(), restarts);
         Ok(restarts)
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ContainerError> {
-        let body = self.get_bytes(path).await?;
-        parse_json(&body, path)
-    }
-
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ContainerError> {
-        let transport = self.engine.transport().ok_or(ContainerError::NotRunning)?;
-        let stream = transport.connect().await?;
-        get_body(stream, path).await
+    fn publish(&self, listed: Option<&[Listed]>) {
+        if self.count.receiver_count() > 0 {
+            let _ = self.count.send(listed.map(<[Listed]>::len));
+        }
+        if self.running.receiver_count() > 0 {
+            self.running
+                .send_replace(running(listed.unwrap_or_default()));
+        }
     }
 }
 
 impl<H: EngineHost> ContainerSource for DockerContainers<H> {
     async fn active(&self) -> Result<ActiveContainers, ContainerError> {
-        self.forget_updated().await;
-        let listed = self.get::<Vec<Listed>>("/containers/json").await;
-        if self.count.receiver_count() > 0 {
-            let _ = self.count.send(listed.as_ref().ok().map(Vec::len));
-        }
-        if self.running.receiver_count() > 0 {
-            let next = running(listed.as_deref().unwrap_or_default());
-            self.running.send_replace(next);
-        }
+        let Some(transport) = self.engine.transport() else {
+            self.publish(None);
+            return Err(ContainerError::NotRunning);
+        };
+        let mut gets = DockerGets::new(transport);
+        self.forget_updated(&mut gets).await;
+        let listed = gets.json::<Vec<Listed>>("/containers/json").await;
+        self.publish(listed.as_deref().ok());
         let listed = listed?;
         let mut with_restart_policy = 0;
         for container in &listed {
-            if self.restarts(&container.id).await? {
+            if self.restarts(&mut gets, &container.id).await? {
                 with_restart_policy += 1;
             }
         }
@@ -272,20 +270,26 @@ impl<H: EngineHost> ContainerSource for DockerContainers<H> {
     }
 }
 
-/// One `GET` on its own connection.
 /// A streaming `GET` of dockerd's events, after its response head.
 pub async fn open_events(
     transport: &dyn Transport,
     path: &str,
 ) -> Result<BufReader<EngineStream>, ContainerError> {
-    let stream = transport.connect().await?;
+    events_on(transport.connect().await?, path).await
+}
+
+pub async fn events_on<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    path: &str,
+) -> Result<BufReader<S>, ContainerError> {
     let mut stream = BufReader::new(stream);
     let request = format!("GET {path} HTTP/1.1\r\nHost: docker\r\n\r\n");
     stream
         .get_mut()
         .write_all(request.as_bytes())
         .await
-        .map_err(http::HttpError::from)?;
+        .map_err(HttpError::from)?;
+    stream.get_mut().flush().await.map_err(HttpError::from)?;
     let head = http::read_head(&mut stream)
         .await?
         .ok_or(http::HttpError::UnexpectedEof)?;
@@ -299,13 +303,75 @@ pub async fn open_events(
     Ok(stream)
 }
 
+/// One fresh list covers every event during the tray and UDP followers' settle
+/// delay. Keep the deadline fixed so a busy Compose project cannot starve them.
+pub async fn next_event<S: AsyncRead + Unpin>(events: &mut S) -> Result<(), ContainerError> {
+    let mut buf = [0; 4096];
+    if events.read(&mut buf).await.map_err(HttpError::from)? == 0 {
+        return Err(HttpError::UnexpectedEof.into());
+    }
+    let settle = tokio::time::sleep(Duration::from_millis(250));
+    tokio::pin!(settle);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut settle => return Ok(()),
+            read = events.read(&mut buf) => {
+                if read.map_err(HttpError::from)? == 0 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
 pub async fn get_json<S, T>(stream: S, path: &str) -> Result<T, ContainerError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     T: DeserializeOwned,
 {
-    let body = get_body(stream, path).await?;
+    let (body, _) = get_body(&mut BufReader::new(stream), path, false).await?;
     parse_json(&body, path)
+}
+
+/// One private HTTP/1.1 connection per event follower or container scan. The event
+/// stream itself and client traffic never go over this connection.
+pub struct DockerGets {
+    transport: Arc<dyn Transport>,
+    idle: Option<BufReader<EngineStream>>,
+}
+
+impl DockerGets {
+    pub fn new(transport: Arc<dyn Transport>) -> Self {
+        Self {
+            transport,
+            idle: None,
+        }
+    }
+
+    pub async fn json<T: DeserializeOwned>(&mut self, path: &str) -> Result<T, ContainerError> {
+        let body = self.body(path).await?;
+        parse_json(&body, path)
+    }
+
+    async fn body(&mut self, path: &str) -> Result<Vec<u8>, ContainerError> {
+        // Taking before awaiting makes cancellation discard a partially read response.
+        if let Some(mut stream) = self.idle.take() {
+            match get_body(&mut stream, path, true).await {
+                Ok((body, reusable)) => {
+                    self.idle = reusable.then_some(stream);
+                    return Ok(body);
+                }
+                // dockerd can time out an idle connection. Retry a read-only GET once.
+                Err(ContainerError::Http(HttpError::Io(_) | HttpError::UnexpectedEof)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let mut stream = BufReader::new(self.transport.connect().await?);
+        let (body, reusable) = get_body(&mut stream, path, true).await?;
+        self.idle = reusable.then_some(stream);
+        Ok(body)
+    }
 }
 
 fn parse_json<T: DeserializeOwned>(body: &[u8], path: &str) -> Result<T, ContainerError> {
@@ -315,19 +381,27 @@ fn parse_json<T: DeserializeOwned>(body: &[u8], path: &str) -> Result<T, Contain
     })
 }
 
-async fn get_body<S>(stream: S, path: &str) -> Result<Vec<u8>, ContainerError>
+async fn get_body<S>(
+    stream: &mut BufReader<S>,
+    path: &str,
+    persistent: bool,
+) -> Result<(Vec<u8>, bool), ContainerError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut stream = BufReader::new(stream);
-    let request = format!("GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n");
+    let connection = if persistent {
+        ""
+    } else {
+        "Connection: close\r\n"
+    };
+    let request = format!("GET {path} HTTP/1.1\r\nHost: docker\r\n{connection}\r\n");
     stream
         .get_mut()
         .write_all(request.as_bytes())
         .await
         .map_err(HttpError::from)?;
     stream.get_mut().flush().await.map_err(HttpError::from)?;
-    let head = http::read_head(&mut stream)
+    let head = http::read_head(stream)
         .await?
         .ok_or(HttpError::UnexpectedEof)?;
     let response = http::parse_response(&head)?;
@@ -337,10 +411,11 @@ where
             status: response.status,
         });
     }
-    let body = match response.framing(false)? {
+    let framing = response.framing(false)?;
+    let body = match framing {
         Framing::UntilClose => {
             let mut body = Vec::new();
-            (&mut stream)
+            (&mut *stream)
                 .take(MAX_BODY as u64 + 1)
                 .read_to_end(&mut body)
                 .await
@@ -350,9 +425,20 @@ where
             }
             body
         }
-        framing => http::read_body(framing, &mut stream, MAX_BODY).await?,
+        framing => http::read_body(framing, stream, MAX_BODY).await?,
     };
-    Ok(body)
+    let reusable = persistent
+        && framing != Framing::UntilClose
+        && stream.buffer().is_empty()
+        && head.starts_with(b"HTTP/1.1 ")
+        && !response.headers.iter().any(|header| {
+            header.name.eq_ignore_ascii_case("connection")
+                && header
+                    .value
+                    .split(',')
+                    .any(|value| value.trim().eq_ignore_ascii_case("close"))
+        });
+    Ok((body, reusable))
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,6 +518,8 @@ mod tests {
     /// the paths it was asked for.
     #[derive(Default)]
     struct FakeDockerd {
+        connections: AtomicU64,
+        keep_alive: bool,
         policy: Mutex<&'static str>,
         updated: Mutex<Vec<&'static str>>,
         paths: Mutex<Vec<String>>,
@@ -482,20 +570,31 @@ mod tests {
         fn connect(&self) -> ConnectFuture<'_> {
             let dockerd = self.0.clone();
             Box::pin(async move {
-                let (ours, mut theirs) = duplex(1 << 16);
+                dockerd.connections.fetch_add(1, Ordering::Relaxed);
+                let (ours, theirs) = duplex(1 << 16);
                 tokio::spawn(async move {
-                    let mut reader = BufReader::new(&mut theirs);
-                    let head = http::read_head(&mut reader).await.unwrap().unwrap();
-                    drop(reader);
-                    let line = String::from_utf8_lossy(&head).into_owned();
-                    let path = line.split_whitespace().nth(1).unwrap().to_owned();
-                    let body = dockerd.answer(&path);
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                        body.len(),
-                    );
-                    theirs.write_all(response.as_bytes()).await.unwrap();
-                    theirs.shutdown().await.unwrap();
+                    let mut reader = BufReader::new(theirs);
+                    while let Some(head) = http::read_head(&mut reader).await.unwrap() {
+                        let request = http::parse_request(&head).unwrap();
+                        let body = dockerd.answer(&request.target);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len(),
+                        );
+                        reader
+                            .get_mut()
+                            .write_all(response.as_bytes())
+                            .await
+                            .unwrap();
+                        if !dockerd.keep_alive
+                            || request.headers.iter().any(|header| {
+                                header.name.eq_ignore_ascii_case("Connection")
+                                    && header.value.eq_ignore_ascii_case("close")
+                            })
+                        {
+                            break;
+                        }
+                    }
                 });
                 Ok(Box::new(ours) as EngineStream)
             })
@@ -534,6 +633,27 @@ mod tests {
     }
 
     static NOW: AtomicU64 = AtomicU64::new(1_000);
+
+    #[tokio::test]
+    async fn a_container_scan_reuses_the_list_connection_for_inspections() {
+        for keep_alive in [true, false] {
+            let dockerd = Arc::new(FakeDockerd {
+                keep_alive,
+                ..Default::default()
+            });
+            let engine = Arc::new(FakeEngine {
+                state: watch::Sender::new(EngineState::Running),
+                dockerd: dockerd.clone(),
+            });
+            let containers = DockerContainers::new(engine);
+            assert_eq!(containers.active().await.unwrap().total, 1);
+            assert_eq!(dockerd.inspections(), 1);
+            assert_eq!(
+                dockerd.connections.load(Ordering::Relaxed),
+                if keep_alive { 1 } else { 2 },
+            );
+        }
+    }
 
     fn fake_clock() -> u64 {
         NOW.load(Ordering::SeqCst)
@@ -605,6 +725,51 @@ mod tests {
         let head = server.await.unwrap();
         assert!(head.starts_with(b"GET /containers/json HTTP/1.1\r\n"));
         result
+    }
+
+    #[tokio::test]
+    async fn only_complete_persistent_responses_can_be_reused() {
+        for (response, reusable) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]", true),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n0\r\nFoo: x\r\n\r\n",
+                true,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nConnection: keep-alive, Close\r\nContent-Length: 2\r\n\r\n[]",
+                false,
+            ),
+            ("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n[]", false),
+            ("HTTP/1.1 200 OK\r\n\r\n[]", false),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]extra", false),
+        ] {
+            let (client, mut server) = duplex(1024);
+            server.write_all(response.as_bytes()).await.unwrap();
+            server.shutdown().await.unwrap();
+            let (body, reuse) = get_body(&mut BufReader::new(client), "/containers/json", true)
+                .await
+                .unwrap();
+            assert_eq!(body, b"[]");
+            assert_eq!(reuse, reusable, "{response:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_status_on_a_reused_socket_is_never_retried() {
+        let dockerd = Arc::new(FakeDockerd::default());
+        let mut gets = DockerGets::new(Arc::new(FakeTransport(dockerd.clone())));
+        let (client, mut server) = duplex(1024);
+        gets.idle = Some(BufReader::new(Box::new(client)));
+        server
+            .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(matches!(
+            gets.body("/containers/json").await,
+            Err(ContainerError::Status { status: 503, .. }),
+        ));
+        assert!(gets.idle.is_none());
+        assert_eq!(dockerd.connections.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

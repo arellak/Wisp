@@ -4,20 +4,18 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio::{
-    io::AsyncReadExt,
     sync::watch,
     time::{sleep, timeout},
 };
 use tracing::debug;
 use wisp_core::EngineState;
-use wisp_platform::{EngineHost, engine::Transport};
+use wisp_platform::EngineHost;
 
-use crate::containers::{Listed, RunningContainer, get_json, open_events, running};
+use crate::containers::{DockerGets, Listed, RunningContainer, next_event, open_events, running};
 
 /// `{"type":["container"],"event":["start","die","pause","unpause","rename","destroy"]}`, URL-encoded.
 const EVENTS_PATH: &str = "/events?filters=%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22start%22%2C%22die%22%2C%22pause%22%2C%22unpause%22%2C%22rename%22%2C%22destroy%22%5D%7D";
 const LIST_PATH: &str = "/containers/json";
-const SETTLE: Duration = Duration::from_millis(250);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -58,17 +56,14 @@ impl<H: EngineHost> RunningFollower<H> {
             if let Some(transport) = self.engine.transport() {
                 match timeout(EVENTS_TIMEOUT, open_events(&*transport, EVENTS_PATH)).await {
                     Ok(Ok(mut events)) => {
-                        self.relist(&*transport).await;
-                        let mut buf = [0u8; 4096];
+                        let mut gets = DockerGets::new(transport);
+                        self.relist(&mut gets).await;
                         loop {
                             tokio::select! {
                                 changed = states.changed() => return changed.is_ok(),
-                                read = events.read(&mut buf) => match read {
-                                    Ok(0) | Err(_) => break,
-                                    Ok(_) => {
-                                        sleep(SETTLE).await;
-                                        self.relist(&*transport).await;
-                                    }
+                                event = next_event(&mut events) => match event {
+                                    Err(_) => break,
+                                    Ok(()) => self.relist(&mut gets).await,
                                 },
                             }
                         }
@@ -84,12 +79,8 @@ impl<H: EngineHost> RunningFollower<H> {
         }
     }
 
-    async fn relist(&self, transport: &dyn Transport) {
-        let listed = match transport.connect().await {
-            Ok(stream) => get_json::<_, Vec<Listed>>(stream, LIST_PATH).await,
-            Err(e) => Err(e.into()),
-        };
-        match listed {
+    async fn relist(&self, gets: &mut DockerGets) {
+        match gets.json::<Vec<Listed>>(LIST_PATH).await {
             Ok(listed) => {
                 let next = running(&listed);
                 self.running.send_if_modified(|list| {
@@ -114,7 +105,7 @@ mod tests {
     use wisp_engine::relay::http;
     use wisp_platform::{
         HostError,
-        engine::{ConnectFuture, EngineStream, TransportKind},
+        engine::{ConnectFuture, EngineStream, Transport, TransportKind},
     };
 
     use super::*;

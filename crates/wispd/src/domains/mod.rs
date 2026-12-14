@@ -1,7 +1,7 @@
 //! Opt-in loopback endpoints for individual containers and Compose services.
 mod dns;
 
-use crate::containers::get_json;
+use crate::containers::DockerGets;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -96,10 +96,10 @@ async fn resolve(engine: &impl EngineHost, name: &str) -> anyhow::Result<Ipv4Add
     let transport = engine
         .transport()
         .ok_or_else(|| anyhow::anyhow!("engine stopped"))?;
-    let list: Vec<Container> = get_json(transport.connect().await?, "/containers/json").await?;
+    let mut gets = DockerGets::new(transport);
+    let list: Vec<Container> = gets.json("/containers/json").await?;
     for (id, ip) in candidates(&list, name) {
-        let network: Network =
-            get_json(transport.connect().await?, &format!("/networks/{id}")).await?;
+        let network: Network = gets.json(&format!("/networks/{id}")).await?;
         if network.driver == "bridge" {
             return Ok(ip);
         }

@@ -31,11 +31,11 @@ use wisp_agent_proto::{
 use wisp_core::{Config, EngineState, config::FileEvents};
 use wisp_platform::{
     EngineHost,
-    engine::{AgentControl, EngineStream, Transport},
+    engine::{AgentControl, EngineStream},
     wsl::SharedHostPaths,
 };
 
-use crate::containers::{get_json, open_events};
+use crate::containers::{DockerGets, open_events};
 use batch::{Batch, Change, Roots, file_state};
 pub use gate::BindGate;
 use gate::Hold;
@@ -116,7 +116,7 @@ impl<H: EngineHost> FileEventBridge<H> {
         self.gate.open_session(holds);
         let mut session = Session {
             control,
-            transport,
+            gets: DockerGets::new(transport.clone()),
             sender,
             watcher: None,
             roots: Roots::new(),
@@ -143,7 +143,7 @@ impl<H: EngineHost> FileEventBridge<H> {
                 }
                 () = at(reconnect_at) => {
                     reconnect_at = None;
-                    match timeout(EVENTS_TIMEOUT, open_events(&*session.transport, EVENTS_PATH)).await {
+                    match timeout(EVENTS_TIMEOUT, open_events(&*transport, EVENTS_PATH)).await {
                         Ok(Ok(stream)) => {
                             events = Some(stream);
                             relist_at = Some(Instant::now());
@@ -219,7 +219,7 @@ async fn read_some(
 
 struct Session {
     control: Arc<dyn AgentControl>,
-    transport: Arc<dyn Transport>,
+    gets: DockerGets,
     sender: mpsc::UnboundedSender<Notification>,
     watcher: Option<RecommendedWatcher>,
     roots: Roots,
@@ -237,11 +237,7 @@ impl Session {
     }
 
     async fn relist(&mut self, mount_root: &str) {
-        let listed = match self.transport.connect().await {
-            Ok(stream) => get_json::<_, Vec<Listed>>(stream, LIST_PATH).await,
-            Err(e) => Err(e.into()),
-        };
-        let listed = match listed {
+        let listed = match self.gets.json::<Vec<Listed>>(LIST_PATH).await {
             Ok(listed) => listed,
             Err(e) => {
                 debug!(error = %e, "cannot list the containers' bind mounts");

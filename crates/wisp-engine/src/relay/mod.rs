@@ -89,12 +89,31 @@ pub trait Upstream: Send + Sync + 'static {
     }
 }
 
-fn request_kind(head: &[u8]) -> RequestKind {
-    match http::parse_request(head) {
-        Ok(request) if is_ping(&request.method, &request.target) => RequestKind::Probe,
-        Ok(request) if is_event_stream(&request.method, &request.target) => RequestKind::Observer,
-        Ok(request) if is_heavy(&request.method, &request.target) => RequestKind::Heavy,
-        _ => RequestKind::Usage,
+#[derive(Debug)]
+struct Request {
+    raw: Vec<u8>,
+    parsed: Result<http::RequestHead, HttpError>,
+    kind: RequestKind,
+    ping_connection: Option<http::Connection>,
+}
+
+impl Request {
+    fn parse(raw: Vec<u8>) -> Self {
+        let parsed = http::parse_request_with_version(&raw);
+        let (kind, ping_connection) = match &parsed {
+            Ok((r, version)) if is_ping(&r.method, &r.target) => {
+                (RequestKind::Probe, Some(r.connection(version)))
+            }
+            Ok((r, _)) if is_event_stream(&r.method, &r.target) => (RequestKind::Observer, None),
+            Ok((r, _)) if is_heavy(&r.method, &r.target) => (RequestKind::Heavy, None),
+            _ => (RequestKind::Usage, None),
+        };
+        Self {
+            parsed: parsed.map(|(head, _)| head),
+            raw,
+            kind,
+            ping_connection,
+        }
     }
 }
 
@@ -120,7 +139,7 @@ enum RequestsEnd {
     Done,
     /// The next request could not use this upstream connection: it closed, or an idle stop
     /// began. It goes to a new connection (GH-81).
-    Reconnect(Vec<u8>),
+    Reconnect(Request),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +221,7 @@ impl<U: Upstream> Relay<U> {
         let (client_read, mut client_write) = tokio::io::split(client);
         let mut client_read = BufReader::with_capacity(COPY_BUFFER, client_read);
         let mut head = match http::read_head(&mut client_read).await {
-            Ok(Some(head)) => head,
+            Ok(Some(head)) => Request::parse(head),
             Ok(None) => return,
             Err(e) => {
                 debug!(error = %e, "unreadable first request");
@@ -224,11 +243,11 @@ impl<U: Upstream> Relay<U> {
     /// that has to go to a new upstream connection, if any.
     async fn session<C>(
         &self,
-        mut head: Vec<u8>,
+        mut head: Request,
         origin: Origin,
         client_read: &mut ClientReader<C>,
         client_write: &mut WriteHalf<C>,
-    ) -> Option<Vec<u8>>
+    ) -> Option<Request>
     where
         C: AsyncRead + AsyncWrite + Send + 'static,
     {
@@ -245,7 +264,7 @@ impl<U: Upstream> Relay<U> {
                 return None;
             }
             head = match http::read_head(client_read).await {
-                Ok(Some(head)) => head,
+                Ok(Some(head)) => Request::parse(head),
                 Ok(None) | Err(_) => return None,
             };
         }
@@ -318,17 +337,17 @@ impl<U: Upstream> Relay<U> {
     /// while it waits.
     async fn open<C: AsyncRead>(
         &self,
-        head: &[u8],
+        head: &Request,
         origin: Origin,
         client: &mut ClientReader<C>,
     ) -> Result<Option<(EngineStream, Tracked)>, UpstreamError> {
-        let kind = request_kind(head);
+        let kind = head.kind;
         loop {
             if kind != RequestKind::Observer
                 || self.upstream.availability() == Availability::Unavailable
             {
                 let request = self.activity.enter(kind).await;
-                let cause = StartCause::of(origin, head);
+                let cause = StartCause::from_request(origin, head.parsed.as_ref().ok());
                 return Ok(Some((self.upstream.connect_for(&cause).await?, request)));
             }
             if self.upstream.availability() == Availability::OnDemand {
@@ -356,15 +375,15 @@ impl<U: Upstream> Relay<U> {
     /// While the engine is stopped, a ping gets dockerd's last answer instead of starting it,
     /// so IDEs that poll `/_ping` neither start the engine nor keep it running (#36). The next
     /// real request on the connection starts the engine.
-    fn answer_ping(&self, head: &[u8]) -> Option<(Vec<u8>, http::Connection)> {
+    fn answer_ping(&self, head: &Request) -> Option<(Vec<u8>, http::Connection)> {
+        let connection = head.ping_connection?;
         if self.upstream.availability() != Availability::OnDemand {
             return None;
         }
-        let (request, version) = http::parse_request_with_version(head).ok()?;
-        if !is_ping(&request.method, &request.target) || request.framing().ok()? != Framing::Empty {
+        let request = head.parsed.as_ref().ok()?;
+        if request.framing().ok()? != Framing::Empty {
             return None;
         }
-        let connection = request.connection(version);
         let answer = self
             .pings
             .answer_with_connection(request.is_head(), connection)?;
@@ -379,7 +398,7 @@ fn log_end(side: &str, result: Result<(), HttpError>) {
 }
 
 async fn forward_requests<C: AsyncRead + Send>(
-    first: (Vec<u8>, Tracked),
+    first: (Request, Tracked),
     client: &mut ClientReader<C>,
     mut upstream: WriteHalf<EngineStream>,
     rewriter: Arc<dyn RequestRewriter>,
@@ -389,8 +408,10 @@ async fn forward_requests<C: AsyncRead + Send>(
 ) -> Result<RequestsEnd, HttpError> {
     let (mut head, mut request) = first;
     loop {
-        if let Some(gate) = &gate {
-            hold_start(gate.as_ref(), &head).await;
+        if let Some(gate) = &gate
+            && let Ok(parsed) = &head.parsed
+        {
+            hold_start(gate.as_ref(), parsed).await;
         }
         let (verdict, mut answer) = oneshot::channel();
         match prepare(&head, client, rewriter.as_ref(), &exchanges).await {
@@ -403,15 +424,16 @@ async fn forward_requests<C: AsyncRead + Send>(
                     })
                     .await;
             }
-            Prepared::Buffered { head, body } => {
+            Prepared::Buffered {
+                head: rewritten,
+                body,
+            } => {
                 send_forwarded(&exchanges, &head, verdict).await?;
-                upstream.write_all(&head).await?;
-                upstream.write_all(&body).await?;
+                write_buffered(rewritten, &body, &mut upstream).await?;
             }
             Prepared::Streamed { framing } => {
                 send_forwarded(&exchanges, &head, verdict).await?;
-                upstream.write_all(&head).await?;
-                http::copy_body(framing, client, &mut upstream).await?;
+                forward_message(head.raw, framing, client, &mut upstream).await?;
             }
         }
         upstream.flush().await?;
@@ -446,10 +468,11 @@ async fn forward_requests<C: AsyncRead + Send>(
             upstream.shutdown().await?;
             return Ok(RequestsEnd::Done);
         };
+        let next = Request::parse(next);
         if exchanges.is_closed() {
             return Ok(RequestsEnd::Reconnect(next));
         }
-        let Some(tracked) = activity.try_enter(request_kind(&next)) else {
+        let Some(tracked) = activity.try_enter(next.kind) else {
             return Ok(RequestsEnd::Reconnect(next));
         };
         head = next;
@@ -457,11 +480,44 @@ async fn forward_requests<C: AsyncRead + Send>(
     }
 }
 
-async fn hold_start(gate: &dyn StartGate, head: &[u8]) {
-    let Some(start) = http::parse_request(head)
-        .ok()
-        .and_then(|request| ContainerStart::parse(&request.method, &request.target))
-    else {
+/// Bound the extra copy when combining a small Docker JSON body with its headers.
+const INLINE_BODY: usize = 8 * 1024;
+
+async fn write_buffered<W: AsyncWrite + Unpin>(
+    mut head: Vec<u8>,
+    body: &[u8],
+    writer: &mut W,
+) -> Result<(), HttpError> {
+    if body.len() <= INLINE_BODY {
+        head.extend_from_slice(body);
+        writer.write_all(&head).await?;
+    } else {
+        writer.write_all(&head).await?;
+        writer.write_all(body).await?;
+    }
+    Ok(())
+}
+
+async fn forward_message<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    head: Vec<u8>,
+    framing: Framing,
+    reader: &mut BufReader<R>,
+    writer: &mut W,
+) -> Result<(), HttpError> {
+    // Never wait for more bytes here. The sender may be waiting for 100 Continue.
+    let buffered = reader.buffer();
+    if let Some(body) = framing.buffered_body(&buffered[..buffered.len().min(INLINE_BODY)]) {
+        let len = body.len();
+        write_buffered(head, body, writer).await?;
+        reader.consume(len);
+        return Ok(());
+    }
+    writer.write_all(&head).await?;
+    http::copy_body(framing, reader, writer).await
+}
+
+async fn hold_start(gate: &dyn StartGate, head: &http::RequestHead) {
+    let Some(start) = ContainerStart::parse(&head.method, &head.target) else {
         return;
     };
     let Some(hold) = gate.hold(&start) else {
@@ -478,14 +534,14 @@ async fn hold_start(gate: &dyn StartGate, head: &[u8]) {
 
 async fn send_forwarded(
     exchanges: &mpsc::Sender<Exchange>,
-    head: &[u8],
+    head: &Request,
     verdict: oneshot::Sender<Verdict>,
 ) -> Result<(), HttpError> {
-    let head_request = head.starts_with(b"HEAD ");
+    let head_request = head.parsed.as_ref().is_ok_and(http::RequestHead::is_head);
     exchanges
         .send(Exchange::Forwarded {
             head_request,
-            kind: request_kind(head),
+            kind: head.kind,
             verdict,
         })
         .await
@@ -499,12 +555,12 @@ enum Prepared {
 }
 
 async fn prepare<C: AsyncRead>(
-    head: &[u8],
+    head: &Request,
     client: &mut ClientReader<C>,
     rewriter: &dyn RequestRewriter,
     exchanges: &mpsc::Sender<Exchange>,
 ) -> Prepared {
-    let request = match http::parse_request(head) {
+    let request = match &head.parsed {
         Ok(request) => request,
         Err(e) => {
             return Prepared::Local {
@@ -563,11 +619,11 @@ async fn prepare<C: AsyncRead>(
     };
     match rewrite_body(rewriter, route, &body) {
         Ok(BodyRewrite::Unchanged) => Prepared::Buffered {
-            head: http::with_content_length(head, body.len()),
+            head: http::with_content_length(&head.raw, body.len()),
             body,
         },
         Ok(BodyRewrite::Replaced(body)) => Prepared::Buffered {
-            head: http::with_content_length(head, body.len()),
+            head: http::with_content_length(&head.raw, body.len()),
             body,
         },
         Err(e) => {
@@ -630,16 +686,17 @@ async fn forward_responses<C: AsyncWrite + Send>(
                 verdict,
             } => (head_request, kind, verdict),
         };
-        let response = loop {
+        let (raw, response) = loop {
             let Some(raw) = http::read_head(&mut upstream).await? else {
                 let _ = verdict.send(Verdict::Close);
                 return Ok(ResponsesEnd::Done);
             };
-            client.write_all(&raw).await?;
             let response = http::parse_response(&raw)?;
             if !response.is_interim() {
-                break response;
+                break (raw, response);
             }
+            client.write_all(&raw).await?;
+            client.flush().await?;
         };
         if kind == RequestKind::Probe {
             pings.remember(&response);
@@ -649,8 +706,9 @@ async fn forward_responses<C: AsyncWrite + Send>(
         } else {
             response.framing(head_request)?
         };
+        forward_message(raw, framing, &mut upstream, client).await?;
+        client.flush().await?;
         if framing == Framing::UntilClose {
-            client.flush().await?;
             let _ = verdict.send(Verdict::Raw);
             let _stream = match kind {
                 RequestKind::Observer => None,
@@ -661,8 +719,6 @@ async fn forward_responses<C: AsyncWrite + Send>(
             client.flush().await?;
             return Ok(ResponsesEnd::Done);
         }
-        http::copy_body(framing, &mut upstream, client).await?;
-        client.flush().await?;
         let _ = verdict.send(Verdict::Next);
     }
 }
