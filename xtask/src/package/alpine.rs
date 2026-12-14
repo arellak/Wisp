@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 
 use anyhow::{Context, ensure};
 use flate2::read::GzDecoder;
@@ -8,10 +8,11 @@ use crate::{arch::Arch, distro};
 
 const APK_DB: &str = "lib/apk/db/installed";
 const AGENT: &str = "usr/local/bin/wisp-agent";
+const RUNTIME: &str = "usr/local/bin/containerd-shim-wisp-v2";
 const MAX_MEMBER_BYTES: u64 = 32 * 1024 * 1024;
 
-/// A prebuilt distro can bypass the agent check in build-distro. Check the
-/// actual agent and read the package list in the same pass, in either order.
+/// A prebuilt distro can bypass build-distro. Verify both bundled executables
+/// and read the package list from the actual archive in one pass.
 pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<ApkPackage>> {
     let file = File::open(tarball).with_context(|| format!("cannot open {}", tarball.display()))?;
     let mut archive = tar::Archive::new(GzDecoder::new(file));
@@ -19,7 +20,7 @@ pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<Apk
         .entries()
         .with_context(|| format!("cannot read {}", tarball.display()))?;
     let mut packages = None;
-    let mut agent_found = false;
+    let mut binaries = BTreeSet::new();
     for entry in entries {
         let mut entry = entry.with_context(|| format!("cannot read {}", tarball.display()))?;
         let path = entry.path_bytes();
@@ -29,6 +30,7 @@ pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<Apk
         let member = match path.trim_start_matches("./") {
             APK_DB => APK_DB,
             AGENT => AGENT,
+            RUNTIME => RUNTIME,
             _ => continue,
         };
         ensure!(
@@ -43,15 +45,14 @@ pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<Apk
         entry
             .read_exact(&mut bytes)
             .with_context(|| format!("cannot read {member}"))?;
-        if member == AGENT {
-            ensure!(!agent_found, "duplicate {AGENT}");
+        if member != APK_DB {
+            ensure!(binaries.insert(member), "duplicate {member}");
             ensure!(
                 entry.header().mode()? & 0o111 != 0,
-                "{AGENT} is not executable",
+                "{member} is not executable",
             );
             distro::check_agent(arch, &bytes)
-                .with_context(|| format!("invalid {AGENT} for {}", arch.label()))?;
-            agent_found = true;
+                .with_context(|| format!("invalid {member} for {}", arch.label()))?;
             continue;
         }
         ensure!(packages.is_none(), "duplicate {APK_DB}");
@@ -69,7 +70,13 @@ pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<Apk
         );
         packages = Some(parse_installed(text));
     }
-    ensure!(agent_found, "{} has no {AGENT}", tarball.display());
+    for binary in [AGENT, RUNTIME] {
+        ensure!(
+            binaries.contains(binary),
+            "{} has no {binary}",
+            tarball.display(),
+        );
+    }
     packages.with_context(|| format!("{} has no {APK_DB}", tarball.display()))
 }
 
@@ -150,6 +157,10 @@ mod tests {
         (AGENT, tar::EntryType::Regular, 0o755, bytes)
     }
 
+    fn runtime(bytes: &[u8]) -> Member<'_> {
+        (RUNTIME, tar::EntryType::Regular, 0o755, bytes)
+    }
+
     fn check(arch: Arch, members: &[Member<'_>]) -> anyhow::Result<Vec<ApkPackage>> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("distro.tar.gz");
@@ -182,7 +193,7 @@ mod tests {
             let wrong = distro::agent_fixture(other);
             for agent_first in [false, true] {
                 let check_pair = |db: Member<'_>, bytes: &[u8]| {
-                    let mut members = [db, agent(bytes)];
+                    let mut members = [db, agent(bytes), runtime(&valid)];
                     if agent_first {
                         members.reverse();
                     }
@@ -228,7 +239,7 @@ mod tests {
         let valid = agent(&elf);
         let mut dotted = valid;
         dotted.0 = "./usr/local/bin/wisp-agent";
-        assert!(check(arch, &[dotted, ARM_DB]).is_ok());
+        assert!(check(arch, &[dotted, ARM_DB, runtime(&elf)]).is_ok());
         for invalid in [
             agent(b"not an ELF"),
             agent(&elf[..elf.len() - 1]),
@@ -242,9 +253,33 @@ mod tests {
         assert!(missing.to_string().contains(AGENT));
         let duplicate = check(arch, &[valid, ARM_DB, dotted]).unwrap_err();
         assert!(duplicate.to_string().contains("duplicate"));
-        let missing_db = check(arch, &[valid]).unwrap_err();
+        let missing_db = check(arch, &[valid, runtime(&elf)]).unwrap_err();
         assert!(missing_db.to_string().contains(APK_DB));
         let duplicate_db = check(arch, &[ARM_DB, valid, ARM_DB]).unwrap_err();
         assert!(duplicate_db.to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn packaged_runtime_is_required_unique_executable_and_native() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let wrong = distro::agent_fixture(Arch::Arm64);
+        let valid = runtime(&elf);
+        let mut dotted = valid;
+        dotted.0 = "./usr/local/bin/containerd-shim-wisp-v2";
+        assert!(check(arch, &[dotted, agent(&elf), X64_DB]).is_ok());
+        for invalid in [
+            runtime(&wrong),
+            runtime(b"not an ELF"),
+            (RUNTIME, tar::EntryType::Regular, 0o644, elf.as_slice()),
+            (RUNTIME, tar::EntryType::Symlink, 0o777, &[][..]),
+        ] {
+            let err = check(arch, &[agent(&elf), X64_DB, invalid]).unwrap_err();
+            assert!(err.to_string().contains(RUNTIME), "{err}");
+        }
+        let missing = check(arch, &[X64_DB, agent(&elf)]).unwrap_err();
+        assert!(missing.to_string().contains(RUNTIME));
+        let duplicate = check(arch, &[agent(&elf), valid, X64_DB, dotted]).unwrap_err();
+        assert!(duplicate.to_string().contains("duplicate"));
     }
 }

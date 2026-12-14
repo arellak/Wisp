@@ -1,6 +1,11 @@
 {
   "data-root": "/var/lib/docker",
   "storage-driver": "overlay2",
+  "runtimes": {
+    "wisp": {
+      "runtimeType": "io.containerd.wisp.v2"
+    }
+  },
   "firewall-backend": "iptables",
   "log-driver": "local",
   "log-opts": {

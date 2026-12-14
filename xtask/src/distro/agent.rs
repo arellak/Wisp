@@ -62,7 +62,7 @@ pub fn check_static(arch: Arch, elf: &[u8]) -> anyhow::Result<()> {
         let segment = u32::from_le_bytes(field(header, 0)?);
         ensure!(
             segment != PT_INTERP,
-            "dynamically linked (has an ELF interpreter); wisp-agent must be a static musl binary",
+            "dynamically linked (has an ELF interpreter); expected a static musl binary",
         );
         if segment == PT_LOAD {
             let flags = u32::from_le_bytes(field(header, 4)?);
@@ -107,6 +107,7 @@ pub fn cross_build(arch: Arch) -> anyhow::Result<PathBuf> {
         "zigbuild",
         "--package",
         "wisp-agent",
+        "--bins",
         "--target",
         target,
         "--profile",

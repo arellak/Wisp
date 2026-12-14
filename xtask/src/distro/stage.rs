@@ -14,6 +14,7 @@ pub struct Inputs {
     pub minirootfs: PathBuf,
     pub moby_bundle: PathBuf,
     pub agent: PathBuf,
+    pub runtime: PathBuf,
 }
 
 pub struct BuildInfo {
@@ -34,9 +35,11 @@ pub fn write_inputs(
 ) -> anyhow::Result<()> {
     let distro_dir = workspace_root().join("distro");
     let checksums = format!(
-        "{}  moby.tgz\n{}  wisp-agent\n",
+        "{}  moby.tgz\n{}  wisp-agent\n{}  {}\n",
         versions.moby.bundle.sha256,
         sha256_file(&inputs.agent)?,
+        sha256_file(&inputs.runtime)?,
+        super::RUNTIME_BIN,
     );
 
     let mut tar = tar::Builder::new(writer);
@@ -46,6 +49,7 @@ pub fn write_inputs(
     tar.append_path_with_name(distro_dir.join("setup.sh"), "setup.sh")?;
     tar.append_path_with_name(&inputs.moby_bundle, "moby.tgz")?;
     tar.append_path_with_name(&inputs.agent, "wisp-agent")?;
+    tar.append_path_with_name(&inputs.runtime, super::RUNTIME_BIN)?;
     tar.append_dir_all("rootfs", distro_dir.join("rootfs"))?;
     tar.into_inner()?.flush()?;
     Ok(())
@@ -151,7 +155,8 @@ mod tests {
         let inputs = Inputs {
             minirootfs: script.clone(),
             moby_bundle: script.clone(),
-            agent: script,
+            agent: script.clone(),
+            runtime: script,
         };
         let info = BuildInfo {
             commit: "abc".to_owned(),
@@ -179,6 +184,7 @@ mod tests {
             "setup.sh",
             "moby.tgz",
             "wisp-agent",
+            super::super::RUNTIME_BIN,
             "rootfs/etc/wsl.conf",
             "rootfs/etc/docker/daemon.json",
             "rootfs/etc/wisp-release",

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs as root inside a throwaway wisp-build-* distro, started by `cargo xtask build-distro`.
-# xtask streams build.env, inputs.sha256, moby.tgz, wisp-agent and rootfs/ next to this script.
+# Runs as root inside a throwaway wisp-test-build-* distro.
+# xtask stages the binaries, build.env, inputs.sha256, moby.tgz and rootfs/ here.
 set -eu
 
 STAGE=$(cd "$(dirname "$0")" && pwd)
@@ -38,6 +38,13 @@ install -m 0755 -o root -g root "$STAGE/wisp-agent" /usr/local/bin/wisp-agent
 AGENT_VERSION=$(/usr/local/bin/wisp-agent --version | awk 'NR == 1 { print $NF }')
 if [ -z "$AGENT_VERSION" ]; then
     echo "error: wisp-agent --version printed no version" >&2
+    exit 1
+fi
+
+step "runtime: /usr/local/bin/containerd-shim-wisp-v2"
+install -m 0755 -o root -g root "$STAGE/containerd-shim-wisp-v2" /usr/local/bin/containerd-shim-wisp-v2
+if [ "$(/usr/local/bin/containerd-shim-wisp-v2 --version)" != "containerd-shim-wisp-v2 $AGENT_VERSION" ]; then
+    echo "error: agent and runtime versions must match" >&2
     exit 1
 fi
 

@@ -43,5 +43,10 @@
   "registry-mirrors": [
     "https://mirror.example"
   ],
+  "runtimes": {
+    "wisp": {
+      "runtimeType": "io.containerd.wisp.v2"
+    }
+  },
   "storage-driver": "overlay2"
 }

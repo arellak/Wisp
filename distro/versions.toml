@@ -2,7 +2,7 @@
 # Bump `distro.version` whenever any pin below changes. See distro/README.md.
 
 [distro]
-version = "0.1.1"
+version = "0.2.0"
 
 [alpine]
 version = "3.25.0"

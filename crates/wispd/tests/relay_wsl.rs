@@ -14,6 +14,8 @@ mod network_checks;
 mod offline;
 #[path = "relay_wsl/ports.rs"]
 mod ports;
+#[path = "relay_wsl/runtime.rs"]
+mod runtime;
 
 use std::{
     io,
@@ -168,14 +170,18 @@ impl Docker {
             std::env::consts::ARCH,
             std::env::var_os("WISP_TEST_DIST").map(PathBuf::from),
         );
+        Self::from_bundle(pipe, &dist.join("bin"), &dist.join("cli-plugins"))
+    }
+
+    fn from_bundle(pipe: &str, bin: &Path, source_plugins: &Path) -> Self {
         let config = tempfile::tempdir().unwrap();
         let plugins = config.path().join("cli-plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         for plugin in ["docker-buildx.exe", "docker-compose.exe"] {
-            std::fs::copy(dist.join("cli-plugins").join(plugin), plugins.join(plugin)).unwrap();
+            std::fs::copy(source_plugins.join(plugin), plugins.join(plugin)).unwrap();
         }
         Self {
-            exe: dist.join("bin/docker.exe"),
+            exe: bin.join("docker.exe"),
             host: format!("npipe:////./pipe/{pipe}"),
             config,
         }
@@ -860,7 +866,7 @@ async fn follow_until_ready(pipe: &str) -> tokio::net::windows::named_pipe::Name
 
 fn wsl(distro: &str, script: &str) -> Output {
     Command::new("wsl.exe")
-        .args(["-d", distro, "-u", "root", "--", "sh", "-c", script])
+        .args(["-d", distro, "-u", "root", "--exec", "sh", "-c", script])
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -1043,7 +1049,42 @@ fn check_gpu(docker: &Docker) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs WSL 2, a distro tarball in WISP_TEST_DISTRO_TARBALL, dist/bin/docker.exe and network access or an offline fixture"]
 async fn docker_cli_through_the_relay_on_both_transports() {
-    let Some(tarball) = std::env::var_os(TARBALL_ENV) else {
+    relay_scenario(Fixture::Relay).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires WSL 2, a bundled distro and a pinned offline rootfs"]
+async fn docker_cli_wisp_runtime_in_disposable_distro() {
+    assert!(std::env::var_os(TARBALL_ENV).is_some());
+    relay_scenario(Fixture::Runtime).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires WISP_TEST_MSI_BIN from an administrative extraction and a pinned offline rootfs"]
+async fn docker_cli_wisp_runtime_from_msi() {
+    let bin = PathBuf::from(std::env::var_os("WISP_TEST_MSI_BIN").unwrap());
+    assert!(bin.is_absolute());
+    relay_scenario(Fixture::PackagedRuntime(bin)).await;
+}
+
+enum Fixture {
+    Relay,
+    Runtime,
+    PackagedRuntime(PathBuf),
+}
+
+async fn relay_scenario(fixture: Fixture) {
+    let runtime_only = !matches!(fixture, Fixture::Relay);
+    let bin = match &fixture {
+        Fixture::PackagedRuntime(bin) => Some(bin),
+        _ => None,
+    };
+    // Keep the daemon, distro, CLI and plugins from the same package.
+    let tarball = match bin {
+        Some(bin) => Some(bin.join(wisp_platform::wsl::BUNDLE_FILE)),
+        None => std::env::var_os(TARBALL_ENV).map(PathBuf::from),
+    };
+    let Some(tarball) = tarball else {
         eprintln!("skipped: set {TARBALL_ENV} to a tarball from `cargo xtask build-distro`");
         return;
     };
@@ -1054,12 +1095,18 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     let home = tempfile::tempdir().unwrap();
     let rootfs = offline::rootfs();
     let interactive = !integration && console::requested();
+    if runtime_only {
+        assert!(
+            rootfs.is_some() && !interactive,
+            "set the offline rootfs and checksum",
+        );
+    }
     if interactive {
         assert!(rootfs.is_some(), "set the offline rootfs and checksum");
     }
     if rootfs.is_some() {
         assert!(
-            !integration && !login && !reset,
+            (!integration || runtime_only) && !login && !reset,
             "select one relay scenario",
         );
     }
@@ -1068,10 +1115,10 @@ async fn docker_cli_through_the_relay_on_both_transports() {
         assert!(std::env::var_os("WISP_TEST_PORT_MATRIX").is_none());
         assert!(std::env::var_os("WISP_TEST_HOST_HTTP_PORT").is_none());
         let copy = home.path().join("isolated.tar.gz");
-        offline::isolate(Path::new(&tarball), &copy);
+        offline::isolate(&tarball, &copy);
         copy
     } else {
-        PathBuf::from(tarball)
+        tarball
     };
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(
@@ -1099,7 +1146,11 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             .await
             .unwrap(),
     );
-    let mut daemon = Command::new(env!("CARGO_BIN_EXE_wispd"));
+    let executable = bin.map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_wispd")),
+        |bin| bin.join("wispd.exe"),
+    );
+    let mut daemon = Command::new(executable);
     daemon
         .args(login.then_some("--background"))
         .args(["--endpoint", &name])
@@ -1171,8 +1222,11 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     drop(probe);
     assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
 
-    let docker = Docker::new(&pipe);
-    if integration || rootfs.is_some() {
+    let docker = match bin {
+        Some(bin) => Docker::from_bundle(&pipe, bin, &bin.join("cli-plugins")),
+        None => Docker::new(&pipe),
+    };
+    if !runtime_only && (integration || rootfs.is_some()) {
         let mut requests = tokio::task::JoinSet::new();
         for _ in 0..4 {
             let pipe = pipe.clone();
@@ -1189,6 +1243,10 @@ async fn docker_cli_through_the_relay_on_both_transports() {
     if let Some(data) = rootfs {
         tokio::task::block_in_place(|| {
             docker.run_with_input(&["import", "-", "alpine:latest"], Some(&data));
+            if runtime_only {
+                runtime::run(&docker, &guard.distro);
+                return;
+            }
             if interactive {
                 console::run(&docker);
                 return;
@@ -1200,7 +1258,13 @@ async fn docker_cli_through_the_relay_on_both_transports() {
                 OFFLINE_GATEWAY,
             );
         });
-        if !interactive && std::env::var("WISP_TEST_OFFLINE_TRANSFER").as_deref() == Ok("1") {
+        if runtime_only {
+            runtime::check_default(&client, &docker, &guard.distro, &pipe).await;
+        }
+        if !runtime_only
+            && !interactive
+            && std::env::var("WISP_TEST_OFFLINE_TRANSFER").as_deref() == Ok("1")
+        {
             check_dockerd_continuity(&test_distro, || {
                 build_big_image(&docker, true);
                 check_transfer(&docker, EngineTransport::Hvsocket, true);
@@ -1208,6 +1272,9 @@ async fn docker_cli_through_the_relay_on_both_transports() {
             .await;
         }
         client.shutdown().await.unwrap();
+        if runtime_only {
+            integration_run::complete();
+        }
         return;
     }
     let checks = network_checks(

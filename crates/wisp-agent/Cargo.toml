@@ -1,5 +1,6 @@
 [package]
 name = "wisp-agent"
+default-run = "wisp-agent"
 description = "Wisp in-distro engine supervisor"
 version.workspace = true
 edition.workspace = true
@@ -15,16 +16,24 @@ path = "src/lib.rs"
 name = "wisp-agent"
 path = "src/main.rs"
 
+[[bin]]
+name = "containerd-shim-wisp-v2"
+path = "src/bin/containerd-shim-wisp-v2.rs"
+
 [dependencies]
 clap.workspace = true
+prost.workspace = true
+prost-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 wisp-agent-proto.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "termios", "thread"] }
 tokio = { workspace = true, features = ["io-std", "net", "process", "signal"] }
 tokio-vsock.workspace = true
 

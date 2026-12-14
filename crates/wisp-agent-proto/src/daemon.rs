@@ -515,6 +515,16 @@ pub fn merge(user: &DaemonSettings) -> Result<Map<String, Value>, DaemonConfigEr
     }
     config.extend(Map::from(user));
 
+    // Keep an explicit alias from a user's existing daemon.json. The stock
+    // runtime remains the default unless the user selects a different one.
+    config
+        .entry("runtimes")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| DaemonConfigError::invalid("runtimes", "expected an object"))?
+        .entry("wisp")
+        .or_insert_with(|| json!({"runtimeType": "io.containerd.wisp.v2"}));
+
     features.insert(CONTAINERD_SNAPSHOTTER.to_owned(), false);
     exec_opts.push(format!("{CGROUP_DRIVER_OPT}={CGROUP_DRIVER}"));
     config.insert("features".to_owned(), to_json(&features));
@@ -983,6 +993,29 @@ mod tests {
             assert_eq!(user.needs_host_forwarding(), forwarding, "{user:?}");
         }
         assert!(parse(json!({"firewall-backend": "pf"})).is_err());
+    }
+
+    #[test]
+    fn wisp_runtime_is_available_alongside_user_runtimes() {
+        let defaults = merge(&DaemonSettings::default()).unwrap();
+        assert_eq!(
+            defaults["runtimes"]["wisp"],
+            json!({"runtimeType": "io.containerd.wisp.v2"}),
+        );
+        assert!(!defaults.contains_key("default-runtime"));
+        let user = settings(json!({
+            "runtimes": {"other": {"path": "/opt/other"}},
+            "default-runtime": "wisp",
+        }));
+        let config = merge(&user).unwrap();
+        assert_eq!(config["runtimes"]["other"]["path"], "/opt/other");
+        assert_eq!(config["runtimes"]["wisp"], defaults["runtimes"]["wisp"]);
+        assert_eq!(config["default-runtime"], "wisp");
+        let custom = settings(json!({"runtimes": {"wisp": {"path": "/existing"}}}));
+        assert_eq!(
+            merge(&custom).unwrap()["runtimes"]["wisp"],
+            json!({"path": "/existing"}),
+        );
     }
 
     #[test]

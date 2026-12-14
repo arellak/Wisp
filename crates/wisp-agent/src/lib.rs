@@ -19,6 +19,8 @@ pub mod metrics;
 pub mod mountinfo;
 pub mod mounts;
 pub mod netinfo;
+#[cfg(any(test, target_os = "linux"))]
+pub mod runtime;
 pub mod streams;
 pub mod supervisor;
 pub mod udp_relay;

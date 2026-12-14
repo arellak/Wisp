@@ -12,6 +12,9 @@ pub struct CheckArgs {
     /// Also run the WSL integration suite (#32)
     #[arg(long)]
     integration: bool,
+    /// Run the upgrade and runtime scenarios with private networking and the cached Alpine rootfs
+    #[arg(long, requires = "integration")]
+    isolated_network: bool,
     /// Limit cargo build parallelism (sets CARGO_BUILD_JOBS)
     #[arg(short, long)]
     jobs: Option<u16>,
@@ -107,7 +110,9 @@ pub fn run(args: CheckArgs) -> anyhow::Result<()> {
         })?;
     }
     if args.integration {
-        record("integration", &|| passed(crate::integration::run()?))?;
+        record("integration", &|| {
+            passed(crate::integration::run(args.isolated_network)?)
+        })?;
     }
 
     println!();

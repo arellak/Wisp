@@ -27,6 +27,7 @@ use stage::Inputs;
 use versions::Versions;
 
 const MAX_TARBALL_BYTES: u64 = 120 * 1000 * 1000;
+const RUNTIME_BIN: &str = "containerd-shim-wisp-v2";
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -35,7 +36,7 @@ pub struct BuildDistroArgs {
     /// Release architecture. ARM64 outputs default to dist/arm64.
     #[arg(long, value_enum, default_value = "x64")]
     arch: crate::arch::Arch,
-    /// Use a prebuilt static musl wisp-agent for the selected architecture
+    /// Use a prebuilt static musl wisp-agent and the containerd-shim-wisp-v2 next to it
     #[arg(long, value_name = "PATH")]
     agent: Option<PathBuf>,
     /// Output directory [default: <workspace>/dist]
@@ -95,15 +96,21 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
             path
         }
         None => {
-            step("cross-build wisp-agent");
+            step("cross-build wisp-agent and containerd-shim-wisp-v2");
             agent::cross_build(args.arch)?
         }
     };
+    let runtime = agent.with_file_name(RUNTIME_BIN);
+    let binary = fs::read(&runtime)
+        .with_context(|| format!("cannot read Wisp runtime {}", runtime.display()))?;
+    agent::check_static(args.arch, &binary)
+        .with_context(|| format!("{} cannot be used", runtime.display()))?;
     check_interrupted()?;
     let inputs = Inputs {
         minirootfs,
         moby_bundle,
         agent,
+        runtime,
     };
 
     fs::create_dir_all(&out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
@@ -113,7 +120,7 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
     tarball.discard_new();
     manifest.discard_new();
 
-    let name = format!("wisp-build-{}", wsl::random_suffix());
+    let name = format!("wisp-test-build-{}", wsl::random_suffix());
     let work = cache.join("build").join(&name);
     let built = wsl_builder::build(&name, &work, &versions, &inputs, &tarball.new);
     if work.exists() {
@@ -309,7 +316,7 @@ fn warn_about_stale_build_distros() {
     };
     let stale: Vec<String> = names
         .into_iter()
-        .filter(|name| name.starts_with("wisp-build-"))
+        .filter(|name| name.starts_with("wisp-test-build-"))
         .collect();
     if !stale.is_empty() {
         eprintln!(

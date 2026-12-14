@@ -226,10 +226,11 @@ async fn lifecycle(move_cli: Option<&Path>) {
     let cleanup = Cleanup(distro.clone());
     let paths = Paths::under(home.path().to_path_buf(), home.path().join("resources"));
     let current = Arc::new(Mutex::new(settings(EngineTransport::Auto)));
+    let isolated = std::env::var("WISP_TEST_ISOLATED_NETWORK").as_deref() == Ok("1");
     let supervisor = || {
         let mut config = WslBackendConfig::new(distro.clone(), &paths).unwrap();
         config.bundle = tarball.clone();
-        if move_cli.is_some() {
+        if move_cli.is_some() || isolated {
             config.agent_program = "/usr/bin/unshare".to_owned();
             config.agent_args = vec![
                 "-n".to_owned(),
@@ -255,10 +256,12 @@ async fn lifecycle(move_cli: Option<&Path>) {
     assert_eq!(version.status, 200, "{}", version.body);
     assert!(version.body.contains("\"ApiVersion\""), "{}", version.body);
     eprintln!("docker version: {}", version.body);
-    eprintln!(
-        "[{kind}] GET /_ping keep-alive p50: {:?}",
-        ping_p50(&engine, 500).await,
-    );
+    if !isolated {
+        eprintln!(
+            "[{kind}] GET /_ping keep-alive p50: {:?}",
+            ping_p50(&engine, 500).await,
+        );
+    }
 
     let created = call(
         &engine,
@@ -319,10 +322,38 @@ async fn lifecycle(move_cli: Option<&Path>) {
     assert_eq!(marker.trim(), "kept");
     let version = call(&engine, "GET", "/version", "").await;
     assert_eq!(version.status, 200);
-    eprintln!(
-        "[stdio] GET /_ping keep-alive p50: {:?}",
-        ping_p50(&engine, 500).await,
-    );
+    if isolated {
+        let info = cli::exec(
+            &distro,
+            "/usr/local/bin/docker",
+            &[
+                "info",
+                "--format",
+                "{{.DefaultRuntime}} {{range $key, $_ := .Runtimes}}{{$key}} {{end}}",
+            ],
+        )
+        .await
+        .unwrap();
+        let mut names = info.split_whitespace();
+        assert_eq!(names.next(), Some("runc"), "{info}");
+        assert!(names.any(|name| name == "wisp"), "{info}");
+        let runtime = cli::exec(
+            &distro,
+            "/usr/local/bin/containerd-shim-wisp-v2",
+            &["--version"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            runtime.trim(),
+            concat!("containerd-shim-wisp-v2 ", env!("CARGO_PKG_VERSION")),
+        );
+    } else {
+        eprintln!(
+            "[stdio] GET /_ping keep-alive p50: {:?}",
+            ping_p50(&engine, 500).await,
+        );
+    }
 
     engine.stop().await.unwrap();
     assert_eq!(engine.state(), EngineState::Stopped);

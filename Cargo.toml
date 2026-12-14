@@ -33,6 +33,9 @@ flate2 = "1"
 getrandom = "0.4"
 libc = "0.2"
 notify = "9"
+prost = "0.14"
+prost-types = "0.14"
+rustix = "1.1"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
