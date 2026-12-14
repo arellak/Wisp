@@ -40,6 +40,27 @@ The owner's machine is the dev machine. Keep it usable.
 - Disk space: one `target` holds 15 to 55 GB. Keep each worktree's own `target` (a shared `CARGO_TARGET_DIR` makes worktrees overwrite each other's binaries, such as `xtask.exe` and `wispd.exe`, and run stale ones). Remove a worktree, its `target` and its branch as soon as its work is merged. Check free space before release or distro builds, and stop when less than 30 GB is free.
 - Downloads go into `.cache/` (git-ignored) and are verified by SHA256.
 
+## Versions and releases
+
+The version is set in one place, `[workspace.package] version` in `Cargo.toml`. Every binary and the MSI take it from there. Only `cargo xtask bump` changes it (GH-294).
+
+**When.** Release right before building an installer that is handed to the owner or published, after its commits are pushed and the full check has passed. Every handed-out installer has its own version. Don't release for test or benchmark builds that stay on this machine.
+
+**How.** `cargo xtask bump --dry-run` shows the next version and its changelog section. `cargo xtask bump` then updates `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and creates the annotated tag `vX.Y.Z`. Push with `git push --follow-tags`, then build with `cargo xtask build-distro` and `cargo xtask package`. The version follows the commit types since the last tag:
+
+| Commits since the last tag | Below 1.0.0 | From 1.0.0 |
+|---|---|---|
+| breaking change (`type!:` or `BREAKING CHANGE:` in the body) | minor | major |
+| `feat` | minor | minor |
+| `fix`, `perf` | patch | patch |
+| only `docs`, `test`, `chore`, `style`, `refactor`, `build`, `ci` | no release | no release |
+
+So commit types must be accurate: a user-visible change is `feat`, a bug fix is `fix`.
+
+**1.0.0 needs the owner's approval.** Below 1.0.0, a breaking change raises only the minor version, so `bump` never reaches 1.0.0 by itself. Run `cargo xtask bump --set 1.0.0 --owner-approved` only after the owner has explicitly approved 1.0.0 in their own words. The same applies to any later major version. Never pass `--owner-approved` on an agent's own judgment.
+
+The engine distro has its own version in `distro/versions.toml`. It goes up whenever a pin there changes (see `distro/README.md`) and is independent of the app version.
+
 ## Issue traceability
 
 - Use `GH-<number>` for issue references in code, and only where they explain a non-obvious reason.

@@ -1,6 +1,7 @@
 mod agent_acceptance;
 mod arch;
 mod bench;
+mod bump;
 mod check;
 mod commas;
 mod distro;
@@ -51,6 +52,8 @@ enum Command {
     ReleaseKeygen(release::KeygenArgs),
     /// Write latest.json and latest.json.sig for one or both native packages
     ReleaseManifest(release::ManifestArgs),
+    /// Release the next version from the commits since the last tag (rules in AGENTS.md)
+    Bump(bump::BumpArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -67,5 +70,6 @@ fn main() -> anyhow::Result<()> {
         Command::K3sReadiness(args) => k3s::run(args),
         Command::ReleaseKeygen(args) => release::keygen(args),
         Command::ReleaseManifest(args) => release::manifest(args),
+        Command::Bump(args) => bump::run(args),
     }
 }
