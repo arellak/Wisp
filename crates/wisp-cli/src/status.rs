@@ -347,7 +347,7 @@ fn usage_line(usage: &EngineStats, painter: Painter) -> String {
             1 => "1 process killed".to_owned(),
             n => format!("{n} processes killed"),
         };
-        text.push_str(&painter.paint(Tone::Bad, &format!(", {kills} at the limit")));
+        text.push_str(&painter.paint(Tone::Bad, &format!(", {kills} out of memory")));
     }
     text
 }
@@ -500,7 +500,7 @@ mod tests {
         report.settings = Some(SettingsSummary::from_config(&Config::default()));
         let text = render(&report, Painter::plain());
         assert!(
-            text.contains("memory     300MiB (no limit), 2 processes killed at the limit\n"),
+            text.contains("memory     300MiB (no limit), 2 processes killed out of memory\n"),
             "{text}",
         );
         assert!(

@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use wisp_core::{ByteSize, Config, EngineState, resources::OomEvent};
+use wisp_core::{
+    ByteSize, Config, EngineState,
+    resources::{OomEvent, OomScope},
+};
 use wisp_ipc::UpdatePhase;
 use wisp_platform::tray::{Notice, NoticeLevel};
 
@@ -188,13 +191,17 @@ impl Notifier {
             1 => "a process".to_owned(),
             kills => format!("{kills} processes"),
         };
-        let body = match event.memory_max {
-            Some(max) => format!(
+        let body = match (event.scope, event.memory_max) {
+            (OomScope::Engine, Some(max)) => format!(
                 "Out of memory: the kernel stopped {processes} at the engine's limit of {} \
                  (resources.memory_max).",
                 ByteSize(max),
             ),
-            None => format!("Out of memory: the kernel stopped {processes} in the engine."),
+            (OomScope::Container, _) => format!(
+                "Out of memory: the kernel stopped {processes} at a container's own memory \
+                 limit. The engine stayed under its limit.",
+            ),
+            _ => format!("Out of memory: the kernel stopped {processes} in the engine."),
         };
         settings.enabled.then(|| Notice {
             level: NoticeLevel::Warning,
@@ -333,6 +340,7 @@ mod tests {
             kills: 1,
             total: 3,
             memory_max: Some(512 << 20),
+            scope: OomScope::Engine,
         };
         let notice = Notifier::on_oom(&event, ON).unwrap();
         assert_eq!(notice.level, NoticeLevel::Warning);
@@ -341,13 +349,23 @@ mod tests {
             "Out of memory: the kernel stopped a process at the engine's limit of 512MiB \
              (resources.memory_max).",
         );
-        let unlimited = OomEvent {
-            kills: 2,
-            memory_max: None,
+        let container = OomEvent {
+            scope: OomScope::Container,
             ..event
         };
         assert_eq!(
-            Notifier::on_oom(&unlimited, ON).unwrap().body,
+            Notifier::on_oom(&container, ON).unwrap().body,
+            "Out of memory: the kernel stopped a process at a container's own memory limit. The \
+             engine stayed under its limit.",
+            "GH-308: not blamed on resources.memory_max",
+        );
+        let unknown = OomEvent {
+            kills: 2,
+            scope: OomScope::Unknown,
+            ..event
+        };
+        assert_eq!(
+            Notifier::on_oom(&unknown, ON).unwrap().body,
             "Out of memory: the kernel stopped 2 processes in the engine.",
         );
         let off = NoticeSettings {

@@ -399,7 +399,12 @@ pub struct MemoryStats {
     pub file: u64,
     pub file_mapped: u64,
     pub oom: u64,
+    /// Every kill in `/wisp` and below, container limits included.
     pub oom_kill: u64,
+    /// `oom` of `memory.events.local`: how often `/wisp`'s own `memory.max` ran out (GH-308).
+    /// `None` when the kernel has no local events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_oom: Option<u64>,
 }
 
 /// From `/wisp`'s `cpu.stat`.

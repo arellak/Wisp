@@ -205,7 +205,8 @@ pub struct EngineStats {
     /// The VM's `MemTotal`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm_memory: Option<u64>,
-    /// Processes the kernel killed for going over `memory_max` since the engine started.
+    /// Processes the kernel killed for lack of memory since the engine started, at the engine's
+    /// limit or at a container's own.
     pub oom_kills: u64,
     pub cpu_usage_usec: u64,
     pub cpu_throttled_usec: u64,
@@ -246,6 +247,21 @@ pub struct OomEvent {
     pub total: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_max: Option<u64>,
+    #[serde(default)]
+    pub scope: OomScope,
+}
+
+/// Which limit ran out (GH-308). `/wisp` counts the kills of its containers too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OomScope {
+    /// The engine's `resources.memory_max`.
+    Engine,
+    /// The engine stayed under its limit, so a container's own limit ran out.
+    Container,
+    /// The agent cannot tell.
+    #[default]
+    Unknown,
 }
 
 #[cfg(test)]

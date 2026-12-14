@@ -1036,6 +1036,7 @@ mod tests {
             kills: 1,
             total: 1,
             memory_max: Some(1 << 30),
+            scope: wisp_core::resources::OomScope::Engine,
         }));
         eventually(|| {
             h.shell

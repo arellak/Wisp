@@ -15,7 +15,7 @@ use tracing::{debug, info, trace, warn};
 use wisp_agent_proto::{Limits, ReclaimMode, Reply as AgentReply, Request, Stats};
 use wisp_core::{
     Config, EngineState,
-    resources::{EngineStats, OomEvent, ReclaimRecord, ResourcesConfig, ResourcesError},
+    resources::{EngineStats, OomEvent, OomScope, ReclaimRecord, ResourcesConfig, ResourcesError},
 };
 use wisp_engine::relay::Activity;
 use wisp_ipc::{Event, EventBus};
@@ -166,11 +166,20 @@ pub async fn request_stats(control: &dyn AgentControl) -> Result<Stats, AgentErr
 #[derive(Debug, Default)]
 pub struct OomWatch {
     seen: u64,
+    seen_local: u64,
 }
 
 impl OomWatch {
     pub fn observe(&mut self, stats: &Stats) -> Option<OomEvent> {
         let total = stats.memory.oom_kill;
+        let scope = match stats.memory.local_oom {
+            None => OomScope::Unknown,
+            Some(local) if local > self.seen_local => OomScope::Engine,
+            Some(_) => OomScope::Container,
+        };
+        if let Some(local) = stats.memory.local_oom {
+            self.seen_local = local;
+        }
         if total <= self.seen {
             self.seen = self.seen.min(total);
             return None;
@@ -179,6 +188,7 @@ impl OomWatch {
             kills: total - self.seen,
             total,
             memory_max: stats.memory.max,
+            scope,
         };
         self.seen = total;
         Some(event)
@@ -639,6 +649,7 @@ pub(crate) mod tests {
                 kills: 2,
                 total: 2,
                 memory_max: Some(4 * GIB),
+                scope: OomScope::Unknown,
             }),
         );
         sleep(STATS_POLL * 3).await;
@@ -717,6 +728,40 @@ pub(crate) mod tests {
         assert_eq!(watch.observe(&stats(3)), None);
         assert_eq!(watch.observe(&stats(0)), None);
         assert_eq!(watch.observe(&stats(1)).map(|e| e.kills), Some(1));
+    }
+
+    fn sample(oom_kill: u64, local_oom: Option<u64>) -> Stats {
+        let mut stats = stats(oom_kill);
+        stats.memory.local_oom = local_oom;
+        stats
+    }
+
+    #[test]
+    fn a_kill_is_blamed_on_the_engine_limit_only_when_it_ran_out() {
+        let mut watch = OomWatch::default();
+        assert_eq!(
+            watch.observe(&sample(1, Some(0))).map(|e| e.scope),
+            Some(OomScope::Container),
+            "GH-308: a container at its own --memory leaves the engine's local count alone",
+        );
+        assert_eq!(
+            watch.observe(&sample(2, Some(1))).map(|e| e.scope),
+            Some(OomScope::Engine),
+        );
+        assert_eq!(
+            watch.observe(&sample(2, Some(2))),
+            None,
+            "no kill, no event"
+        );
+        assert_eq!(
+            watch.observe(&sample(3, Some(2))).map(|e| e.scope),
+            Some(OomScope::Container),
+        );
+        assert_eq!(
+            watch.observe(&sample(4, None)).map(|e| e.scope),
+            Some(OomScope::Unknown),
+            "an agent without local events",
+        );
     }
 
     #[test]

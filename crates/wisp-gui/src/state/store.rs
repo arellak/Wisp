@@ -1,7 +1,11 @@
 use std::{path::PathBuf, rc::Rc};
 
 use slint::{Model, ModelRc, VecModel};
-use wisp_core::{ByteSize, Config, EngineState, config::Theme, resources::OomEvent};
+use wisp_core::{
+    ByteSize, Config, EngineState,
+    config::Theme,
+    resources::{OomEvent, OomScope},
+};
 
 use crate::{
     services::{SettingsUpdate, Update, docker::ActionUpdate, docker::control::ImageDetail},
@@ -331,19 +335,23 @@ pub fn apply(app: &AppWindow, context: &StoreContext, update: Update) {
 }
 
 fn oom_message(oom: &OomEvent) -> String {
-    let limit = oom.memory_max.map_or_else(
-        || "its memory limit".to_owned(),
-        |bytes| format!("the {} memory limit", ByteSize(bytes)),
-    );
     let processes = if oom.kills == 1 {
         "1 process".to_owned()
     } else {
         format!("{} processes", oom.kills)
     };
-    format!(
-        "The engine stopped {processes} that went over {limit}. Raise resources.memory_max to give \
-         containers more memory.",
-    )
+    match (oom.scope, oom.memory_max) {
+        (OomScope::Engine, Some(bytes)) => format!(
+            "The engine stopped {processes} that went over the {} memory limit. Raise \
+             resources.memory_max to give containers more memory.",
+            ByteSize(bytes),
+        ),
+        (OomScope::Container, _) => format!(
+            "The kernel stopped {processes} at a container's own memory limit. The engine stayed \
+             under resources.memory_max.",
+        ),
+        _ => format!("The engine stopped {processes} that ran out of memory."),
+    }
 }
 
 fn render(app: &AppWindow, connection: &Connection, context: &StoreContext) {
@@ -380,9 +388,21 @@ mod tests {
                 kills: 2,
                 total: 3,
                 memory_max: Some(512 << 20),
+                scope: OomScope::Engine,
             }),
             "The engine stopped 2 processes that went over the 512MiB memory limit. Raise \
              resources.memory_max to give containers more memory.",
+        );
+        assert_eq!(
+            oom_message(&OomEvent {
+                kills: 1,
+                total: 1,
+                memory_max: Some(2 << 30),
+                scope: OomScope::Container,
+            }),
+            "The kernel stopped 1 process at a container's own memory limit. The engine stayed \
+             under resources.memory_max.",
+            "GH-308",
         );
     }
 

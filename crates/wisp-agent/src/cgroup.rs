@@ -146,6 +146,7 @@ impl Cgroups {
         let stat = parse_flat_keyed(&stat);
         let events = read_to_string(&wisp.join("memory.events"))?;
         let events = parse_flat_keyed(&events);
+        let local = read_to_string(&wisp.join("memory.events.local")).ok();
         let max = read_to_string(&wisp.join("memory.max"))?;
         Ok(MemoryStats {
             current: read_u64(&wisp.join("memory.current"))?,
@@ -155,6 +156,7 @@ impl Cgroups {
             file_mapped: stat.get("file_mapped").copied().unwrap_or(0),
             oom: events.get("oom").copied().unwrap_or(0),
             oom_kill: events.get("oom_kill").copied().unwrap_or(0),
+            local_oom: local.map(|local| parse_flat_keyed(&local).get("oom").copied().unwrap_or(0)),
         })
     }
 
@@ -510,6 +512,19 @@ mod tests {
         assert_eq!(memory.current, 1 << 30);
         assert_eq!(memory.max, None);
         assert_eq!(memory.oom_kill, 1);
+        assert_eq!(
+            memory.local_oom, None,
+            "kernels before 5.2 have no local events"
+        );
+        fs::write(
+            wisp.join("memory.events.local"),
+            "max 1
+oom 1
+oom_kill 0
+",
+        )
+        .unwrap();
+        assert_eq!(cgroups.memory_stats().unwrap().local_oom, Some(1));
         assert_eq!(cgroups.cpu_stats().unwrap().nr_throttled, 2);
 
         let report = cgroups.reclaim(ReclaimMode::Full).unwrap();

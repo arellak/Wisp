@@ -715,6 +715,7 @@ mod tests {
                 kills: 1,
                 total: 2,
                 memory_max: Some(512 << 20),
+                scope: wisp_core::resources::OomScope::Container,
             })),
             ServerMessage::Response(Response {
                 id: 4,
