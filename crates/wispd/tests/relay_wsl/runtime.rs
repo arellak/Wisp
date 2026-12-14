@@ -110,6 +110,16 @@ pub(super) async fn run(client: &wisp_ipc::Client, docker: &Docker, distro: &str
 
 async fn check_default(client: &wisp_ipc::Client, docker: &Docker, distro: &str, pipe: &str) {
     let cli = Client(docker);
+    let original = client.get_config().await.unwrap();
+    let mut invalid = original.clone();
+    invalid
+        .docker
+        .daemon
+        .extra
+        .insert("default-runtime".into(), serde_json::json!("missing-alias"));
+    let error = client.set_config(invalid).await.unwrap_err();
+    assert!(error.to_string().contains("missing-alias"), "{error}");
+    assert_eq!(client.get_config().await.unwrap(), original);
     for selected in ["wisp", "runc"] {
         let mut config = client.get_config().await.unwrap();
         config
@@ -127,6 +137,9 @@ async fn check_default(client: &wisp_ipc::Client, docker: &Docker, distro: &str,
                 "default runtime did not change to {selected}",
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if selected == "wisp" {
+            client.restart_engine().await.unwrap();
         }
         tokio::task::block_in_place(|| {
             cli.run(&["run", "-dt", "--name", TASK, "alpine", "sleep", "120"]);
