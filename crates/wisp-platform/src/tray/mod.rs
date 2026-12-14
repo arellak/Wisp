@@ -4,6 +4,8 @@
 
 #[cfg(windows)]
 mod dark;
+#[cfg(any(windows, test))]
+mod queue;
 #[cfg(windows)]
 mod win32;
 

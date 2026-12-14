@@ -22,8 +22,9 @@ use windows::{
             Shell::{
                 NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_ERROR, NIIF_INFO,
                 NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIM_SETVERSION, NIN_BALLOONSHOW, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY,
-                NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+                NIM_SETVERSION, NIN_BALLOONHIDE, NIN_BALLOONSHOW, NIN_BALLOONTIMEOUT,
+                NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+                Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
@@ -44,7 +45,7 @@ use windows::{
 
 use super::{
     EventSink, IconImage, MenuEntry, Notice, NoticeLevel, TrayEvent, TrayModel, fill_wide,
-    icon_resource,
+    icon_resource, queue::NoticeQueue,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -52,6 +53,10 @@ const WM_WAKE: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const ICON_ID: u32 = 1;
 const RETRY_TIMER: usize = 1;
+const NOTICE_TIMER: usize = 2;
+/// How long a submitted notice holds the queue when Windows reports neither its end nor a click,
+/// as with notifications turned off.
+const NOTICE_AT_MOST_MS: u32 = 10_000;
 const CLASS_NAME: PCWSTR = w!("WispTray");
 
 enum Message {
@@ -223,6 +228,7 @@ struct State {
     retry: AddRetry,
     taskbar_created: u32,
     last_activate: Option<Instant>,
+    notices: NoticeQueue,
 }
 
 thread_local! {
@@ -295,10 +301,42 @@ impl State {
         }
     }
 
-    fn balloon(&self, notice: &Notice) {
+    fn enqueue(&mut self, notice: Notice) {
+        if let Some(notice) = self.notices.offer(notice) {
+            self.submit(notice);
+        }
+    }
+
+    fn notice_ended(&mut self) {
+        // SAFETY: this timer belongs to the tray window on the current thread.
+        let _ = unsafe { KillTimer(Some(self.window), NOTICE_TIMER) };
+        if let Some(next) = self.notices.finished() {
+            self.submit(next);
+        }
+    }
+
+    fn submit(&mut self, mut notice: Notice) {
+        loop {
+            if self.balloon(&notice) {
+                // SAFETY: this timer belongs to the tray thread's window and uses no callback.
+                if unsafe { SetTimer(Some(self.window), NOTICE_TIMER, NOTICE_AT_MOST_MS, None) }
+                    == 0
+                {
+                    debug!("cannot schedule the next tray notification");
+                }
+                return;
+            }
+            match self.notices.finished() {
+                Some(next) => notice = next,
+                None => return,
+            }
+        }
+    }
+
+    fn balloon(&self, notice: &Notice) -> bool {
         if !self.shown {
             debug!(title = %notice.title, "no tray icon to show a notification at");
-            return;
+            return false;
         }
         let mut data = self.data();
         data.uFlags = NIF_INFO;
@@ -311,11 +349,13 @@ impl State {
                 NoticeLevel::Error => NIIF_ERROR,
             };
         // SAFETY: as in `show`.
-        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+        let submitted = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool();
+        if submitted {
             debug!(title = %notice.title, "tray notification submitted");
         } else {
             debug!(title = %notice.title, "cannot show a tray notification");
         }
+        submitted
     }
 
     fn remove(&mut self) {
@@ -371,6 +411,7 @@ fn run(receiver: mpsc::Receiver<Message>, events: EventSink, ready: mpsc::SyncSe
             retry: AddRetry::default(),
             taskbar_created,
             last_activate: None,
+            notices: NoticeQueue::default(),
         });
     });
     if ready.send(Ok((WindowHandle(window), icon_size))).is_err() {
@@ -433,7 +474,7 @@ fn drain(window: HWND) {
                 with_state(|state| state.apply(model));
             }
             Some(Message::Notify(notice)) => {
-                with_state(|state| state.balloon(&notice));
+                with_state(|state| state.enqueue(notice));
             }
             Some(Message::Close) => {
                 // SAFETY: the window belongs to this thread; WM_DESTROY removes the icon.
@@ -460,7 +501,13 @@ fn signed_high(value: usize) -> i32 {
 fn on_tray(window: HWND, wparam: WPARAM, lparam: LPARAM) {
     match low_word(lparam.0 as usize) {
         NIN_BALLOONSHOW => debug!("Windows reported a tray notification displayed"),
-        NIN_BALLOONUSERCLICK => debug!("Windows reported a tray notification click"),
+        NIN_BALLOONUSERCLICK | NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT => {
+            debug!(
+                event = low_word(lparam.0 as usize),
+                "Windows reported a tray notification ended",
+            );
+            with_state(State::notice_ended);
+        }
         WM_CONTEXTMENU => show_menu(window, signed_low(wparam.0), signed_high(wparam.0)),
         NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONDBLCLK
             if with_state(State::take_activation).unwrap_or(false) =>
@@ -592,6 +639,10 @@ extern "system" fn window_proc(
                 }
             });
         }
+        WM_TIMER if wparam.0 == NOTICE_TIMER => {
+            debug!("no end reported for the tray notification, showing the next");
+            with_state(State::notice_ended);
+        }
         WM_TRAY => on_tray(window, wparam, lparam),
         WM_DESTROY => {
             with_state(State::remove);
@@ -644,6 +695,34 @@ mod tests {
     }
 
     #[test]
+    fn notices_without_a_tray_icon_do_not_hold_the_queue() {
+        let mut state = State {
+            window: HWND::default(),
+            receiver: mpsc::channel().1,
+            events: Box::new(|_| {}),
+            model: None,
+            icon: None,
+            shown: false,
+            retry: AddRetry::default(),
+            taskbar_created: 0,
+            last_activate: None,
+            notices: NoticeQueue::default(),
+        };
+        let notice = |title: &str| Notice {
+            level: NoticeLevel::Info,
+            title: title.to_owned(),
+            body: String::new(),
+        };
+        state.enqueue(notice("first"));
+        state.enqueue(notice("second"));
+        assert_eq!(
+            state.notices.offer(notice("third")),
+            Some(notice("third")),
+            "GH-293: a notice that cannot be shown frees the queue at once",
+        );
+    }
+
+    #[test]
     fn shell_notification_callbacks_do_not_activate_the_tray_icon() {
         let (sender, events) = mpsc::channel();
         STATE.with_borrow_mut(|state| {
@@ -657,6 +736,7 @@ mod tests {
                 retry: AddRetry::default(),
                 taskbar_created: 0,
                 last_activate: None,
+                notices: NoticeQueue::default(),
             });
         });
         let callback = |code: u32| {
