@@ -2,6 +2,9 @@
   "data-root": "/var/lib/docker",
   "storage-driver": "overlay2",
   "runtimes": {
+    "crun": {
+      "path": "/usr/local/bin/crun"
+    },
     "wisp": {
       "runtimeType": "io.containerd.wisp.v2"
     }

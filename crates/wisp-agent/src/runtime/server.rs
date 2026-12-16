@@ -32,6 +32,7 @@ use super::{
     rpc::{self, Error, Result},
     streams,
     task::Task,
+    timings::{Mark, Timings},
     wire,
 };
 
@@ -40,15 +41,16 @@ const MAX_BOOTSTRAP: u64 = 10 << 20;
 const READY: u8 = 1;
 
 pub fn run() -> Result<()> {
-    let args = Args::parse(env::args().skip(1))?;
+    let args = Args::parse(env::args())?;
+    let name = if args.crun { "wisp-crun" } else { "wisp" };
     match args.action {
         Action::Version => {
-            println!("containerd-shim-wisp-v2 {}", crate::VERSION);
+            println!("containerd-shim-{name}-v2 {}", crate::VERSION);
             return Ok(());
         }
         Action::Info => {
             return reply(wire::RuntimeInfo {
-                name: "io.containerd.wisp.v2".into(),
+                name: format!("io.containerd.{name}.v2"),
                 version: Some(wire::RuntimeVersion {
                     version: crate::VERSION.into(),
                 }),
@@ -57,12 +59,15 @@ pub fn run() -> Result<()> {
         _ => {}
     }
     let runtime = Runtime {
+        crun: args.crun,
+        timings: Timings::start(args.crun && args.action == Action::Serve),
         namespace: args.namespace.clone(),
         id: args.id.clone(),
         bundle: fs::canonicalize(args.bundle.as_deref().unwrap_or(Path::new(".")))?,
         work: Path::new(RUN_DIR).join(args.key()),
     };
     oci::private_dir(Path::new(RUN_DIR))?;
+    runtime.prepare_state()?;
     if args.action == Action::Start {
         return start(&args, &runtime);
     }
@@ -79,8 +84,8 @@ pub fn run() -> Result<()> {
         // has died. Never send a signal using a stale PID from a file.
         let pid = runtime.init_pid().unwrap_or_default();
         let _ = fs::remove_file(runtime.work.join("oci.log"));
-        if runtime.work.join("state").join(&runtime.id).exists() {
-            executor.block_on(runtime.delete())?;
+        if runtime.crun || runtime.state_root().join(&runtime.id).try_exists()? {
+            executor.block_on(runtime.force_delete(None))?;
         }
         runtime.cleanup();
         return reply(wire::Deleted {
@@ -137,6 +142,7 @@ fn start(args: &Args, runtime: &Runtime) -> Result<()> {
 fn spawn(runtime: &Runtime, events: &str) -> Result<()> {
     let socket = Listener::bind(runtime.socket())?;
     let mut child = Command::new(env::current_exe()?)
+        .args(runtime.crun.then_some("--crun"))
         .args([
             "-namespace",
             &runtime.namespace,
@@ -170,11 +176,19 @@ async fn serve(runtime: Runtime, address: String, listener: Listener) -> Result<
     let (events, queue) = Events::channel(&runtime.namespace);
     let mut task = Task::new(runtime, events);
     let publisher = tokio::spawn(events::publish(address, queue));
-    let result = run_loop(&mut task, UnixListener::from_std(listener)?).await;
-    if !task.empty() {
-        task.runtime.delete().await?;
+    let mut result = run_loop(&mut task, UnixListener::from_std(listener)?).await;
+    // Termination or a socket error can happen mid-launch. The children
+    // must finish using their bundle before forced teardown starts.
+    while let Some(done) = task.launches.join_next().await {
+        let finished = match done {
+            Ok(started) => task.complete(started).await,
+            Err(error) => Err(io::Error::other(error).into()),
+        };
+        result = result.and(finished);
     }
+    task.cleanup_before_exit().await?;
     task.runtime.cleanup();
+    task.runtime.timings.mark(Mark::Cleaned);
     drop(task);
     // Shutdown is acknowledged before disconnecting. Drain pending exit
     // and deletion events, bounded in case containerd itself disappeared.
@@ -186,13 +200,29 @@ async fn run_loop(task: &mut Task, listener: UnixListener) -> Result<()> {
     let mut children = signal(SignalKind::child())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (tx, mut calls) = mpsc::channel(32);
+    let mut waiting: Option<rpc::Call> = None;
     let mut connections = JoinSet::new();
     let idle = sleep(IDLE);
     tokio::pin!(idle);
+    task.runtime.timings.mark(Mark::Ready);
     io::stdout().write_all(&[READY])?;
     io::stdout().flush()?;
     loop {
+        if let Some(call) = waiting.take_if(|call| !task.blocked(&call.request)) {
+            if let Some(ack) = task.dispatch(call).await {
+                let _ = timeout(Duration::from_secs(2), ack).await;
+                task.runtime.timings.mark(Mark::Shutdown);
+                return Ok(());
+            }
+            if task.empty() {
+                idle.as_mut().reset(Instant::now() + IDLE);
+            }
+        }
         tokio::select! {
+            Some(done) = task.launches.join_next(), if !task.launches.is_empty() => {
+                task.complete(done.map_err(io::Error::other)?).await?;
+                task.reap().await?;
+            }
             _ = children.recv() => task.reap().await?,
             _ = terminate.recv() => return Ok(()),
             _ = &mut idle, if task.empty() => return Ok(()),
@@ -209,15 +239,7 @@ async fn run_loop(task: &mut Task, listener: UnixListener) -> Result<()> {
                 }
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            Some(call) = calls.recv() => {
-                if let Some(ack) = task.dispatch(call).await {
-                    let _ = timeout(Duration::from_secs(2), ack).await;
-                    return Ok(());
-                }
-                if task.empty() {
-                    idle.as_mut().reset(Instant::now() + IDLE);
-                }
-            }
+            Some(call) = calls.recv(), if waiting.is_none() => waiting = Some(call),
         }
     }
 }

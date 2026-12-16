@@ -17,7 +17,7 @@ use crate::{
 
 pub type RequestId = u64;
 
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 4 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
 pub const NETWORK_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };
 /// The first version whose agent answers a probe with a proof of the token instead of
 /// expecting the token itself (GH-24).
@@ -189,6 +189,7 @@ impl Limits {
 #[serde(tag = "name", content = "params", rename_all = "snake_case")]
 pub enum Request {
     Health,
+    FastTask(crate::task::TaskRequest),
     Stats,
     /// `/wisp`, every container cgroup and the VM's memory and load, in one read.
     Metrics,
@@ -237,6 +238,7 @@ impl From<Result<Reply, AgentError>> for Outcome {
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Ok,
+    FastTask(crate::task::TaskResult),
     Health(Health),
     Stats(Stats),
     Metrics(Metrics),
@@ -688,6 +690,7 @@ mod tests {
         })));
         for request in [
             Request::Health,
+            Request::FastTask(crate::task::TaskRequest::Prune {}),
             Request::Stats,
             Request::Metrics,
             Request::Reclaim(ReclaimMode::Full),

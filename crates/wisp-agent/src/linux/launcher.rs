@@ -26,15 +26,11 @@ use crate::{
 };
 
 const BIN_DIR: &str = "/usr/local/bin";
+const ENGINE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const FAST_NFT_DIR: &str = "/usr/local/libexec/wisp-fast";
 const READY_POLL: Duration = Duration::from_millis(10);
-const ENGINE_ENV: [(&str, &str); 3] = [
-    (
-        "PATH",
-        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    ),
-    ("HOME", "/root"),
-    ("TMPDIR", "/tmp"),
-];
+const ENGINE_ENV: [(&str, &str); 3] =
+    [("PATH", ENGINE_PATH), ("HOME", "/root"), ("TMPDIR", "/tmp")];
 const CONTAINERD_OOM_SCORE_ADJ: i32 = -999;
 const DOCKERD_OOM_SCORE_ADJ: i32 = -500;
 const VALIDATE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -89,6 +85,8 @@ impl Validator for DockerdValidator {
 pub struct EngineLauncher {
     logger: Logger,
     daemon_json: PathBuf,
+    fast_crun: bool,
+    fast_nft: bool,
 }
 
 impl EngineLauncher {
@@ -96,7 +94,19 @@ impl EngineLauncher {
         Self {
             logger,
             daemon_json,
+            fast_crun: false,
+            fast_nft: false,
         }
+    }
+
+    pub(super) fn with_fast_crun(mut self, enabled: bool) -> Self {
+        self.fast_crun = enabled;
+        self
+    }
+
+    pub(super) fn with_fast_nft(mut self, enabled: bool) -> Self {
+        self.fast_nft = enabled;
+        self
     }
 
     fn command(&self, component: Component) -> Command {
@@ -112,6 +122,24 @@ impl EngineLauncher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(false);
+        if self.fast_nft && component == Component::Dockerd {
+            // Only Moby resolves nft here. The ordinary CLI remains installed
+            // at /usr/sbin/nft and handles every other invocation.
+            command.env("PATH", format!("{FAST_NFT_DIR}:{ENGINE_PATH}"));
+            command.env("WISP_FAST_NFT", "1");
+        }
+        if self.fast_crun {
+            match component {
+                // Moby's integrated BuildKit chooses its own OCI command.
+                Component::Dockerd => {
+                    command.env("DOCKER_BUILDKIT_RUNC_COMMAND", "/usr/local/bin/crun");
+                }
+                // Only the Fast shim may retire a proven-empty private leaf.
+                Component::Containerd => {
+                    command.env("WISP_FAST_SHIM_DELETE", "1");
+                }
+            }
+        }
         command
     }
 
@@ -221,5 +249,69 @@ impl ChildProcess for EngineChild {
 
     fn kill(&mut self) -> io::Result<()> {
         self.child.start_kill()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_firewall_path_is_private_to_the_opted_in_dockerd() {
+        for enabled in [false, true] {
+            let (logger, _rx) = Logger::new(true);
+            let launcher = EngineLauncher::new(logger, PathBuf::from("/etc/docker/daemon.json"))
+                .with_fast_nft(enabled);
+            for component in [Component::Containerd, Component::Dockerd] {
+                let command = launcher.command(component);
+                let env = command
+                    .as_std()
+                    .get_envs()
+                    .filter_map(|(k, v)| Some((k, v?)))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                let private = enabled && component == Component::Dockerd;
+                let expected = if private {
+                    format!("{FAST_NFT_DIR}:{ENGINE_PATH}")
+                } else {
+                    ENGINE_PATH.to_owned()
+                };
+                assert_eq!(
+                    env[std::ffi::OsStr::new("PATH")],
+                    std::ffi::OsStr::new(&expected),
+                );
+                assert_eq!(
+                    env.get(std::ffi::OsStr::new("WISP_FAST_NFT")).copied(),
+                    private.then_some(std::ffi::OsStr::new("1")),
+                );
+                assert!(!env.contains_key(std::ffi::OsStr::new("WISP_FAST_SHIM_DELETE")));
+            }
+        }
+    }
+
+    #[test]
+    fn fast_crun_passes_each_override_only_to_its_intended_process() {
+        for enabled in [false, true] {
+            let (logger, _rx) = Logger::new(true);
+            let launcher = EngineLauncher::new(logger, PathBuf::from("/etc/docker/daemon.json"))
+                .with_fast_crun(enabled);
+            for component in [Component::Containerd, Component::Dockerd] {
+                let expected = (enabled && component == Component::Dockerd)
+                    .then_some(std::ffi::OsStr::new("/usr/local/bin/crun"));
+                let command = launcher.command(component);
+                let value = |key: &str| {
+                    command.as_std().get_envs().find_map(
+                        |(name, item)| {
+                            if name == key { item } else { None }
+                        },
+                    )
+                };
+                assert_eq!(value("DOCKER_BUILDKIT_RUNC_COMMAND"), expected);
+                assert_eq!(
+                    value("WISP_FAST_SHIM_DELETE"),
+                    (enabled && component == Component::Containerd)
+                        .then_some(std::ffi::OsStr::new("1")),
+                );
+            }
+        }
     }
 }

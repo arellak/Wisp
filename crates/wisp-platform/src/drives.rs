@@ -24,6 +24,54 @@ pub fn redirected(metadata: &std::fs::Metadata) -> bool {
     metadata.is_symlink()
 }
 
+/// Open a regular input without following a final Windows reparse point.
+/// The caller checks the parent directories before opening the input.
+pub fn open_regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    open_input(path, false)
+}
+
+/// Keep each ancestor open while reading local inputs. On Windows this denies
+/// renaming a checked directory and substituting a junction in its place.
+pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    open_input(path, true)
+}
+
+fn open_input(path: &std::path::Path, directory: bool) -> std::io::Result<std::fs::File> {
+    let check = |metadata: &std::fs::Metadata| {
+        let expected = if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if expected && !redirected(metadata) {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "unexpected input type or redirection",
+            ))
+        }
+    };
+    check(&path.symlink_metadata()?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if directory {
+            flags |= FILE_FLAG_BACKUP_SEMANTICS;
+        }
+        options.custom_flags(flags.0).share_mode(FILE_SHARE_READ.0);
+    }
+    let file = options.open(path)?;
+    check(&file.metadata()?)?;
+    Ok(file)
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub fn drive_state(letter: DriveLetter) -> DriveState {
@@ -52,6 +100,25 @@ pub fn drive_state(_letter: DriveLetter) -> DriveState {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_input_handles_prevent_replacement_until_the_snapshot_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("context");
+        let moved = temp.path().join("moved");
+        std::fs::create_dir(&root).unwrap();
+        let directory = open_directory(&root).unwrap();
+        assert!(std::fs::rename(&root, &moved).is_err());
+        let path = root.join("payload");
+        std::fs::write(&path, "original").unwrap();
+        let input = open_regular(&path).unwrap();
+        assert!(std::fs::write(&path, "replacement").is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        drop(input);
+        std::fs::write(&path, "replacement").unwrap();
+        drop(directory);
+        std::fs::rename(&root, &moved).unwrap();
+    }
 
     #[test]
     fn the_system_drive_is_local() {

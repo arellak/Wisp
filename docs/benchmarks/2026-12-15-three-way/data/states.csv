@@ -1,0 +1,11 @@
+cohort,wave,slot,edition,label,block,stage,namespace_handles,agent_fds,agent_rss_kib,link_count
+task,1,1,resident,task-1,peers,initial,0,31,2976,3
+task,1,1,resident,task-1,peers,full,3,34,2988,3
+task,1,1,resident,task-1,peers,after-serial,3,36,3024,3
+task,1,1,resident,task-1,peers,after-parallel,3,36,3096,3
+task,1,1,resident,task-1,peers,drained,0,29,3044,3
+task,2,1,resident,task-2,peers,initial,0,31,3028,3
+task,2,1,resident,task-2,peers,full,3,34,3040,3
+task,2,1,resident,task-2,peers,after-serial,3,36,3068,3
+task,2,1,resident,task-2,peers,after-parallel,3,36,3144,3
+task,2,1,resident,task-2,peers,drained,0,29,3092,3

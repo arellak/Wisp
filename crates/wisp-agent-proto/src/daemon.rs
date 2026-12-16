@@ -543,11 +543,15 @@ pub fn merge(user: &DaemonSettings) -> Result<Map<String, Value>, DaemonConfigEr
 
     // Keep an explicit alias from a user's existing daemon.json. The stock
     // runtime remains the default unless the user selects a different one.
-    config
+    let runtimes = config
         .entry("runtimes")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| DaemonConfigError::invalid("runtimes", "expected an object"))?
+        .ok_or_else(|| DaemonConfigError::invalid("runtimes", "expected an object"))?;
+    runtimes
+        .entry("crun")
+        .or_insert_with(|| json!({"path": "/usr/local/bin/crun"}));
+    runtimes
         .entry("wisp")
         .or_insert_with(|| json!({"runtimeType": "io.containerd.wisp.v2"}));
     check_default_runtime(&config)?;
@@ -1043,6 +1047,34 @@ mod tests {
             merge(&custom).unwrap()["runtimes"]["wisp"],
             json!({"path": "/existing"}),
         );
+    }
+
+    #[test]
+    fn crun_is_opt_in_and_does_not_replace_user_aliases() {
+        let defaults = merge(&DaemonSettings::default()).unwrap();
+        assert_eq!(
+            defaults["runtimes"]["crun"],
+            json!({"path": "/usr/local/bin/crun"}),
+        );
+        assert!(!defaults.contains_key("default-runtime"));
+
+        let selected = settings(json!({
+            "default-runtime": "crun",
+            "runtimes": {"other": {"path": "/opt/other"}},
+        }));
+        let selected = merge(&selected).unwrap();
+        assert_eq!(selected["default-runtime"], "crun");
+        assert_eq!(selected["runtimes"]["crun"], defaults["runtimes"]["crun"]);
+        assert_eq!(selected["runtimes"]["other"]["path"], "/opt/other");
+        assert_eq!(selected["runtimes"]["wisp"], defaults["runtimes"]["wisp"]);
+
+        let custom = settings(json!({
+            "runtimes": {"crun": {"path": "/opt/site/crun"}},
+            "default-runtime": "runc",
+        }));
+        let actual = merge(&custom).unwrap();
+        assert_eq!(actual["runtimes"]["crun"]["path"], "/opt/site/crun");
+        assert_eq!(actual["default-runtime"], "runc");
     }
 
     #[test]

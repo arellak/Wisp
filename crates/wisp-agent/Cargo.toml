@@ -32,8 +32,10 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 wisp-agent-proto.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+getrandom.workspace = true
 libc.workspace = true
-rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "termios", "thread"] }
+tar.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "mount", "net", "process", "pty", "termios", "thread"] }
 tokio = { workspace = true, features = ["io-std", "net", "process", "signal"] }
 tokio-vsock.workspace = true
 

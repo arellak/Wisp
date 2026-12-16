@@ -11,6 +11,8 @@
 mod batch;
 mod gate;
 mod sources;
+#[cfg(all(test, windows))]
+mod tests;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -39,7 +41,7 @@ use crate::containers::{DockerGets, open_events};
 use batch::{Batch, Change, Roots, file_state};
 pub use gate::BindGate;
 use gate::Hold;
-use sources::{EVENTS_PATH, LIST_PATH, Listed, bind_roots};
+use sources::{EVENTS_PATH, Inspected, LIST_PATH, Listed, bind_roots, is_full_id};
 
 /// Coalesces the several notifications an editor's save produces into one request.
 const FLUSH_DELAY: Duration = Duration::from_millis(30);
@@ -120,11 +122,14 @@ impl<H: EngineHost> FileEventBridge<H> {
             sender,
             watcher: None,
             roots: Roots::new(),
+            pins_current: true,
             batch: Batch::default(),
             gate: self.gate.clone(),
             starting: HashMap::new(),
         };
         let mut events: Option<BufReader<EngineStream>> = None;
+        // Inspections need a complete listing for this mount root and event connection.
+        let mut listed_root: Option<String> = None;
         let mut reconnect_at = Some(Instant::now());
         let mut relist_at: Option<Instant> = None;
         let mut flush_at: Option<Instant> = None;
@@ -158,6 +163,7 @@ impl<H: EngineHost> FileEventBridge<H> {
                 read = read_some(&mut events, &mut buf) => match read {
                     Ok(0) | Err(_) => {
                         events = None;
+                        listed_root = None;
                         reconnect_at = Some(Instant::now() + RECONNECT_DELAY);
                     }
                     Ok(_) => {
@@ -167,16 +173,29 @@ impl<H: EngineHost> FileEventBridge<H> {
                 () = at(relist_at) => {
                     relist_at = None;
                     let mount_root = self.host_paths.get().root().as_str().to_owned();
-                    session.relist(&mount_root).await;
+                    listed_root = (session.relist(&mount_root).await && events.is_some())
+                        .then_some(mount_root);
                 }
                 Some(hold) = held.recv() => {
+                    let target = hold.container.clone();
+                    let mut single = true;
                     let mut done = Vec::new();
                     session.hold(hold, &mut done);
                     while let Ok(hold) = held.try_recv() {
+                        single &= hold.container == target;
                         session.hold(hold, &mut done);
                     }
                     let mount_root = self.host_paths.get().root().as_str().to_owned();
-                    session.relist(&mount_root).await;
+                    // Keep the event relist scheduled after a targeted update. Only a
+                    // complete listing supersedes pending renames, stops and removals.
+                    let current = listed_root.as_deref() == Some(mount_root.as_str());
+                    if !(current && single && session.pin_start(&target, &mount_root).await) {
+                        listed_root = (session.relist(&mount_root).await && events.is_some())
+                            .then_some(mount_root);
+                        if listed_root.is_some() {
+                            relist_at = None;
+                        }
+                    }
                     for done in done {
                         let _ = done.send(());
                     }
@@ -223,6 +242,8 @@ struct Session {
     sender: mpsc::UnboundedSender<Notification>,
     watcher: Option<RecommendedWatcher>,
     roots: Roots,
+    /// False until the agent has acknowledged the currently watched Windows roots.
+    pins_current: bool,
     batch: Batch,
     gate: BindGate,
     /// Containers whose start was held, as the client named them, until when they stay pinned.
@@ -236,12 +257,49 @@ impl Session {
         done.extend(hold.done);
     }
 
-    async fn relist(&mut self, mount_root: &str) {
+    /// The common create/start sequence addresses the new container by the ID returned
+    /// on create. Use its resolved bind sources without rescanning unrelated containers.
+    /// Return false if the caller needs an authoritative listing instead.
+    async fn pin_start(&mut self, id: &str, mount_root: &str) -> bool {
+        if !is_full_id(id) {
+            return false;
+        }
+        let sources = match self.gate.known_sources(id) {
+            Some(sources) => sources,
+            None => {
+                let path = format!("/containers/{id}/json");
+                let inspected = match self.gets.json::<Inspected>(&path).await {
+                    Ok(inspected) => inspected,
+                    Err(e) => {
+                        debug!(error = %e, "cannot inspect a starting container's bind mounts");
+                        return false;
+                    }
+                };
+                let Some(sources) = inspected.sources_for(id, mount_root) else {
+                    return false;
+                };
+                self.gate.inspected(id, sources.clone());
+                sources
+            }
+        };
+        if !sources.is_empty() {
+            // WatchMounts replaces the whole set. Only an authoritative listing can
+            // retire existing sources that belong to other containers.
+            let roots = bind_roots(
+                self.roots.values().chain(&sources).map(String::as_str),
+                mount_root,
+            );
+            self.apply_roots(roots).await;
+        }
+        true
+    }
+
+    async fn relist(&mut self, mount_root: &str) -> bool {
         let listed = match self.gets.json::<Vec<Listed>>(LIST_PATH).await {
             Ok(listed) => listed,
             Err(e) => {
                 debug!(error = %e, "cannot list the containers' bind mounts");
-                return;
+                return false;
             }
         };
         let sources: Vec<Vec<String>> = listed
@@ -271,11 +329,22 @@ impl Session {
                 .flat_map(|(_, sources)| sources.iter().map(String::as_str)),
             mount_root,
         );
-        if roots == self.roots {
+        self.apply_roots(roots).await;
+        true
+    }
+
+    async fn apply_roots(&mut self, roots: Roots) {
+        if roots != self.roots {
+            self.gate.pinned([]);
+            self.pins_current = false;
+            self.watch(&roots);
+            self.batch.set_roots(roots.clone());
+            self.roots = roots;
+        }
+        if self.pins_current {
             return;
         }
-        self.watch(&roots);
-        let sources = roots.values().cloned().collect::<Vec<_>>();
+        let sources = self.roots.values().cloned().collect::<Vec<_>>();
         let count = sources.len();
         match timeout(
             WATCH_TIMEOUT,
@@ -285,7 +354,8 @@ impl Session {
         .await
         {
             Ok(Ok(AgentReply::Mounts(report))) => {
-                self.gate.pinned(roots.values().cloned());
+                self.gate.pinned(self.roots.values().cloned());
+                self.pins_current = true;
                 info!(
                     sources = count,
                     pinned = report.pinned,
@@ -297,8 +367,6 @@ impl Session {
             Ok(Err(e)) => warn!(error = %e, "wisp-agent cannot watch the bind sources"),
             Err(_) => warn!("wisp-agent did not answer watch_mounts in time"),
         }
-        self.batch.set_roots(roots.clone());
-        self.roots = roots;
     }
 
     /// One recursive `ReadDirectoryChangesW` per source; none at all without sources.

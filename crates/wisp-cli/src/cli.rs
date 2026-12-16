@@ -33,6 +33,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Experimental isolated profile. Use "fast powershell" for the session integration.
+    Fast {
+        /// A Docker command, task prepare/run/prune, serve, or powershell
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Connect a stdio client to an explicitly enabled, pinned MCP container
     Mcp { id: String, image: String },
     /// Start the engine, and wispd first if it is not running

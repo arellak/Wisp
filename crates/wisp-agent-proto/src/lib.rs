@@ -7,6 +7,7 @@ mod duration;
 mod hmac;
 pub mod mux;
 pub mod preamble;
+pub mod task;
 mod token;
 pub mod udp;
 

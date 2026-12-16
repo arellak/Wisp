@@ -43,7 +43,7 @@ pub struct Notices {
 
 /// THIRD_PARTY_NOTICES.md: every bundled component with its license, and each distinct
 /// license text once.
-pub fn render(notices: &Notices) -> String {
+pub fn render(notices: &Notices, with_fast: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -55,6 +55,14 @@ pub fn render(notices: &Notices) -> String {
          NOTICE. It bundles the following third-party software, which stays under its own \
          license.\n",
     );
+
+    if with_fast {
+        out.push_str(
+            "\nThe standard distro and the offline Wisp Fast archive and disk template share \
+             the same third-party programs and Alpine packages. The notices below cover both \
+             builds. Wisp.Fast.psm1 is part of Wisp.\n",
+        );
+    }
 
     out.push_str(
         "\n## Programs\n\n| Component | Version | License | Source |\n|---|---|---|---|\n",
@@ -254,7 +262,7 @@ mod tests {
 
     #[test]
     fn lists_every_component_and_section() {
-        let out = render(&notices());
+        let out = render(&notices(), false);
         assert!(out.starts_with("# Third-party notices for Wisp 0.1.0\n"));
         assert!(
             out.contains("| Docker CLI | 29.10.2 | Apache-2.0 | https://github.com/docker/cli |"),
@@ -272,15 +280,24 @@ mod tests {
     }
 
     #[test]
+    fn shared_notices_name_both_distro_builds_only_when_shipped() {
+        assert!(!render(&notices(), false).contains("Wisp Fast"));
+        let out = render(&notices(), true);
+        assert!(out.contains("offline Wisp Fast archive and disk template"));
+        assert!(out.contains("Wisp.Fast.psm1"));
+        assert_eq!(out.matches("| busybox | 1.37.0-r30 |").count(), 1);
+    }
+
+    #[test]
     fn prints_a_shared_text_once() {
-        let out = render(&notices());
+        let out = render(&notices(), false);
         assert_eq!(out.matches("MIT text").count(), 1);
         assert!(out.contains("Used by a 1.0.0 (LICENSE-MIT), b 1.0.0 (LICENSE):"));
     }
 
     #[test]
     fn fences_outlast_backticks_in_the_text() {
-        let out = render(&notices());
+        let out = render(&notices(), false);
         assert!(out.contains("````text\nhas ``` inside\n````"));
     }
 
@@ -288,6 +305,6 @@ mod tests {
     fn escapes_pipes_in_table_cells() {
         let mut input = notices();
         input.apk_packages[0].license = "MIT|BSD".to_owned();
-        assert!(render(&input).contains("| MIT\\|BSD |"));
+        assert!(render(&input, false).contains("| MIT\\|BSD |"));
     }
 }

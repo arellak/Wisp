@@ -1,6 +1,7 @@
 use std::{
     fmt,
     future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -23,6 +24,8 @@ use super::{
 
 const ANCHOR_EXIT_GRACE: Duration = Duration::from_secs(5);
 
+type ParkResult<'a, L, A> = Result<Option<ParkedLaunch<'a, L, A>>, HostError>;
+
 /// The platform primitives the [`Supervisor`] drives.
 pub trait Backend: Send + Sync + 'static {
     type Link: AgentLink;
@@ -36,6 +39,12 @@ pub trait Backend: Send + Sync + 'static {
     fn bundled_release(&self) -> impl Future<Output = Result<Option<Release>, HostError>> + Send;
 
     fn installed_release(&self) -> impl Future<Output = Result<Option<Release>, HostError>> + Send;
+
+    /// An installed guest may report its release over the eventual agent carrier. The
+    /// carrier must wait for resume, and close without running the agent if discarded.
+    fn park(&self) -> impl Future<Output = ParkResult<'_, Self::Link, Self::Anchor>> + Send {
+        std::future::ready(Ok(None))
+    }
 
     fn install(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
@@ -79,6 +88,12 @@ impl fmt::Display for AnchorExit {
 pub struct Launched<L, A> {
     pub link: L,
     pub anchor: A,
+}
+
+pub struct ParkedLaunch<'a, L, A> {
+    pub release: Option<Release>,
+    pub anchor: A,
+    pub resume: Pin<Box<dyn Future<Output = Result<L, HostError>> + Send + 'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,7 +276,8 @@ impl<B: Backend> Supervisor<B> {
     /// Checks WSL while the installed release is read, which boots the VM (GH-291). A failed
     /// preflight wins over the install check's result, and nothing is installed or upgraded
     /// before the preflight passed.
-    async fn prepare(&self) -> Result<(), HostError> {
+    async fn prepare(&self) -> ParkResult<'_, B::Link, B::Anchor> {
+        let mut parked = None;
         let preflight = async {
             if !self.preflight_passed.load(Ordering::Relaxed) {
                 self.backend.preflight().await?;
@@ -269,39 +285,63 @@ impl<B: Backend> Supervisor<B> {
             Ok::<_, HostError>(())
         };
         let probe = async {
-            if self.verified.load(Ordering::Relaxed) || !self.backend.is_installed().await? {
-                return Ok(None);
+            if self.verified.load(Ordering::Relaxed) {
+                return Ok(true);
             }
-            let (bundled, current) = tokio::join!(
-                self.backend.bundled_release(),
-                self.backend.installed_release(),
-            );
-            Ok::<_, HostError>(Some((bundled?, current?)))
+            if !self.backend.is_installed().await? {
+                return Ok(false);
+            }
+            let installed = async {
+                // A failed previous launch needs a halt before any new anchor can be reused.
+                if !self.guest_dirty.load(Ordering::Relaxed)
+                    && let Some(carrier) = self.backend.park().await?
+                {
+                    let release = carrier.release.clone();
+                    parked = Some(carrier);
+                    return Ok(release);
+                }
+                self.backend.installed_release().await
+            };
+            let (bundled, current) = tokio::join!(self.backend.bundled_release(), installed);
+            Ok::<_, HostError>(matches!((bundled?, current?), (Some(a), Some(b)) if a == b))
         };
         let (preflight, probe) = tokio::join!(preflight, probe);
+        if (preflight.is_err() || !matches!(&probe, Ok(true)))
+            && let Some(mut pending) = parked.take()
+        {
+            pending.anchor.kill().await;
+        }
         preflight?;
         self.preflight_passed.store(true, Ordering::Relaxed);
-        if self.verified.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        match probe? {
-            Some((Some(bundled), Some(current))) if bundled == current => {}
-            _ => {
-                self.ensure_installed().await?;
-            }
+        if !probe? {
+            self.ensure_installed().await?;
         }
         self.verified.store(true, Ordering::Relaxed);
-        Ok(())
+        Ok(parked)
     }
 
     async fn launch(&self) -> Result<RunningEngine, HostError> {
         let mut phases = StartPhases::begin();
-        self.prepare().await?;
+        let parked = self.prepare().await?;
         if self.guest_dirty.load(Ordering::Relaxed) {
             self.halt().await?;
         }
         self.guest_dirty.store(true, Ordering::Relaxed);
-        let mut launched = self.backend.launch().await?;
+        let mut launched = match parked {
+            Some(ParkedLaunch {
+                mut anchor, resume, ..
+            }) => match resume.await {
+                Ok(link) => Launched { link, anchor },
+                Err(error) => {
+                    anchor.kill().await;
+                    if let Err(halt) = self.halt().await {
+                        warn!(error = %halt, "cannot stop the guest after a failed resume");
+                    }
+                    return Err(error);
+                }
+            },
+            None => self.backend.launch().await?,
+        };
         phases.launched();
         if let Err(e) = self.bring_up(&mut launched, &mut phases).await {
             launched.anchor.kill().await;
@@ -565,6 +605,8 @@ mod tests {
 
     struct Script {
         wsl_missing: bool,
+        park: bool,
+        reject_after_probe: bool,
         foreign: bool,
         installed: bool,
         bundled: Option<Release>,
@@ -585,6 +627,8 @@ mod tests {
         fn default() -> Self {
             Self {
                 wsl_missing: false,
+                park: false,
+                reject_after_probe: false,
                 foreign: false,
                 installed: true,
                 bundled: Some(release("0.1.0")),
@@ -695,7 +739,8 @@ mod tests {
             self.call("preflight");
             let checks = self.script().checks;
             tokio::time::sleep(checks).await;
-            if self.script().wsl_missing {
+            let script = self.script();
+            if script.wsl_missing || script.reject_after_probe {
                 return Err(WslError::NotInstalled.into());
             }
             Ok(())
@@ -727,6 +772,29 @@ mod tests {
             let boot = self.script().boot;
             tokio::time::sleep(boot).await;
             Ok(self.script().in_guest.clone())
+        }
+
+        async fn park(&self) -> ParkResult<'_, FakeLink, FakeAnchor> {
+            if !self.script().park {
+                return Ok(None);
+            }
+            self.call("park");
+            let release = self.installed_release().await?;
+            let exit = watch::Sender::new(None);
+            self.script().anchor = Some(exit.clone());
+            Ok(Some(ParkedLaunch {
+                release,
+                anchor: FakeAnchor {
+                    fake: self.clone(),
+                    exit,
+                },
+                resume: Box::pin(async move {
+                    self.call("resume");
+                    let step = self.script().launch;
+                    step.run().await?;
+                    Ok(FakeLink(self.clone()))
+                }),
+            }))
         }
 
         async fn install(&self) -> Result<(), HostError> {
@@ -848,6 +916,92 @@ mod tests {
             assert!(supervisor(&fake).erase(true).await.is_err());
             assert!(!fake.calls().contains(&"remove"));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_matching_carrier_becomes_the_agent_after_both_checks() {
+        let fake = Fake::with(|s| {
+            s.park = true;
+            s.checks = Duration::from_millis(300);
+            s.boot = Duration::from_secs(4);
+        });
+        let host = supervisor(&fake);
+        let began = Instant::now();
+        host.start().await.unwrap();
+        assert!(began.elapsed() < Duration::from_millis(4100));
+        assert_eq!(
+            fake.calls(),
+            ["preflight", "park", "resume", "handshake", "ready"],
+        );
+        host.stop().await.unwrap();
+        host.start().await.unwrap();
+        assert!(fake.calls().ends_with(&["launch", "handshake", "ready"]));
+        host.stop().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_different_build_at_the_same_version_is_dropped_before_upgrading() {
+        let fake = Fake::with(|s| {
+            s.park = true;
+            s.in_guest = Release::parse("WISP_DISTRO_VERSION=0.1.0\nBUILD_COMMIT=obsolete\n");
+        });
+        let host = supervisor(&fake);
+        host.start().await.unwrap();
+        assert_eq!(
+            fake.calls(),
+            [
+                "preflight",
+                "park",
+                "kill",
+                "upgrade",
+                "halt",
+                "launch",
+                "handshake",
+                "ready"
+            ],
+        );
+        host.stop().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_preflight_cannot_resume_a_parked_carrier() {
+        let fake = Fake::with(|s| {
+            s.park = true;
+            s.reject_after_probe = true;
+            s.checks = Duration::from_millis(300);
+        });
+        let host = supervisor(&fake);
+        assert!(host.start().await.is_err());
+        assert_eq!(fake.calls(), ["preflight", "park", "kill"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_upgrade_after_a_missing_release_never_launches_an_agent() {
+        let fake = Fake::with(|s| {
+            s.park = true;
+            s.in_guest = None;
+            s.upgrade_applies = false;
+        });
+        let host = supervisor(&fake);
+        assert!(matches!(
+            host.start().await,
+            Err(HostError::UpgradeMismatch { .. }),
+        ));
+        assert_eq!(fake.calls(), ["preflight", "park", "kill", "upgrade"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_resume_kills_the_anchor_before_halting() {
+        let fake = Fake::with(|s| {
+            s.park = true;
+            s.launch = Step::Fail;
+        });
+        let host = supervisor(&fake);
+        assert!(host.start().await.is_err());
+        assert_eq!(
+            fake.calls(),
+            ["preflight", "park", "resume", "kill", "halt"],
+        );
     }
 
     #[tokio::test(start_paused = true)]

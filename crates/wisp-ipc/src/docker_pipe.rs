@@ -11,6 +11,11 @@ pub use crate::DEFAULT_DOCKER_PIPE;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_PIPE_BUSY: i32 = 231;
 
+/// Verify the connected server on the same handle that will carry the Docker request.
+pub fn owned_by_current_user(handle: &impl std::os::windows::io::AsRawHandle) -> io::Result<bool> {
+    crate::win32::owned_by_current_user(handle)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DockerPipeError {
     #[error("invalid Docker pipe name {0:?}: use letters, digits, '-', '_' and '.'")]

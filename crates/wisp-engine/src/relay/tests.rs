@@ -70,7 +70,11 @@ fn relayed() -> (DuplexStream, DuplexStream) {
 }
 
 fn relayed_with_activity() -> (DuplexStream, DuplexStream, Arc<Activity>) {
-    let (client, relay_client) = duplex(1 << 20);
+    relayed_with_capacity(1 << 20)
+}
+
+fn relayed_with_capacity(capacity: usize) -> (DuplexStream, DuplexStream, Arc<Activity>) {
+    let (client, relay_client) = duplex(capacity);
     let (relay_upstream, dockerd) = duplex(1 << 20);
     let relay = Relay::new(
         FakeUpstream(Mutex::new(Some(Box::new(relay_upstream)))),
@@ -428,6 +432,32 @@ async fn an_upgraded_attach_is_a_raw_stream_with_half_close() {
     dockerd.write_all(b"hi\n").await.unwrap();
     dockerd.shutdown().await.unwrap();
     assert_eq!(read_to_end(&mut client).await, b"hi\n");
+}
+
+#[tokio::test]
+async fn empty_stdin_during_the_101_write_keeps_the_response_alive() {
+    // Keep the 101 write in flight when the client closes its write side.
+    // The guest cannot produce the response until that EOF has arrived.
+    let (mut client, mut dockerd, _) = relayed_with_capacity(16);
+    client
+        .write_all(b"POST /exec/id/start HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 2\r\n\r\n{}")
+        .await
+        .unwrap();
+    read_message(&mut dockerd).await;
+    let upgrade = b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n";
+    dockerd.write_all(upgrade).await.unwrap();
+    let mut status = [0; 12];
+    timeout(LIMIT, client.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 101");
+    client.shutdown().await.unwrap();
+    assert!(read_to_end(&mut dockerd).await.is_empty());
+    dockerd.write_all(b"after EOF").await.unwrap();
+    dockerd.shutdown().await.unwrap();
+    let bytes = read_to_end(&mut client).await;
+    assert_eq!(bytes, [&upgrade[status.len()..], b"after EOF"].concat());
 }
 
 #[tokio::test]

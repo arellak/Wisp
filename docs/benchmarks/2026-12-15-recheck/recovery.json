@@ -1,0 +1,21 @@
+{
+  "interruption": {
+    "task_inflight": true,
+    "error_observed": true,
+    "automatic_recovery": true,
+    "service_id_retained": true,
+    "volume_verified": true,
+    "stale_denied": true,
+    "recovery_verified": true
+  },
+  "upgrade": {
+    "old_guest": "PAYLOAD_SHA256=dcdc55433918360029c9a3e967b54e53f8d1c5fc9b99e3350799595399da86da",
+    "new_guest": "PAYLOAD_SHA256=dbf2e327cb18ac146b223a7458def7ad48f31483a84e8984f4bf9e4f30c2e189",
+    "same_distro": true,
+    "same_image": true,
+    "same_service": true,
+    "volume_verified": true,
+    "stale_denied": true,
+    "verified_both_peers": true
+  }
+}

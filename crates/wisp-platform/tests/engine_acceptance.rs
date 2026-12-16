@@ -336,7 +336,14 @@ async fn lifecycle(move_cli: Option<&Path>) {
         .unwrap();
         let mut names = info.split_whitespace();
         assert_eq!(names.next(), Some("runc"), "{info}");
-        assert!(names.any(|name| name == "wisp"), "{info}");
+        let names = names.collect::<Vec<_>>();
+        assert!(names.contains(&"wisp"), "{info}");
+        assert!(names.contains(&"crun"), "{info}");
+        let crun = cli::exec(&distro, "/usr/local/bin/crun", &["--version"])
+            .await
+            .unwrap();
+        assert!(crun.starts_with("crun version "), "{crun}");
+        assert!(crun.split_whitespace().any(|s| s == "+SECCOMP"), "{crun}");
         let runtime = cli::exec(
             &distro,
             "/usr/local/bin/containerd-shim-wisp-v2",

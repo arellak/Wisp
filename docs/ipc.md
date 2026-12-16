@@ -56,11 +56,11 @@ Every message is one frame: a `u32` little-endian length, then that many bytes o
 The client's first message is `hello`. The server answers `hello_ack`, or an `error` and closes the connection.
 
 ```json
-{"type":"hello","protocol_version":{"major":1,"minor":10},"client":{"name":"wisp-cli","version":"0.1.0"}}
-{"type":"hello_ack","protocol_version":{"major":1,"minor":10},"server":{"name":"wispd","version":"0.1.0"}}
+{"type":"hello","protocol_version":{"major":1,"minor":13},"client":{"name":"wisp-cli","version":"0.1.0"}}
+{"type":"hello_ack","protocol_version":{"major":1,"minor":13},"server":{"name":"wispd","version":"0.1.0"}}
 ```
 
-The current version is 1.11. Version 1.11 adds the topic `quit`. Version 1.10 adds `set_config_with_telemetry` for explicit changes to the performance reporting preference. Version 1.9 adds optional `reboot_required` to `UpdateState`. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
+The current version is 1.13. Version 1.13 adds the `run_peer` action to `fast_task`. Version 1.12 adds the opt-in `fast_task` method. Version 1.11 adds the topic `quit`. Version 1.10 adds `set_config_with_telemetry` for explicit changes to the performance reporting preference. Version 1.9 adds optional `reboot_required` to `UpdateState`. Version 1.8 adds optional `lazy_start` to `EngineStats`. Version 1.7 adds the methods `get_update`, `check_update`, `install_update` and `downgrade_update` and the topic `update`. Version 1.6 adds optional params for `disk_compact`. Version 1.5 adds optional `transport` to `EngineVersions`. Version 1.4 adds typed confirmation for engine reset and purge. 1.1 added the methods `get_stats` and `get_engine_versions` and the topic `oom`. 1.2 added the methods `disk_usage`, `disk_trim` and `disk_compact`, optional params for `show_gui`, and the topic `show_gui`. 1.3 added the method `get_metrics` and the topic `metrics`. An older wispd answers a newer method with `unknown_method` and rejects a newer topic with `invalid_argument`. Peers are compatible when the **major** versions are equal. A different major version is rejected with `ipc_version_mismatch` by wispd, and the client checks the `hello_ack` the same way. Minor versions add methods, actions, topics or optional fields (see [Forward compatibility](#forward-compatibility)). wispd closes connections that send no `hello` within 5 s.
 
 ## Messages
 
@@ -115,7 +115,8 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `set_config_with_telemetry` | `Config` | `"ok"` after the same validation and save. Requires an explicit `general.telemetry` boolean. Only use when the user changes that preference. |
 | `reset_engine` | `"RESET WISP"` | `"ok"` after deleting the managed engine disk, reinstalling and starting an empty engine (since 1.4) |
 | `purge_engine` | `"PURGE WISP"` | `"ok"` after deleting the managed engine disk. The next start installs a new engine (since 1.4) |
-| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":11}}}` |
+| `get_version` | | `{"version": {"version": "0.1.0", "protocol_version": {"major":1,"minor":13}}}` |
+| `fast_task` | [Task request](fast.md#task-protocol) | `{"fast_task":{"code":0,"stdout":[],"stderr":[]}}` (isolated WSL profile only, since 1.12, `run_peer` since 1.13) |
 | `get_engine_versions` | | `{"engine_versions": EngineVersions}`, or `{"engine_versions": null}` while the engine is not running (since 1.1) |
 | `shutdown` | | `"ok"`; wispd then closes all connections and exits |
 | `show_gui` | optional `{"page": GuiPage}` (since 1.2) | `"ok"`; see [Showing the GUI](#showing-the-gui) |
@@ -128,6 +129,17 @@ Subscribing is acknowledged only after the server-side subscription exists, so e
 | `check_update` | | `{"update": UpdateState}` right away; the check and the download run in the background and report on the `update` topic. `update_unavailable` when this wispd does not update itself, `conflict` while a downgrade is offered (since 1.7) |
 | `install_update` | `{"version": "0.2.0", "stop_containers": false}` | `"ok"`, after which wispd stops the engine and exits for the installer. `not_found` without an offer, `conflict` for another version or while containers run and `stop_containers` is not `true`, `update_rejected` when the downloaded package changed (since 1.7) |
 | `downgrade_update` | `{"version": "0.1.0"}` | `"ok"`; downloads the offered earlier version and installs it like an update. `not_found` without an offer (since 1.7) |
+
+`fast_task` requires IPC 1.12 or later in both `hello` and `hello_ack`. Only `run_peer` grants network access. It requires IPC 1.13 and [agent protocol 1.6](agent-protocol.md). The client checks the daemon version before submitting a group. A request outside the negotiated IPC version fails with `ipc_version_mismatch`. If the agent is too old, wispd returns `not_implemented` without sending the task. There is no retry with different settings.
+
+The following request allows this job to connect over TCP to `192.0.2.1:8080`. The destination is port 8080 on the Fast engine's private loopback interface. The protocol accepts no destination address, host mapping or list of ports.
+
+```json
+{"type":"request","id":9,"method":{"name":"fast_task","params":{
+  "action":"run_peer","image":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "argv":["/bin/true"],"prepared":true,"port":8080,"bridge":false,"fresh":false
+}}}
+```
 
 `EngineStats` describes the engine's cgroup `/wisp` ([ADR-012](adr/012-resource-limits-and-reclaim.md)), read from the agent at the time of the request:
 
@@ -177,7 +189,7 @@ A client that reads, changes and writes back the config therefore resets fields 
 
 ### Timeouts
 
-Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEOUT`), 5 min for `start_engine`, `stop_engine`, `restart_engine` and `disk_usage` (`ENGINE_REQUEST_TIMEOUT`), 1 h for `disk_trim` and `disk_compact` (`DISK_REQUEST_TIMEOUT`). `Client::request_with_timeout` sets it per call. A request that runs out of time fails with `ipc_timeout`; a late response for it is ignored.
+Every request in the Rust client has a deadline: 30 s by default (`REQUEST_TIMEOUT`), 5 min for `start_engine`, `stop_engine`, `restart_engine`, `disk_usage` and `fast_task` (`ENGINE_REQUEST_TIMEOUT`), 1 h for `disk_trim` and `disk_compact` (`DISK_REQUEST_TIMEOUT`). The fast client sets a 125 s deadline for `fast_task` and wispd allows 120 s for its agent response. `Client::request_with_timeout` sets the client deadline per call. A request that runs out of time fails with `ipc_timeout`; a late response for it is ignored.
 
 ## Topics and events
 

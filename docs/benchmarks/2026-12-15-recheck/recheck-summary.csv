@@ -1,0 +1,13 @@
+build,phase,n,median_ms,p95_ms,below_100,median_low,median_high
+release,shutdown_ms,20,316.6688,377.1383,0,295.4064,328.5191
+release,reopen_ms,20,1308.0717,1445.5998,0,1243.8494,1373.7176
+release,prepare_ms,20,125.47,137.8717,0,123.6446,131.2639
+release,first_run_ms,20,53.3585,67.1417,20,49.4527,57.1439
+release,prepare_and_run_ms,20,179.3969,198.4837,0,173.9665,183.2063
+release,reopen_prepare_and_run_ms,20,1487.2561,1608.4435,0,1426.9336,1547.6841
+readahead,shutdown_ms,20,331.1494,377.5315,0,315.3684,353.6187
+readahead,reopen_ms,20,1257.3529,1398.2059,0,1208.9226,1326.7061
+readahead,prepare_ms,20,87.674,100.7198,18,83.8546,93.6819
+readahead,first_run_ms,20,51.1241,66.7792,20,41.9166,57.03
+readahead,prepare_and_run_ms,20,140.01895,155.2885,0,132.1379,149.2678
+readahead,reopen_prepare_and_run_ms,20,1388.2798,1542.9361,0,1344.1109,1474.2126

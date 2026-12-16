@@ -120,6 +120,7 @@ build records before signing.
    | `get_config`, `set_config` | Verify validation before persistence and safe errors on rejected changes. Review sensitive fields returned to clients. |
    | `set_config_with_telemetry` | Opt out through the installer, CLI and GUI. Check that ordinary settings writes preserve the choice and a pending sample is discarded. Confirm explicit re-enabling and persistence across restart. |
    | `start_engine`, `stop_engine`, `restart_engine`, `shutdown` | Verify allowed transitions, overlapping requests and failure recovery. |
+   | `fast_task` | Require an isolated profile, local image ID and bounded request. Review export recovery, fresh mounts, credentials, seccomp, private cgroups, output limits, cancellation and cleanup. Keep `run` and `run_prepared` offline. For [`run_peer`](fast.md#one-private-tcp-peer), verify the selected service is trusted, the relay targets only that private loopback port, and each namespace is single-use. Check denial of other ports and shutdown of active connections. |
    | `reset_engine`, `purge_engine`, `disk_trim`, `disk_compact` | Check ownership and lifecycle guards on disposable data only. Require the exact confirmation for reset and purge. |
    | `show_gui` | Verify the page selection and bundled executable path. |
    | `get_update`, `check_update`, `install_update`, `downgrade_update` | Verify that only a verified, offered version installs, that running containers need consent and that a test instance or a moved wispd refuses. No msiexec without a matching SHA256. |

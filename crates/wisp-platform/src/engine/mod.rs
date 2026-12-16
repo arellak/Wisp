@@ -16,7 +16,9 @@ pub use agent::{
 };
 pub use carrier::{AgentSettings, CarrierConnector, CarrierLink, StdioMuxTransport};
 pub use release::Release;
-pub use supervisor::{Anchor, AnchorExit, Backend, Installed, Launched, Supervisor, Timeouts};
+pub use supervisor::{
+    Anchor, AnchorExit, Backend, Installed, Launched, ParkedLaunch, Supervisor, Timeouts,
+};
 pub use transport::{
     ConnectFuture, EngineIo, EngineStream, Transport, TransportError, TransportKind,
 };

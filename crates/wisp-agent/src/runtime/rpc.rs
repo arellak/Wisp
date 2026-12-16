@@ -105,10 +105,13 @@ pub async fn read_frame(
     reader: &mut (impl AsyncRead + Unpin),
     kind: u8,
 ) -> io::Result<(u32, Vec<u8>)> {
-    let len = reader.read_u32().await? as usize;
-    let id = reader.read_u32().await?;
-    let message_type = reader.read_u8().await?;
-    let flags = reader.read_u8().await?;
+    let mut header = [0; 10];
+    reader.read_exact(&mut header).await?;
+    let (fields, _) = header.as_chunks::<4>();
+    let len = u32::from_be_bytes(fields[0]) as usize;
+    let id = u32::from_be_bytes(fields[1]);
+    let message_type = header[8];
+    let flags = header[9];
     if len > MAX_FRAME || id & 1 == 0 || message_type != kind || flags & !1 != 0 {
         return Err(invalid_frame());
     }
@@ -304,6 +307,23 @@ mod tests {
         );
         drop(client);
         assert!(server.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn fragmented_headers_keep_adjacent_frames_separate() {
+        let (mut client, mut server) = duplex(1);
+        let send = async move {
+            call(&mut client, 0x0102_0305, "Start").await;
+            call(&mut client, 0x0102_0307, "Wait").await;
+        };
+        let receive = async {
+            for (id, method) in [(0x0102_0305, "Start"), (0x0102_0307, "Wait")] {
+                let (stream_id, bytes) = read_frame(&mut server, REQUEST).await.unwrap();
+                assert_eq!(stream_id, id);
+                assert_eq!(Request::decode(bytes.as_slice()).unwrap().method, method);
+            }
+        };
+        tokio::join!(send, receive);
     }
 
     #[tokio::test]

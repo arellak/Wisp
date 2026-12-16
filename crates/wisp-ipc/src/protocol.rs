@@ -15,7 +15,15 @@ pub type RequestId = u64;
 
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: 11,
+    minor: 13,
+};
+pub const FAST_TASK_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 12,
+};
+pub const FAST_TASK_PEER_VERSION: ProtocolVersion = ProtocolVersion {
+    major: 1,
+    minor: 13,
 };
 /// The first version whose `disk_compact` takes [`CompactParams`].
 pub const COMPACT_PARAMS_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
@@ -45,6 +53,13 @@ pub struct ProtocolVersion {
 impl ProtocolVersion {
     pub fn is_compatible_with(self, other: Self) -> bool {
         self.major == other.major
+    }
+}
+
+pub(crate) fn fast_task_version(request: &wisp_agent_proto::task::TaskRequest) -> ProtocolVersion {
+    match request {
+        wisp_agent_proto::task::TaskRequest::RunPeer { .. } => FAST_TASK_PEER_VERSION,
+        _ => FAST_TASK_VERSION,
     }
 }
 
@@ -160,6 +175,7 @@ methods! {
     Shutdown => "shutdown",
     ShowGui(ShowGui) => "show_gui",
     GetStats => "get_stats",
+    FastTask(wisp_agent_proto::task::TaskRequest) => "fast_task",
     DiskUsage => "disk_usage",
     DiskTrim => "disk_trim",
     DiskCompact(Option<CompactParams>) => "disk_compact",
@@ -250,6 +266,7 @@ impl ShowGui {
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Ok,
+    FastTask(wisp_agent_proto::task::TaskResult),
     State(EngineState),
     Config(Box<Config>),
     Version(VersionInfo),
@@ -549,6 +566,7 @@ mod tests {
             Method::Shutdown,
             Method::ShowGui(ShowGui::page(GuiPage::Troubleshoot)),
             Method::GetStats,
+            Method::FastTask(wisp_agent_proto::task::TaskRequest::Prune {}),
             Method::DiskUsage,
             Method::DiskTrim,
             Method::DiskCompact(None),
@@ -951,7 +969,9 @@ mod tests {
 
     #[test]
     fn the_newest_feature_is_as_new_as_the_protocol() {
-        assert_eq!(QUIT_VERSION, PROTOCOL_VERSION);
+        assert_eq!(FAST_TASK_PEER_VERSION, PROTOCOL_VERSION);
+        assert!(FAST_TASK_VERSION < FAST_TASK_PEER_VERSION);
+        assert!(QUIT_VERSION < FAST_TASK_VERSION);
         assert_eq!(Topic::Quit.since(), QUIT_VERSION);
         assert!(REBOOT_NOTICE_VERSION < TELEMETRY_VERSION);
         assert!(LAZY_START_VERSION < REBOOT_NOTICE_VERSION);

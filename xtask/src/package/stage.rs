@@ -48,12 +48,19 @@ pub struct Sources {
     pub workspace: PathBuf,
     pub release: PathBuf,
     pub cli: PathBuf,
-    pub distro: PathBuf,
     pub notices: PathBuf,
 }
 
 /// The distro file name wispd looks for next to itself (`wisp_platform::wsl::BUNDLE_FILE`).
 pub const DISTRO_FILE: &str = wisp_platform::wsl::BUNDLE_FILE;
+
+pub(super) fn distro(source: PathBuf) -> Entry {
+    Entry {
+        dir: InstallDir::Bin,
+        name: DISTRO_FILE.to_owned(),
+        source,
+    }
+}
 
 pub fn plan(sources: &Sources) -> Vec<Entry> {
     let entry = |dir, name: &str, source: PathBuf| Entry {
@@ -71,7 +78,6 @@ pub fn plan(sources: &Sources) -> Vec<Entry> {
             .into_iter()
             .map(|name| entry(InstallDir::Bin, name, sources.cli.join("bin").join(name))),
     );
-    entries.push(entry(InstallDir::Bin, DISTRO_FILE, sources.distro.clone()));
     entries.push(entry(
         InstallDir::Bin,
         "wisp-wsl.sh",
@@ -113,6 +119,10 @@ pub fn stage(entries: &[Entry], stage: &Path) -> anyhow::Result<()> {
     if stage.exists() {
         fs::remove_dir_all(stage).with_context(|| format!("cannot clear {}", stage.display()))?;
     }
+    append(entries, stage)
+}
+
+pub(super) fn append(entries: &[Entry], stage: &Path) -> anyhow::Result<()> {
     for entry in entries {
         if !entry.source.is_file() {
             bail!("{} is missing", entry.source.display());
@@ -191,14 +201,14 @@ mod tests {
             workspace: root.join("ws"),
             release: root.join("release"),
             cli: root.join("dist"),
-            distro: root.join("dist").join("wisp-distro-0.1.1.tar.gz"),
             notices: root.join("notices.md"),
         }
     }
 
     #[test]
     fn plans_the_documented_layout() {
-        let entries = plan(&sources(Path::new("/x")));
+        let mut entries = vec![distro(PathBuf::from("wisp-distro-0.1.1.tar.gz"))];
+        entries.extend(plan(&sources(Path::new("/x"))));
         let layout: Vec<String> = entries
             .iter()
             .map(|entry| {
@@ -213,12 +223,12 @@ mod tests {
         assert_eq!(
             layout,
             [
+                "bin/wisp-distro.tar.gz",
                 "bin/wispd.exe",
                 "bin/wisp.exe",
                 "bin/wisp-gui.exe",
                 "bin/docker.exe",
                 "bin/docker-credential-wincred.exe",
-                "bin/wisp-distro.tar.gz",
                 "bin/wisp-wsl.sh",
                 "bin/cli-plugins/docker-compose.exe",
                 "bin/cli-plugins/docker-buildx.exe",
@@ -232,16 +242,18 @@ mod tests {
     #[test]
     fn stages_and_scans_back() {
         let dir = tempfile::tempdir().unwrap();
+        let bundles = [distro(dir.path().join("wisp-distro-0.1.1.tar.gz"))];
         let entries = plan(&sources(dir.path()));
-        for entry in &entries {
+        for entry in bundles.iter().chain(&entries) {
             fs::create_dir_all(entry.source.parent().unwrap()).unwrap();
             fs::write(&entry.source, &entry.name).unwrap();
         }
         let stage_dir = dir.path().join("stage");
         fs::create_dir_all(stage_dir.join("leftover")).unwrap();
-        stage(&entries, &stage_dir).unwrap();
+        stage(&bundles, &stage_dir).unwrap();
+        append(&entries, &stage_dir).unwrap();
         let files = scan(&stage_dir).unwrap();
-        assert_eq!(files.len(), entries.len());
+        assert_eq!(files.len(), entries.len() + bundles.len());
         assert_eq!(files[0].dir, InstallDir::Root);
         let distro = files.iter().find(|f| f.name == DISTRO_FILE).unwrap();
         assert_eq!(distro.size, DISTRO_FILE.len() as u64);

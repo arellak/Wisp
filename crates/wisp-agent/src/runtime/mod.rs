@@ -15,6 +15,8 @@ mod group;
 #[cfg(target_os = "linux")]
 mod oci;
 #[cfg(target_os = "linux")]
+mod reservation;
+#[cfg(target_os = "linux")]
 mod server;
 #[cfg(target_os = "linux")]
 mod streams;
@@ -22,6 +24,13 @@ mod streams;
 mod sys;
 #[cfg(target_os = "linux")]
 mod task;
+#[cfg(target_os = "linux")]
+mod timings;
+
+#[cfg(target_os = "linux")]
+pub(crate) use reservation::Reservation;
+#[cfg(target_os = "linux")]
+pub(crate) use sys::Registered;
 
 #[cfg(target_os = "linux")]
 pub fn run() -> std::io::Result<()> {

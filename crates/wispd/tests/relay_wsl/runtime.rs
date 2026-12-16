@@ -8,6 +8,9 @@ use std::{
 
 use super::{Docker, wait_with_input, wsl};
 
+#[path = "runtime/peers.rs"]
+mod peers;
+
 const LIMIT: Duration = Duration::from_secs(45);
 const TASK: &str = "wisp-test-runtime";
 
@@ -61,6 +64,9 @@ fn containers(docker: &Docker, distro: &str) {
     // Verify the exact worker executable against the running process below.
     let runtimes: serde_json::Value = serde_json::from_str(&runtimes).unwrap();
     assert!(runtimes["wisp"].is_object(), "missing wisp runtime alias");
+    assert!(runtimes["crun"].is_object(), "missing crun runtime alias");
+    eprintln!("checking the optional crun runtime with the stock supervisor");
+    crun(&cli, distro);
     assert_eq!(
         cli.run(&["run", "--rm", "alpine", "echo", "stock"]),
         "stock",
@@ -93,6 +99,52 @@ fn containers(docker: &Docker, distro: &str) {
     );
 }
 
+fn crun(cli: &Client<'_>, distro: &str) {
+    let id = cli.run(&[
+        "run",
+        "--network=none",
+        "--runtime=crun",
+        "--name",
+        TASK,
+        "-d",
+        "alpine",
+        "sleep",
+        "120",
+    ]);
+    assert_eq!(cli.inspect("{{.HostConfig.Runtime}}"), "crun");
+    check_supervisor(cli, distro, "/usr/local/bin/containerd-shim-runc-v2");
+    let output = cli.status(
+        &[
+            "exec",
+            TASK,
+            "sh",
+            "-c",
+            "echo crun; echo failure >&2; exit 27",
+        ],
+        27,
+    );
+    assert_eq!(output.stdout, b"crun\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failure"));
+    cli.run(&["rm", "-f", TASK]);
+    assert!(
+        cli.run(&["ps", "--all", "--quiet", "--filter", &format!("id={id}")])
+            .is_empty(),
+    );
+    assert_eq!(
+        cli.run(&[
+            "run",
+            "--rm",
+            "--network=none",
+            "--runtime=crun",
+            "alpine",
+            "echo",
+            "ready",
+        ]),
+        "ready",
+    );
+    assert_eq!(cli.run(&["info", "-f", "{{.DefaultRuntime}}"]), "runc");
+}
+
 pub(super) async fn run(client: &wisp_ipc::Client, docker: &Docker, distro: &str, pipe: &str) {
     let mut notifications = client.subscribe(wisp_ipc::Topic::Oom).await.unwrap();
     tokio::task::block_in_place(|| containers(docker, distro));
@@ -106,6 +158,140 @@ pub(super) async fn run(client: &wisp_ipc::Client, docker: &Docker, distro: &str
     assert_eq!(event.scope, wisp_core::resources::OomScope::Container);
     drop(notifications);
     check_default(client, docker, distro, pipe).await;
+}
+
+pub(super) async fn fast_tasks(client: &wisp_ipc::Client, docker: &Docker, distro: &str) {
+    use wisp_agent_proto::task::{TaskRequest, TaskResult};
+    use wisp_ipc::{Method, Reply};
+
+    let cli = Client(docker);
+    assert!(
+        wisp_platform::wsl::DistroName::new(distro)
+            .unwrap()
+            .is_fast(),
+    );
+    let image = tokio::task::block_in_place(|| {
+        assert_eq!(cli.run(&["info", "-f", "{{.DefaultRuntime}}"]), "wisp-crun");
+        cli.run(&[
+            "run",
+            "-d",
+            "--network=none",
+            "--name",
+            TASK,
+            "alpine",
+            "sleep",
+            "180",
+        ]);
+        assert_eq!(cli.inspect("{{.HostConfig.Runtime}}"), "wisp-crun");
+        assert_eq!(cli.run(&["exec", TASK, "echo", "ready"]), "ready");
+        let id = cli.inspect("{{.Id}}");
+        cli.run(&["restart", "-t", "2", TASK]);
+        assert_eq!(cli.inspect("{{.Id}}"), id);
+        assert_eq!(cli.run(&["exec", TASK, "echo", "again"]), "again");
+        concurrent_exec(&cli);
+        cli.run(&["pause", TASK]);
+        cli.run(&["unpause", TASK]);
+        cli.run(&["stop", "-t", "2", TASK]);
+        cli.run(&["rm", TASK]);
+        cli.run(&["image", "inspect", "-f", "{{.Id}}", "alpine"])
+    });
+    let invoke = |request| async move {
+        let Reply::FastTask(result) = client
+            .request_with_timeout(Method::FastTask(request), Duration::from_secs(125))
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected task reply");
+        };
+        result
+    };
+    let prepared = invoke(TaskRequest::Prepare {
+        image: image.clone(),
+        slots: 4,
+    })
+    .await;
+    assert_eq!(prepared, TaskResult::default());
+    let cached = TaskRequest::RunPrepared {
+        image: image.clone(),
+        argv: vec!["/bin/echo".into(), "prepared".into()],
+    };
+    let hit = invoke(cached.clone()).await;
+    assert_eq!(hit.code, 0);
+    assert_eq!(hit.stdout, b"prepared\n");
+    let execute = |script: &str| TaskRequest::Run {
+        image: image.clone(),
+        argv: vec!["/bin/sh".into(), "-ec".into(), script.into()],
+    };
+    let first = invoke(execute(
+        r#"
+        test "$(id -u)" = 65534
+        test ! -e /var/run/docker.sock
+        test ! -e /mnt/c/Windows
+        grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status
+        grep -q '^Seccomp:[[:space:]]*2' /proc/self/status
+        test ! -e /proc/net/dev_snmp6/eth0
+        echo private >/tmp/wisp-task-only
+        printf 'first\n'
+        printf 'second\n' >&2
+        exit 23
+    "#,
+    ))
+    .await;
+    assert_eq!(first.code, 23);
+    assert_eq!(first.stdout, b"first\n");
+    assert_eq!(first.stderr, b"second\n");
+    let (a, b, c, d) = tokio::join!(
+        invoke(execute("test ! -e /tmp/wisp-task-only && echo a")),
+        invoke(execute("test ! -e /tmp/wisp-task-only && echo b")),
+        invoke(execute("test ! -e /tmp/wisp-task-only && echo c")),
+        invoke(execute("test ! -e /tmp/wisp-task-only && echo d")),
+    );
+    assert_eq!((a.code, b.code, c.code, d.code), (0, 0, 0, 0));
+    assert_eq!(a.stdout, b"a\n");
+    assert_eq!(b.stdout, b"b\n");
+    assert_eq!(c.stdout, b"c\n");
+    assert_eq!(d.stdout, b"d\n");
+    let rejected = client
+        .request(Method::FastTask(execute("head -c 65537 /dev/zero")))
+        .await
+        .unwrap_err();
+    assert!(rejected.to_string().contains("64 KiB"), "{rejected}");
+    let timed_out = client
+        .request_with_timeout(
+            Method::FastTask(execute("sleep 30")),
+            Duration::from_secs(125),
+        )
+        .await
+        .unwrap_err();
+    assert!(timed_out.to_string().contains("10 seconds"), "{timed_out}");
+    let next = invoke(execute("echo recovered")).await;
+    assert_eq!(
+        (next.code, next.stdout.as_slice()),
+        (0, b"recovered\n".as_slice()),
+    );
+    peers::check(&cli, client, distro, &image, invoke).await;
+    assert_eq!(invoke(TaskRequest::Prune {}).await, TaskResult::default());
+    peers::check_reserve(distro, 0);
+    let missing = client.request(Method::FastTask(cached)).await.unwrap_err();
+    assert!(missing.to_string().contains("not prepared"), "{missing}");
+    tokio::task::block_in_place(|| {
+        assert!(cli.run(&["ps", "-aq"]).is_empty());
+        let result = wsl(
+            distro,
+            r#"
+            set -eu
+            cd /var/lib/wisp-fast-v1
+            test ! -e pending-export.json
+            test -z "$(ls -A jobs images | grep -E '^wf-' || true)"
+            test -z "$(ls /sys/fs/cgroup/wisp/containers | grep -E '^wf-' || true)"
+            test -z "$(ls oci | grep -E '^wf-' || true)"
+        "#,
+        );
+        assert!(
+            result.status.success(),
+            "leftover fast task state: {result:?}",
+        );
+    });
 }
 
 async fn check_default(client: &wisp_ipc::Client, docker: &Docker, distro: &str, pipe: &str) {
@@ -313,6 +499,10 @@ fn attached(cli: &Client<'_>) {
 }
 
 fn supervisor(cli: &Client<'_>, distro: &str) -> u32 {
+    check_supervisor(cli, distro, "/usr/local/bin/containerd-shim-wisp-v2")
+}
+
+fn check_supervisor(cli: &Client<'_>, distro: &str, expected: &str) -> u32 {
     let pid: u32 = cli.inspect("{{.State.Pid}}").parse().unwrap();
     assert!(pid > 1);
     let check = wsl(
@@ -330,7 +520,7 @@ fn supervisor(cli: &Client<'_>, distro: &str) -> u32 {
     assert!(parent > 1);
     assert_eq!(
         fields.next(),
-        Some("/usr/local/bin/containerd-shim-wisp-v2"),
+        Some(expected),
         "wrong supervisor for container PID {pid}: {text}",
     );
     parent
@@ -386,13 +576,7 @@ fn lifecycle(cli: &Client<'_>, distro: &str) {
     let output = cli.status(&["exec", TASK, "sh", "-c", "echo failed >&2; exit 19"], 19);
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("failed"));
-    std::thread::scope(|scope| {
-        for code in 1..=4 {
-            scope.spawn(move || {
-                cli.status(&["exec", TASK, "sh", "-c", &format!("exit {code}")], code);
-            });
-        }
-    });
+    concurrent_exec(cli);
     let stats = cli.run(&[
         "stats",
         "--no-stream",
@@ -424,6 +608,37 @@ fn lifecycle(cli: &Client<'_>, distro: &str) {
     cli.run(&["kill", TASK]);
     assert_eq!(cli.run(&["wait", TASK]), "137");
     cli.run(&["rm", TASK]);
+}
+
+fn concurrent_exec(cli: &Client<'_>) {
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        for code in 1..=8 {
+            scope.spawn(move || {
+                barrier.wait();
+                if code == 8 {
+                    let result = cli.request(&["exec", TASK, "/missing-in-batch"], None);
+                    assert!(!result.status.success());
+                    assert!(
+                        String::from_utf8_lossy(&result.stderr).contains("missing-in-batch"),
+                        "{result:?}",
+                    );
+                } else if code % 2 == 0 {
+                    let script = format!("test -t 1 && echo tty-{code}; exit {code}");
+                    let result = cli.status(&["exec", "-t", TASK, "sh", "-c", &script], code);
+                    assert_eq!(result.stdout, format!("tty-{code}\r\n").as_bytes());
+                } else {
+                    let script = format!("echo out-{code}; echo err-{code} >&2; exit {code}");
+                    let result = cli.status(&["exec", TASK, "sh", "-c", &script], code);
+                    assert_eq!(result.stdout, format!("out-{code}\n").as_bytes());
+                    let stderr = String::from_utf8_lossy(&result.stderr);
+                    assert!(stderr.contains(&format!("err-{code}")), "{stderr}");
+                }
+            });
+        }
+    });
+    assert_eq!(cli.run(&["exec", TASK, "echo", "alive"]), "alive");
 }
 
 fn compose(cli: &Client<'_>) {

@@ -140,6 +140,18 @@ On a test VM, `cargo xtask uninstall-check` lists any Wisp distro, registry entr
 
 ## Building the installer
 
+The optional x64 package also includes the [offline Fast profile](fast.md#start-the-installed-profile). Build both guests from the same commit and version. Keep the release and per-worktree build requirements in [AGENTS.md](../AGENTS.md). For a local development MSI with the repository's placeholder key, run the following commands.
+
+```powershell
+cargo xtask build-distro
+cargo xtask build-distro --fast-profile --fast-disk
+cargo xtask package --with-fast --allow-placeholder-key -j 2
+```
+
+The Fast disk, archive, hash pair and PowerShell module go into `bin` beside the standard installation. The regular Wisp shortcut and upgrade identity are unchanged. Import the module explicitly to start Fast. The package checks both agent and runtime pairs, the offline inventories and the x64 network helper before building the MSI. The optional profile has its own home, and uninstalling the application does not remove that home.
+
+For a standard installer with the committed release key, use the normal sequence.
+
 ```powershell
 cargo xtask build-distro      # once: dist\wisp-distro-<version>.tar.gz
 cargo xtask package -j 4      # -> dist\Wisp-<version>-x64.msi and .msi.sha256

@@ -1,0 +1,9 @@
+{
+  "same_distro": true,
+  "same_identities": true,
+  "flushed_record_verified": true,
+  "stale_cache_rejected": true,
+  "fresh_import": true,
+  "engine_reopened_automatically": true,
+  "original_container_state_after_interrupt": "exited"
+}

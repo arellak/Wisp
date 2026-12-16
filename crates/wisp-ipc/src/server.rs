@@ -18,9 +18,9 @@ use crate::{
     codec::{self, CodecError, read_frame, write_message},
     endpoint::Endpoint,
     protocol::{
-        ClientMessage, ErrorPayload, Event, HelloAck, Method, PROTOCOL_VERSION, PeerInfo,
+        ClientMessage, ErrorPayload, Event, Hello, HelloAck, Method, PROTOCOL_VERSION, PeerInfo,
         ProtocolVersion, Rejection, Reply, RequestId, Response, ServerMessage, Topic,
-        decode_client_message,
+        decode_client_message, fast_task_version,
     },
     transport::{BindError, Listener},
 };
@@ -280,18 +280,28 @@ pub(crate) async fn serve_connection<S, H>(
     H: Handler,
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let client = match handshake(&mut reader, &mut writer, server_info, version).await {
-        Ok(client) => client,
+    let hello = match handshake(&mut reader, &mut writer, server_info, version).await {
+        Ok(hello) => hello,
         Err(error) => {
             debug!(%error, "control handshake failed");
             let _ = write_message(&mut writer, &ServerMessage::Error { error }).await;
             return;
         }
     };
+    let client = hello.client;
+    let task_version = version.min(hello.protocol_version);
     debug!(client = %client.name, version = %client.version, "control client connected");
     let (outbox, messages) = mpsc::channel(OUTBOX_CAPACITY);
     tokio::join!(
-        read_loop(reader, outbox, handler, events, version, stopped),
+        read_loop(
+            reader,
+            outbox,
+            handler,
+            events,
+            version,
+            task_version,
+            stopped,
+        ),
         write_loop(writer, messages),
     );
     debug!(client = %client.name, "control client disconnected");
@@ -302,7 +312,7 @@ async fn handshake<R, W>(
     writer: &mut W,
     server_info: PeerInfo,
     version: ProtocolVersion,
-) -> Result<PeerInfo, ErrorPayload>
+) -> Result<Hello, ErrorPayload>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -349,7 +359,7 @@ where
     write_message(writer, &ack)
         .await
         .map_err(|e| ErrorPayload::from_error(&e))?;
-    Ok(hello.client)
+    Ok(hello)
 }
 
 async fn read_loop<R, H>(
@@ -358,6 +368,7 @@ async fn read_loop<R, H>(
     handler: Arc<H>,
     events: EventBus,
     version: ProtocolVersion,
+    task_version: ProtocolVersion,
     mut stopped: watch::Receiver<bool>,
 ) where
     R: AsyncRead + Unpin,
@@ -388,6 +399,19 @@ async fn read_loop<R, H>(
         };
         match decode_client_message(&frame) {
             Ok(ClientMessage::Request { id, method }) => {
+                if let Method::FastTask(request) = &method
+                    && task_version < fast_task_version(request)
+                {
+                    let error = ErrorPayload::new(
+                        ErrorCode::IpcVersionMismatch,
+                        format!(
+                            "this task requires IPC {} or later",
+                            fast_task_version(request),
+                        ),
+                    );
+                    let _ = outbox.send(response(id, Err(error))).await;
+                    continue;
+                }
                 let permit = tokio::select! {
                     _ = stopped.wait_for(|stopped| *stopped) => break,
                     permit = in_flight.clone().acquire_owned() => permit,
@@ -504,12 +528,13 @@ mod tests {
     };
 
     use tokio::io::{DuplexStream, duplex};
+    use wisp_agent_proto::task::TaskRequest;
     use wisp_core::EngineState;
 
     use super::*;
     use crate::{
         codec::read_message,
-        protocol::{Hello, Outcome, ProtocolVersion},
+        protocol::{FAST_TASK_VERSION, Outcome, ProtocolVersion},
     };
 
     #[test]
@@ -538,6 +563,7 @@ mod tests {
         async fn handle(&self, method: Method) -> Result<Reply, ErrorPayload> {
             match method {
                 Method::GetState => Ok(Reply::State(self.state.lock().unwrap().clone())),
+                Method::FastTask(_) => Ok(Reply::FastTask(Default::default())),
                 Method::StartEngine => {
                     *self.state.lock().unwrap() = EngineState::Running;
                     self.events
@@ -550,6 +576,10 @@ mod tests {
     }
 
     fn spawn_connection() -> (DuplexStream, watch::Sender<bool>) {
+        spawn_connection_at(PROTOCOL_VERSION)
+    }
+
+    fn spawn_connection_at(version: ProtocolVersion) -> (DuplexStream, watch::Sender<bool>) {
         let (client, server) = duplex(64 * 1024);
         let events = EventBus::new();
         let handler = Arc::new(TestHandler {
@@ -562,7 +592,7 @@ mod tests {
             handler,
             events,
             PeerInfo::new("test-server"),
-            PROTOCOL_VERSION,
+            version,
             stopped,
         ));
         (client, stop)
@@ -609,6 +639,65 @@ mod tests {
         };
         let answer = send_hello(&mut stream, version).await;
         assert!(matches!(answer, ServerMessage::HelloAck(_)), "{answer:?}");
+    }
+
+    fn peer_task() -> Method {
+        Method::FastTask(TaskRequest::RunPeer {
+            image: format!("sha256:{}", "a".repeat(64)),
+            argv: vec![String::from("id")],
+            port: 8080,
+            prepared: true,
+            bridge: false,
+            fresh: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn client_checks_peer_support_before_submission_and_keeps_offline_tasks_available() {
+        let (stream, _stop) = spawn_connection_at(FAST_TASK_VERSION);
+        let client = Client::over(stream, PeerInfo::new("test")).await.unwrap();
+        assert!(matches!(
+            client.request(peer_task()).await,
+            Err(ClientError::UnsupportedTask { .. }),
+        ));
+        let prune = Method::FastTask(TaskRequest::Prune {});
+        assert!(matches!(
+            client.request(prune).await,
+            Ok(Reply::FastTask(_)),
+        ));
+        let (stream, _current) = spawn_connection();
+        let client = Client::over(stream, PeerInfo::new("test")).await.unwrap();
+        assert!(matches!(
+            client.request(peer_task()).await,
+            Ok(Reply::FastTask(_)),
+        ));
+    }
+
+    #[tokio::test]
+    async fn server_refuses_a_peer_action_under_an_older_client_hello() {
+        let (mut stream, _stop) = spawn_connection();
+        send_hello(&mut stream, FAST_TASK_VERSION).await;
+        let request = ClientMessage::Request {
+            id: 1,
+            method: peer_task(),
+        };
+        write_message(&mut stream, &request).await.unwrap();
+        let answer: ServerMessage = read_message(&mut stream).await.unwrap().unwrap();
+        let ServerMessage::Response(Response {
+            id: 1,
+            outcome: Outcome::Error(error),
+        }) = answer
+        else {
+            panic!("expected a version rejection, got {answer:?}");
+        };
+        assert_eq!(error.code, ErrorCode::IpcVersionMismatch);
+        let request = ClientMessage::Request {
+            id: 2,
+            method: Method::FastTask(TaskRequest::Prune {}),
+        };
+        write_message(&mut stream, &request).await.unwrap();
+        let answer: ServerMessage = read_message(&mut stream).await.unwrap().unwrap();
+        assert_eq!(answer, response(2, Ok(Reply::FastTask(Default::default()))));
     }
 
     #[tokio::test]

@@ -438,6 +438,9 @@ async fn forward_requests<C: AsyncRead + Send>(
         }
         upstream.flush().await?;
         let verdict = tokio::select! {
+            // A zero-byte message immediately after the 101 is stdin EOF.
+            // If both futures are ready, preserve the raw response direction.
+            biased;
             verdict = &mut answer => verdict.unwrap_or(Verdict::Close),
             gone = connection_closed(client) => {
                 gone?;
@@ -706,19 +709,23 @@ async fn forward_responses<C: AsyncWrite + Send>(
         } else {
             response.framing(head_request)?
         };
-        forward_message(raw, framing, &mut upstream, client).await?;
-        client.flush().await?;
         if framing == Framing::UntilClose {
-            let _ = verdict.send(Verdict::Raw);
             let _stream = match kind {
                 RequestKind::Observer => None,
                 RequestKind::Heavy => Some(activity.heavy_stream()),
                 RequestKind::Usage | RequestKind::Probe => Some(activity.stream()),
             };
+            // Transfer activity ownership and publish the switch before
+            // exposing even the first response byte.
+            let _ = verdict.send(Verdict::Raw);
+            client.write_all(&raw).await?;
+            client.flush().await?;
             tokio::io::copy_buf(&mut upstream, client).await?;
             client.flush().await?;
             return Ok(ResponsesEnd::Done);
         }
+        forward_message(raw, framing, &mut upstream, client).await?;
+        client.flush().await?;
         let _ = verdict.send(Verdict::Next);
     }
 }

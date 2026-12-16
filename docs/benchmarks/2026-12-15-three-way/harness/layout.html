@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Wisp · Three versions on Windows and WSL 2</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<a class="skip" href="#results">Skip to measurements</a>
+<header><div class="wrap mast">
+<div class="brand"><svg aria-hidden="true" width="38" height="32" viewBox="0 0 42 36" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+<path d="M3 9c5 0 5 15 11 15s8-20 14-20"/><path d="M7 25c7 12 13 5 16-2s6-14 12-14"/><path d="M24 31c7 0 7-16 15-16"/></svg> Wisp <span>Performance</span></div>
+<div class="metatop">Windows 11 &nbsp; / &nbsp; WSL 2 <i></i> <span id="when"></span></div>
+</div></header>
+<main id="main">
+<div class="wrap">
+<div class="intro">
+  <div>
+    <div class="eyebrow"><span class="swatch"></span> Persistent storage &nbsp; · &nbsp; Local workloads</div>
+    <h1>Three versions of Wisp</h1>
+    <p id="lead"></p>
+  </div>
+  <div class="file"><button id="export" title="Save the visible measurements for this view" type="button"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M8 1v10m-4-4 4 4 4-4M2 11v3h12v-3"/></svg> Export CSV</button></div>
+</div>
+<section class="overview" aria-labelledby="scoretitle">
+  <div class="overview-head">
+   <div><h2 id="scoretitle">Under 100 ms</h2><p id="scope"></p></div>
+   <div class="toggle" role="group" aria-label="Latency statistic">
+    <button data-stat="median_ms" type="button" aria-pressed="true">Median</button>
+    <button data-stat="p95_ms" type="button" aria-pressed="false">p95</button>
+   </div>
+  </div>
+  <div class="track-grid" id="scores"></div>
+  <div class="explain"><div><span class="keymark"></span> One mark per operation. Filled marks finish under 100 ms.</div><div id="statmeaning"></div></div>
+</section>
+<div class="caption" id="context"></div>
+<nav id="tabs" aria-label="Measurements">
+ <a href="#commands">Commands</a><a href="#api">Docker API</a><a href="#system">Startup &amp; RAM</a><a href="#tasks">Fast tasks</a><a href="#controls">Controls</a><a href="#method">Method</a>
+</nav>
+</div>
+<div class="wrap region" id="results" tabindex="-1">
+ <div id="heading"></div>
+ <div id="tools">
+  <div id="find">
+  <label for="search">Find an operation</label>
+  <input id="search" type="search" autocomplete="off" spellcheck="false" placeholder="Try ‘bridge’ or ‘exec’">
+  </div>
+  <div id="setField"><label for="set">Show</label><select id="set"></select></div>
+  <div id="refField"><label for="ref">Compare with</label><select id="ref"></select></div>
+  <div id="orderField"><label for="order">Order by</label><select id="order"></select></div>
+ </div>
+ <div id="total" role="status"></div>
+ <div id="resultsBody"></div>
+ <p class="endnote" id="endnote"></p>
+</div>
+</main>
+<footer><div class="wrap foot"><span>Wisp &nbsp; / &nbsp; Windows runtime tests</span><a href="#main">Back to top ↑</a></div></footer>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>/*JS*/</script>
+</body></html>

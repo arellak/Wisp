@@ -1,0 +1,17 @@
+check,stage,namespace_handles,agent_fds,agent_rss_kib,links
+isolation,initial,0,31,2888,docker0 lo veth7afae8f
+isolation,verified-local,1,32,2924,docker0 lo veth7afae8f
+isolation,verified-local-fresh,1,32,2932,docker0 lo veth7afae8f
+isolation,verified-bridge,3,34,2932,docker0 lo veth7afae8f
+isolation,verified-bridge-fresh,3,34,2928,docker0 lo veth7afae8f
+isolation,recovered,3,34,2928,docker0 lo veth7afae8f
+isolation,pruned,0,27,2908,docker0 lo veth7afae8f
+isolation,reopened,0,26,2780,docker0 lo
+isolation,completed,0,27,2856,docker0 lo veth0782072
+interruption,ready,3,34,2924,docker0 lo veth48d70f4
+interruption,recovered,0,33,2912,docker0 lo vethb50ddc9
+interruption,prepared-again,3,36,2932,docker0 lo vethb50ddc9
+interruption,pruned,0,29,2924,docker0 lo vethb50ddc9
+upgrade,after-upgrade,0,33,2852,docker0 lo vethd4abf55
+upgrade,after-network,3,36,2876,docker0 lo vethd4abf55
+upgrade,pruned,0,29,2860,docker0 lo vethd4abf55

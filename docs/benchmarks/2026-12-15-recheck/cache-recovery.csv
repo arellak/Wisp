@@ -1,0 +1,15 @@
+series,work,round,ms,units_s,error,utc
+current,first-preparation,0,509.5203,,,2026-12-15T17:30:42.4259744Z
+current,run-prepared,0,38.0889,,,2026-12-15T17:30:42.6688206Z
+current,prepare-after-restart,0,90.9267,,,2026-12-15T17:30:44.7457032Z
+current,run-prepared,0,46.9862,,,2026-12-15T17:30:45.0307824Z
+current,prepare-after-restart,1,79.1345,,,2026-12-15T17:30:47.2993801Z
+current,run-prepared,1,43.9305,,,2026-12-15T17:30:47.5537745Z
+current,prepare-after-restart,2,96.2382,,,2026-12-15T17:30:49.6156101Z
+current,run-prepared,2,61.2974,,,2026-12-15T17:30:49.9164617Z
+current,recovery-tamper,3,675.7699,,,2026-12-15T17:30:52.8106303Z
+current,run-prepared,3,51.9909,,,2026-12-15T17:30:53.0324582Z
+current,recovery-corrupt,3,641.7241,,,2026-12-15T17:30:55.9737670Z
+current,run-prepared,3,55.5339,,,2026-12-15T17:30:56.2005936Z
+current,recovery-missing,3,639.5602,,,2026-12-15T17:30:59.1013412Z
+current,run-prepared,3,54.6011,,,2026-12-15T17:30:59.3284076Z

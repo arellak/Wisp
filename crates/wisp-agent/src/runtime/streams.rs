@@ -60,12 +60,20 @@ async fn output(path: &str) -> io::Result<Option<File>> {
         return Ok(None);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
+    let mut delay_ms = 0;
     loop {
         match open_fifo(path, true) {
             Err(error)
                 if error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline =>
             {
-                sleep(Duration::from_millis(5)).await;
+                // containerd starts its readers alongside the task. Give a
+                // racing open one retry before waiting on a timer.
+                if delay_ms == 0 {
+                    tokio::task::yield_now().await;
+                } else {
+                    sleep(Duration::from_millis(delay_ms)).await;
+                }
+                delay_ms = (delay_ms * 2).clamp(1, 5);
             }
             result => return result.map(Some),
         }
@@ -104,7 +112,6 @@ impl Prepared {
             let writer = open_fifo(&io.stdin, true)?;
             (Some(reader), Some(writer))
         };
-        let stdout = output(&io.stdout).await?;
         let console = if io.terminal {
             let listener = UnixListener::bind(socket)?;
             cmd.arg("--console-socket").arg(socket);
@@ -114,12 +121,13 @@ impl Prepared {
             Some(PendingConsole {
                 listener,
                 input,
-                output: stdout,
+                output: output(&io.stdout).await?,
             })
         } else {
+            let (stdout, stderr) = tokio::try_join!(output(&io.stdout), output(&io.stderr))?;
             cmd.stdin(blocking(input)?)
                 .stdout(blocking(stdout)?)
-                .stderr(blocking(output(&io.stderr).await?)?);
+                .stderr(blocking(stderr)?);
             None
         };
         Ok(Self { guard, console })
@@ -277,4 +285,70 @@ pub fn shim_log() -> Stdio {
     let log = std::env::current_dir().ok().map(|dir| dir.join("log"));
     log.and_then(|path| open_fifo(path.to_str()?, true).ok())
         .map_or_else(Stdio::null, Stdio::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    fn fifo(dir: &Path, name: &str) -> String {
+        let path = dir.join(name);
+        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_readers_attach_before_the_first_timer_and_observe_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = Io {
+            stdout: fifo(dir.path(), "out"),
+            stderr: fifo(dir.path(), "err"),
+            ..Default::default()
+        };
+        let mut command = Command::new("/bin/true");
+        let socket = dir.path().join("console.sock");
+        let started = Instant::now();
+        let (attached, mut readers) = tokio::join!(
+            biased;
+            Prepared::attach(&io, &mut command, &socket),
+            async {
+                [
+                    open_fifo(&io.stdout, false).unwrap(),
+                    open_fifo(&io.stderr, false).unwrap(),
+                ]
+            },
+        );
+        attached.unwrap();
+        assert_eq!(Instant::now(), started);
+        for reader in &mut readers {
+            assert_eq!(
+                reader.read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock,
+            );
+        }
+        drop(command);
+        for mut reader in readers {
+            assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_invalid_stderr_does_not_wait_for_a_missing_stdout_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = Io {
+            stdout: fifo(dir.path(), "no-reader"),
+            stderr: "relative".into(),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let result = Prepared::attach(
+            &io,
+            &mut Command::new("/bin/true"),
+            &dir.path().join("console.sock"),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(Instant::now(), started);
+    }
 }

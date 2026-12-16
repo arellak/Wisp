@@ -31,7 +31,7 @@ use crate::{
     protocol::{
         ClientMessage, EngineVersions, ErrorPayload, Event, Hello, HelloAck, Method, Outcome,
         PROTOCOL_VERSION, PeerInfo, ProtocolVersion, Rejection, Reply, RequestId, Response,
-        ServerMessage, ShowGui, Topic, VersionInfo, decode_server_message,
+        ServerMessage, ShowGui, Topic, VersionInfo, decode_server_message, fast_task_version,
     },
     transport::{self, ConnectError},
     update::{DowngradeUpdate, InstallUpdate, UpdateState},
@@ -66,6 +66,11 @@ pub enum ClientError {
         client: ProtocolVersion,
         server: ProtocolVersion,
     },
+    #[error("this task requires IPC {required} or later, wispd speaks {server}")]
+    UnsupportedTask {
+        required: ProtocolVersion,
+        server: ProtocolVersion,
+    },
     #[error("handshake with wispd failed: {0}")]
     Handshake(String),
     #[error(transparent)]
@@ -92,7 +97,9 @@ impl HasErrorCode for ClientError {
                 ErrorCode::IpcUnavailable
             }
             Self::Untrusted { .. } => ErrorCode::PermissionDenied,
-            Self::VersionMismatch { .. } => ErrorCode::IpcVersionMismatch,
+            Self::VersionMismatch { .. } | Self::UnsupportedTask { .. } => {
+                ErrorCode::IpcVersionMismatch
+            }
             Self::Handshake(_) | Self::UnexpectedReply { .. } | Self::InvalidResponse(_) => {
                 ErrorCode::IpcProtocol
             }
@@ -256,6 +263,19 @@ impl Client {
         &self.server
     }
 
+    /// Check a whole group before submitting any of its jobs.
+    pub fn check_fast_task(
+        &self,
+        request: &wisp_agent_proto::task::TaskRequest,
+    ) -> Result<(), ClientError> {
+        let server = self.server.protocol_version;
+        let required = fast_task_version(request);
+        if server < required {
+            return Err(ClientError::UnsupportedTask { required, server });
+        }
+        Ok(())
+    }
+
     pub async fn request(&self, method: Method) -> Result<Reply, ClientError> {
         let after = default_timeout(&method);
         self.request_with_timeout(method, after).await
@@ -266,6 +286,9 @@ impl Client {
         method: Method,
         after: Duration,
     ) -> Result<Reply, ClientError> {
+        if let Method::FastTask(request) = &method {
+            self.check_fast_task(request)?;
+        }
         let name = method.name();
         let id = self.shared.next_id();
         let frame = codec::encode(&ClientMessage::Request { id, method })?;
@@ -471,7 +494,7 @@ impl Drop for Client {
 fn default_timeout(method: &Method) -> Duration {
     match method {
         Method::StartEngine | Method::StopEngine | Method::RestartEngine => ENGINE_REQUEST_TIMEOUT,
-        Method::DiskUsage => ENGINE_REQUEST_TIMEOUT,
+        Method::DiskUsage | Method::FastTask(_) => ENGINE_REQUEST_TIMEOUT,
         Method::DiskTrim
         | Method::DiskCompact(_)
         | Method::ResetEngine(_)

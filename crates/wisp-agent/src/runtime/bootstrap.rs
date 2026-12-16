@@ -1,7 +1,10 @@
 //! containerd launches a short-lived "start" helper in the bundle directory.
 //! It passes both Go-style flags and (from containerd 2.3) a protobuf on stdin.
 
-use std::{path::PathBuf, str::FromStr};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -39,6 +42,7 @@ impl FromStr for Action {
 #[derive(Debug)]
 pub struct Args {
     pub action: Action,
+    pub crun: bool,
     pub namespace: String,
     pub id: String,
     pub bundle: Option<PathBuf>,
@@ -47,10 +51,20 @@ pub struct Args {
 impl Args {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
         let mut args = args.into_iter();
+        let program = args
+            .next()
+            .ok_or_else(|| Error::invalid("missing runtime program"))?;
+        // The Fast bundle installs the same binary under both names. A
+        // re-exec through /proc/self/exe can lose the name, so the worker
+        // and older launchers can also select crun explicitly.
+        let crun_alias = Path::new(&program)
+            .file_name()
+            .is_some_and(|name| name == "containerd-shim-wisp-crun-v2");
         let mut namespace = String::new();
         let mut id = String::new();
         let mut action = None;
         let mut bundle = None;
+        let mut crun = false;
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -64,6 +78,7 @@ impl Args {
                     value()?;
                 }
                 "-debug" => {}
+                "--crun" if !crun => crun = true,
                 _ if action.is_none() => action = Some(flag.parse()?),
                 _ => return Err(Error::invalid("unexpected runtime argument")),
             }
@@ -75,6 +90,7 @@ impl Args {
         }
         Ok(Self {
             action,
+            crun: crun_alias || crun,
             namespace,
             id,
             bundle,
@@ -82,7 +98,8 @@ impl Args {
     }
 
     pub fn key(&self) -> String {
-        Sha256::digest(format!("{}\0{}", self.namespace, self.id).as_bytes())
+        let prefix = if self.crun { "crun\0" } else { "" };
+        Sha256::digest(format!("{prefix}{}\0{}", self.namespace, self.id).as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
@@ -117,7 +134,56 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Args> {
-        Args::parse(args.iter().map(|arg| arg.to_string()))
+        Args::parse(
+            std::iter::once("containerd-shim-wisp-v2")
+                .chain(args.iter().copied())
+                .map(str::to_owned),
+        )
+    }
+
+    #[test]
+    fn direct_crun_entry_point_matches_the_legacy_launcher_and_worker() {
+        let direct = |program: &str, action: &str| {
+            Args::parse([program, "-namespace", "moby", "-id", "abc", action].map(str::to_owned))
+        };
+        let alias = "/usr/local/bin/containerd-shim-wisp-crun-v2";
+        for action in ["start", "serve", "delete", "--version", "-info"] {
+            let named = direct(alias, action).unwrap();
+            let legacy = parse(&["--crun", "-namespace", "moby", "-id", "abc", action]).unwrap();
+            assert!(named.crun);
+            assert_eq!(named.key(), legacy.key());
+            assert!(direct("containerd-shim-wisp-crun-v2", action).unwrap().crun);
+            assert!(
+                !direct("containerd-shim-wisp-crun-v2.old", action)
+                    .unwrap()
+                    .crun,
+            );
+        }
+        assert!(
+            Args::parse([alias, "--crun", "--version"].map(str::to_owned))
+                .unwrap()
+                .crun,
+        );
+        assert!(Args::parse([alias, "--crun", "--crun", "--version"].map(str::to_owned)).is_err());
+        assert!(
+            Args::parse([alias, "--crun=/tmp/custom", "--version"].map(str::to_owned)).is_err(),
+        );
+    }
+
+    #[test]
+    fn alternate_oci_runtime_is_fixed_for_start_worker_and_recovery() {
+        let original = parse(&["-namespace", "moby", "-id", "abc", "start"]).unwrap();
+        assert!(!original.crun);
+        let mut keys = std::collections::BTreeSet::new();
+        for action in ["start", "serve", "delete"] {
+            let args = parse(&["--crun", "-namespace", "moby", "-id", "abc", action]).unwrap();
+            assert!(args.crun);
+            assert_ne!(args.key(), original.key());
+            keys.insert(args.key());
+        }
+        assert_eq!(keys.len(), 1);
+        assert!(parse(&["--crun", "--crun", "--version"]).is_err());
+        assert!(parse(&["--crun=/tmp/custom", "--version"]).is_err());
     }
 
     #[test]

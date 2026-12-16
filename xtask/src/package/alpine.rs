@@ -1,36 +1,141 @@
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use anyhow::{Context, ensure};
 use flate2::read::GzDecoder;
 
 use super::notices::ApkPackage;
-use crate::{arch::Arch, distro};
+use crate::{
+    arch::Arch,
+    distro,
+    download::{sha256_file, sha256_reader},
+    util::workspace_root,
+};
 
 const APK_DB: &str = "lib/apk/db/installed";
 const AGENT: &str = "usr/local/bin/wisp-agent";
 const RUNTIME: &str = "usr/local/bin/containerd-shim-wisp-v2";
+const CRUN_SHIM: &str = "usr/local/bin/containerd-shim-wisp-crun-v2";
+const LAUNCHER: &[u8] =
+    include_bytes!("../../../distro/rootfs/usr/local/bin/containerd-shim-wisp-crun-v2");
+const CRUN: &str = "usr/local/bin/crun";
+const SLIRP: &str = "usr/local/bin/slirp4netns";
+const FAST_NFT: &str = "usr/local/libexec/wisp-fast/nft";
 const MAX_MEMBER_BYTES: u64 = 32 * 1024 * 1024;
 
-/// A prebuilt distro can bypass build-distro. Verify both bundled executables
+#[derive(Debug)]
+pub struct Contents {
+    pub packages: Vec<ApkPackage>,
+    pub has_egress: bool,
+    binaries: BTreeMap<&'static str, String>,
+}
+
+impl Contents {
+    fn check_standard(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.binaries.contains_key(FAST_NFT),
+            "{FAST_NFT} must only be packaged in the offline Fast bundle with --with-fast",
+        );
+        Ok(())
+    }
+
+    fn check_offline_inventory(&self, fast: &Self) -> anyhow::Result<()> {
+        self.check_standard()?;
+        ensure!(
+            !self.has_egress && !fast.has_egress,
+            "--with-fast requires the standard and offline Fast builds without slirp4netns",
+        );
+        ensure!(
+            fast.binaries.contains_key(FAST_NFT),
+            "--with-fast requires {FAST_NFT} in the Fast guest",
+        );
+        ensure!(
+            self.packages == fast.packages,
+            "the Fast APK inventory differs from the standard distro's third-party notices",
+        );
+        Ok(())
+    }
+
+    pub(super) fn check_guest_build(&self, dir: &Path) -> anyhow::Result<()> {
+        for member in [AGENT, RUNTIME] {
+            let path = dir.join(
+                Path::new(member)
+                    .file_name()
+                    .context("missing binary name")?,
+            );
+            ensure!(
+                self.binaries[member] == sha256_file(&path)?,
+                "{member} differs from {}",
+                path.display(),
+            );
+        }
+        if let Some(digest) = self.binaries.get(FAST_NFT) {
+            let path = dir.join("wisp-fast-nft");
+            ensure!(
+                *digest == sha256_file(&path)?,
+                "{FAST_NFT} differs from {}",
+                path.display(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A prebuilt distro can bypass build-distro. Verify the bundled executables
 /// and read the package list from the actual archive in one pass.
-pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<ApkPackage>> {
+pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Contents> {
+    let standard = pinned_tarball(tarball, arch)?;
+    standard.check_standard()?;
+    Ok(standard)
+}
+
+pub(super) fn fast_packages_in_tarball(
+    tarball: &Path,
+    standard: &Contents,
+) -> anyhow::Result<Contents> {
+    let fast = pinned_tarball(tarball, Arch::X64)?;
+    standard.check_offline_inventory(&fast)?;
+    Ok(fast)
+}
+
+fn pinned_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Contents> {
+    let pins = distro::versions::Versions::for_arch(&workspace_root(), arch)?;
+    inspect_tarball(
+        tarball,
+        arch,
+        &pins.crun.binary.sha256,
+        &pins.slirp4netns.binary.sha256,
+    )
+}
+
+fn inspect_tarball(
+    tarball: &Path,
+    arch: Arch,
+    crun_pin: &str,
+    slirp_pin: &str,
+) -> anyhow::Result<Contents> {
     let file = File::open(tarball).with_context(|| format!("cannot open {}", tarball.display()))?;
     let mut archive = tar::Archive::new(GzDecoder::new(file));
     let entries = archive
         .entries()
         .with_context(|| format!("cannot read {}", tarball.display()))?;
     let mut packages = None;
-    let mut binaries = BTreeSet::new();
+    let mut binaries = BTreeMap::new();
+    let mut legacy_launcher = false;
     for entry in entries {
         let mut entry = entry.with_context(|| format!("cannot read {}", tarball.display()))?;
         let path = entry.path_bytes();
         let Ok(path) = std::str::from_utf8(&path) else {
             continue;
         };
-        let member = match path.trim_start_matches("./") {
+        // Match the Fast bundle reader's handling of leading dots and slashes.
+        let member = match path.trim_start_matches("./").trim_matches('/') {
             APK_DB => APK_DB,
             AGENT => AGENT,
             RUNTIME => RUNTIME,
+            CRUN_SHIM => CRUN_SHIM,
+            CRUN => CRUN,
+            SLIRP => SLIRP,
+            FAST_NFT => FAST_NFT,
             _ => continue,
         };
         ensure!(
@@ -46,13 +151,45 @@ pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<Apk
             .read_exact(&mut bytes)
             .with_context(|| format!("cannot read {member}"))?;
         if member != APK_DB {
-            ensure!(binaries.insert(member), "duplicate {member}");
+            let (_, actual) = sha256_reader(bytes.as_slice())?;
+            ensure!(
+                binaries.insert(member, actual.clone()).is_none(),
+                "duplicate {member}",
+            );
             ensure!(
                 entry.header().mode()? & 0o111 != 0,
                 "{member} is not executable",
             );
+            if member == CRUN_SHIM && bytes == LAUNCHER {
+                legacy_launcher = true;
+                continue;
+            }
+            if member == FAST_NFT {
+                ensure!(
+                    arch == Arch::X64
+                        && entry.header().mode()? == 0o755
+                        && entry.header().uid()? == 0
+                        && entry.header().gid()? == 0,
+                    "{member} requires x64 and a root-owned 0755 executable",
+                );
+                // This helper uses musl's dynamic loader to open Alpine's libnftables.
+                distro::check_fast_nft(&bytes).with_context(|| format!("invalid {member}"))?;
+                continue;
+            }
             distro::check_agent(arch, &bytes)
                 .with_context(|| format!("invalid {member} for {}", arch.label()))?;
+            let expected = match member {
+                CRUN => Some(crun_pin),
+                SLIRP => Some(slirp_pin),
+                _ => None,
+            };
+            if let Some(expected) = expected {
+                ensure!(
+                    actual == expected,
+                    "{member} differs from its {} SHA256 pin",
+                    arch.label(),
+                );
+            }
             continue;
         }
         ensure!(packages.is_none(), "duplicate {APK_DB}");
@@ -70,14 +207,28 @@ pub fn packages_in_tarball(tarball: &Path, arch: Arch) -> anyhow::Result<Vec<Apk
         );
         packages = Some(parse_installed(text));
     }
-    for binary in [AGENT, RUNTIME] {
+    for binary in [AGENT, RUNTIME, CRUN, CRUN_SHIM] {
         ensure!(
-            binaries.contains(binary),
+            binaries.contains_key(binary),
             "{} has no {binary}",
             tarball.display(),
         );
     }
-    packages.with_context(|| format!("{} has no {APK_DB}", tarball.display()))
+    // setup.sh installs the same ELF under both names for argv[0] dispatch,
+    // or the pinned shell launcher for an older prebuilt shim.
+    ensure!(
+        legacy_launcher || binaries[CRUN_SHIM] == binaries[RUNTIME],
+        "{CRUN_SHIM} differs from {RUNTIME}",
+    );
+    ensure!(
+        !(binaries.contains_key(FAST_NFT) && binaries.contains_key(SLIRP)),
+        "{FAST_NFT} is restricted to the offline Fast profile",
+    );
+    Ok(Contents {
+        packages: packages.with_context(|| format!("{} has no {APK_DB}", tarball.display()))?,
+        has_egress: binaries.contains_key(SLIRP),
+        binaries,
+    })
 }
 
 /// Parses apk's `installed` database: blank-line separated records of `X:value` lines.
@@ -161,7 +312,31 @@ mod tests {
         (RUNTIME, tar::EntryType::Regular, 0o755, bytes)
     }
 
-    fn check(arch: Arch, members: &[Member<'_>]) -> anyhow::Result<Vec<ApkPackage>> {
+    fn crun(bytes: &[u8]) -> Member<'_> {
+        (CRUN, tar::EntryType::Regular, 0o755, bytes)
+    }
+
+    fn fast_nft(bytes: &[u8]) -> Member<'_> {
+        (FAST_NFT, tar::EntryType::Regular, 0o755, bytes)
+    }
+
+    fn check(arch: Arch, members: &[Member<'_>]) -> anyhow::Result<Contents> {
+        let launcher = (CRUN_SHIM, tar::EntryType::Regular, 0o755, LAUNCHER);
+        let mut members = members.to_vec();
+        members.push(launcher);
+        inspect(arch, &members)
+    }
+
+    fn inspect(arch: Arch, members: &[Member<'_>]) -> anyhow::Result<Contents> {
+        inspect_with_owner(arch, members, 0, 0)
+    }
+
+    fn inspect_with_owner(
+        arch: Arch,
+        members: &[Member<'_>],
+        uid: u64,
+        gid: u64,
+    ) -> anyhow::Result<Contents> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("distro.tar.gz");
         let file = File::create(&path).unwrap();
@@ -176,11 +351,14 @@ mod tests {
             header.set_entry_type(kind);
             header.set_size(body.len() as u64);
             header.set_mode(mode);
+            header.set_uid(uid);
+            header.set_gid(gid);
             header.set_cksum();
             builder.append(&header, body).unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap();
-        packages_in_tarball(&path, arch)
+        let (_, expected) = sha256_reader(distro::agent_fixture(arch).as_slice()).unwrap();
+        inspect_tarball(&path, arch, &expected, &expected)
     }
 
     #[test]
@@ -193,13 +371,15 @@ mod tests {
             let wrong = distro::agent_fixture(other);
             for agent_first in [false, true] {
                 let check_pair = |db: Member<'_>, bytes: &[u8]| {
-                    let mut members = [db, agent(bytes), runtime(&valid)];
+                    let mut members = [db, agent(bytes), runtime(&valid), crun(&valid)];
                     if agent_first {
                         members.reverse();
                     }
                     check(arch, &members)
                 };
-                let packages = check_pair(db, &valid).unwrap();
+                let contents = check_pair(db, &valid).unwrap();
+                assert!(!contents.has_egress);
+                let packages = contents.packages;
                 assert_eq!(packages.len(), 1);
                 assert_eq!(packages[0].name, "tini");
                 let err = check_pair(db, &wrong).unwrap_err();
@@ -239,7 +419,7 @@ mod tests {
         let valid = agent(&elf);
         let mut dotted = valid;
         dotted.0 = "./usr/local/bin/wisp-agent";
-        assert!(check(arch, &[dotted, ARM_DB, runtime(&elf)]).is_ok());
+        assert!(check(arch, &[dotted, ARM_DB, runtime(&elf), crun(&elf)]).is_ok());
         for invalid in [
             agent(b"not an ELF"),
             agent(&elf[..elf.len() - 1]),
@@ -253,7 +433,7 @@ mod tests {
         assert!(missing.to_string().contains(AGENT));
         let duplicate = check(arch, &[valid, ARM_DB, dotted]).unwrap_err();
         assert!(duplicate.to_string().contains("duplicate"));
-        let missing_db = check(arch, &[valid, runtime(&elf)]).unwrap_err();
+        let missing_db = check(arch, &[valid, runtime(&elf), crun(&elf)]).unwrap_err();
         assert!(missing_db.to_string().contains(APK_DB));
         let duplicate_db = check(arch, &[ARM_DB, valid, ARM_DB]).unwrap_err();
         assert!(duplicate_db.to_string().contains("duplicate"));
@@ -267,7 +447,7 @@ mod tests {
         let valid = runtime(&elf);
         let mut dotted = valid;
         dotted.0 = "./usr/local/bin/containerd-shim-wisp-v2";
-        assert!(check(arch, &[dotted, agent(&elf), X64_DB]).is_ok());
+        assert!(check(arch, &[dotted, agent(&elf), X64_DB, crun(&elf)]).is_ok());
         for invalid in [
             runtime(&wrong),
             runtime(b"not an ELF"),
@@ -280,6 +460,182 @@ mod tests {
         let missing = check(arch, &[X64_DB, agent(&elf)]).unwrap_err();
         assert!(missing.to_string().contains(RUNTIME));
         let duplicate = check(arch, &[agent(&elf), valid, X64_DB, dotted]).unwrap_err();
+        assert!(duplicate.to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn optional_egress_must_match_its_architecture_and_pin() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let base = [agent(&elf), X64_DB, runtime(&elf), crun(&elf)];
+        let slirp = (SLIRP, tar::EntryType::Regular, 0o755, elf.as_slice());
+        let mut members = base.to_vec();
+        members.push(slirp);
+        assert!(check(arch, &members).unwrap().has_egress);
+        members.push(slirp);
+        let duplicate = check(arch, &members).unwrap_err();
+        assert!(duplicate.to_string().contains("duplicate"));
+        let mut tampered = elf.clone();
+        tampered.push(0);
+        let wrong = distro::agent_fixture(Arch::Arm64);
+        for invalid in [
+            (SLIRP, tar::EntryType::Regular, 0o755, wrong.as_slice()),
+            (SLIRP, tar::EntryType::Regular, 0o755, tampered.as_slice()),
+            (SLIRP, tar::EntryType::Regular, 0o644, elf.as_slice()),
+            (SLIRP, tar::EntryType::Symlink, 0o777, &[][..]),
+        ] {
+            let mut members = base.to_vec();
+            members.push(invalid);
+            let err = check(arch, &members).unwrap_err();
+            assert!(err.to_string().contains(SLIRP), "{err}");
+        }
+    }
+
+    #[test]
+    fn fast_nft_requires_a_unique_root_owned_x64_dynamic_executable() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let helper = distro::fast_nft_fixture();
+        let valid = fast_nft(&helper);
+        let mut dotted = valid;
+        dotted.0 = "./usr/local/libexec/wisp-fast/nft";
+        let base = [agent(&elf), X64_DB, runtime(&elf), crun(&elf)];
+        let mut members = base.to_vec();
+        members.push(dotted);
+        check(arch, &members).unwrap();
+        for invalid in [
+            fast_nft(&elf),
+            (FAST_NFT, tar::EntryType::Regular, 0o644, helper.as_slice()),
+            (FAST_NFT, tar::EntryType::Regular, 0o777, helper.as_slice()),
+            (FAST_NFT, tar::EntryType::Symlink, 0o777, &[][..]),
+        ] {
+            let err = check(arch, &[invalid]).unwrap_err();
+            assert!(err.to_string().contains(FAST_NFT), "{err}");
+        }
+        let err = check(Arch::Arm64, &[valid]).unwrap_err();
+        assert!(err.to_string().contains(FAST_NFT), "{err}");
+        for (uid, gid) in [(1, 0), (0, 1)] {
+            let err = inspect_with_owner(arch, &[valid], uid, gid).unwrap_err();
+            assert!(err.to_string().contains(FAST_NFT), "{err}");
+        }
+        members.push(valid);
+        let err = check(arch, &members).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+        let mut absolute = valid;
+        absolute.0 = "/usr/local/libexec/wisp-fast/nft";
+        let err = check(arch, &[valid, absolute]).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+        // The helper's dynamic ELF exception does not extend to the agent.
+        let err = check(arch, &[agent(&helper)]).unwrap_err();
+        assert!(err.to_string().contains(AGENT), "{err}");
+    }
+
+    #[test]
+    fn offline_fast_requires_the_same_apk_notices_and_no_egress_helper() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let helper = distro::fast_nft_fixture();
+        let base = [agent(&elf), X64_DB, runtime(&elf), crun(&elf)];
+        let standard = check(arch, &base).unwrap();
+        let mut members = base.to_vec();
+        members.push(fast_nft(&helper));
+        let mut fast = check(arch, &members).unwrap();
+        standard.check_standard().unwrap();
+        assert!(fast.check_standard().is_err());
+        standard.check_offline_inventory(&fast).unwrap();
+        assert!(standard.check_offline_inventory(&standard).is_err());
+        assert!(fast.check_offline_inventory(&fast).is_err());
+        let mut members = base.to_vec();
+        members.push((SLIRP, tar::EntryType::Regular, 0o755, &elf));
+        let egress = check(arch, &members).unwrap();
+        assert!(standard.check_offline_inventory(&egress).is_err());
+        assert!(egress.check_offline_inventory(&fast).is_err());
+        members.push(fast_nft(&helper));
+        let err = check(arch, &members).unwrap_err();
+        assert!(err.to_string().contains(FAST_NFT), "{err}");
+        fast.packages[0].license = "different".to_owned();
+        assert!(standard.check_offline_inventory(&fast).is_err());
+    }
+
+    #[test]
+    fn guest_binaries_must_match_the_selected_local_profile() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let helper = distro::fast_nft_fixture();
+        let mut members = vec![agent(&elf), X64_DB, runtime(&elf), crun(&elf)];
+        let contents = check(arch, &members).unwrap();
+        members.push(fast_nft(&helper));
+        let fast = check(arch, &members).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path();
+        let agent = build.join("wisp-agent");
+        let shim = build.join("containerd-shim-wisp-v2");
+        std::fs::write(&agent, &elf).unwrap();
+        assert!(contents.check_guest_build(build).is_err());
+        std::fs::write(&shim, &elf).unwrap();
+        contents.check_guest_build(build).unwrap();
+        let nft = build.join("wisp-fast-nft");
+        assert!(fast.check_guest_build(build).is_err());
+        std::fs::write(&nft, &helper).unwrap();
+        fast.check_guest_build(build).unwrap();
+        std::fs::write(&nft, "other profile").unwrap();
+        assert!(fast.check_guest_build(build).is_err());
+        for path in [agent, shim] {
+            std::fs::write(&path, "other profile").unwrap();
+            assert!(contents.check_guest_build(build).is_err());
+            std::fs::write(&path, &elf).unwrap();
+        }
+    }
+
+    #[test]
+    fn crun_alias_must_be_the_pinned_launcher_or_the_same_native_shim() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let mut other = elf.clone();
+        other.push(1);
+        for (alias, valid) in [
+            (LAUNCHER, true),
+            (elf.as_slice(), true),
+            (other.as_slice(), false),
+            (&b"#!/bin/false\n"[..], false),
+        ] {
+            let shim = (CRUN_SHIM, tar::EntryType::Regular, 0o755, alias);
+            let mut members = [agent(&elf), X64_DB, runtime(&elf), crun(&elf), shim];
+            for _ in 0..2 {
+                let result = inspect(arch, &members);
+                assert_eq!(result.is_ok(), valid, "{result:?}");
+                members.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn prebuilt_distro_requires_the_pinned_crun_binary() {
+        let arch = Arch::X64;
+        let elf = distro::agent_fixture(arch);
+        let wrong = distro::agent_fixture(Arch::Arm64);
+        let mut tampered = elf.clone();
+        tampered.push(0);
+        let base = [agent(&elf), X64_DB, runtime(&elf)];
+        let missing = check(arch, &base).unwrap_err();
+        assert!(missing.to_string().contains(CRUN));
+        for invalid in [
+            crun(&wrong),
+            crun(&tampered),
+            (CRUN, tar::EntryType::Regular, 0o644, elf.as_slice()),
+            (CRUN, tar::EntryType::Symlink, 0o777, &[][..]),
+        ] {
+            let mut members = base.to_vec();
+            members.push(invalid);
+            let err = check(arch, &members).unwrap_err();
+            assert!(err.to_string().contains(CRUN), "{err}");
+        }
+        let mut members = base.to_vec();
+        members.push(crun(&elf));
+        let mut alias = crun(&elf);
+        alias.0 = "./usr/local/bin/crun";
+        members.push(alias);
+        let duplicate = check(arch, &members).unwrap_err();
         assert!(duplicate.to_string().contains("duplicate"));
     }
 }

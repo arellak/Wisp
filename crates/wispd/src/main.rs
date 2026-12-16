@@ -168,12 +168,35 @@ struct Args {
     /// Serve the Docker API on \\.\pipe\<name> instead of wisp_engine
     #[arg(long, env = "WISP_DOCKER_PIPE", hide = true)]
     docker_pipe: Option<String>,
+    /// Require the new daemon and a matching set of private profile endpoints.
+    #[arg(long, hide = true)]
+    fast_profile: bool,
+    /// Require a matching disposable profile when launched by its CLI.
+    #[arg(long, hide = true, requires = "fast_profile")]
+    fast_ephemeral: bool,
+    /// Require support for a preformatted disk before installing an engine.
+    #[arg(
+        long,
+        hide = true,
+        requires = "fast_profile",
+        conflicts_with = "fast_ephemeral"
+    )]
+    fast_disk: bool,
     /// Carry out an update plan: run msiexec, then start the installed wispd (GH-60)
     #[arg(long, value_name = "PLAN", hide = true, conflicts_with_all = ["show", "background"])]
     apply_update: Option<PathBuf>,
 }
 
 impl Args {
+    fn isolated(&self) -> bool {
+        wisp_ipc::isolated_task_profile(
+            self.distro.as_deref().unwrap_or_default(),
+            self.endpoint.as_deref(),
+            self.docker_pipe.as_deref().unwrap_or_default(),
+            std::env::var_os("WISP_HOME").is_some_and(|home| !home.is_empty()),
+        )
+    }
+
     /// What a wisp-gui started by this wispd needs to talk to the same instance (GH-194).
     fn instance(&self) -> wisp_ipc::InstanceArgs {
         wisp_ipc::InstanceArgs {
@@ -212,7 +235,26 @@ fn a_started_gui_gets_the_instance_of_wispd() {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    let fast = args
+        .distro
+        .as_deref()
+        .is_some_and(|name| DistroName::new(name).is_ok_and(|distro| distro.is_fast()));
+    anyhow::ensure!(
+        (!fast && !args.fast_profile) || (args.fast_profile && args.isolated()),
+        "the fast daemon requires its private home, distro, control endpoint and Docker pipe",
+    );
     let paths = Paths::from_env()?;
+    if args.fast_profile {
+        anyhow::ensure!(
+            args.fast_ephemeral == (wisp_core::paths::fast_ephemeral_mib()? != 0)
+                && args.fast_disk == wisp_core::paths::fast_disk(),
+            "use the matching Fast client and storage setting",
+        );
+        paths.fast_home(
+            args.distro.as_deref().unwrap_or_default(),
+            std::env::var("WISP_FAST_EGRESS").ok().as_deref() == Some("1"),
+        )?;
+    }
     let _ = wisp_platform::working_dir::leave_exe_dir();
     paths
         .ensure()
@@ -388,6 +430,14 @@ fn backend_config(paths: &Paths, args: &Args) -> anyhow::Result<WslBackendConfig
         None => DistroName::default(),
     };
     let mut config = WslBackendConfig::new(distro, paths)?;
+    if args.fast_profile {
+        let mib = wisp_core::paths::fast_ephemeral_mib()?;
+        if mib != 0 {
+            config
+                .agent_args
+                .extend(["--fast-ephemeral-mib".to_owned(), mib.to_string()]);
+        }
+    }
     if let Some(bundle) = &args.distro_bundle {
         config.bundle = std::path::absolute(bundle)?;
     }
@@ -421,12 +471,19 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let config = Arc::new(watch::Sender::new(loaded.config));
     let login_entry =
         autostart::for_current_exe(args).map(|entry| autostart::follow(entry, config.subscribe()));
-    let connector = CarrierConnector::with_source({
-        let config = config.subscribe();
-        move || AgentSettings::from_config(&config.borrow())
-    });
     let backend_config = backend_config(paths, args)?;
     let distro = backend_config.distro.clone();
+    let connector = CarrierConnector::with_source({
+        let config = config.subscribe();
+        let isolated_network = distro.is_fast();
+        move || {
+            let mut settings = AgentSettings::from_config(&config.borrow());
+            if isolated_network {
+                settings.host_gateway = false;
+            }
+            settings
+        }
+    });
     let backend = WslBackend::new(backend_config, connector);
     let disk = Arc::new(backend.disk());
     let engine = Arc::new(Supervisor::new(backend, timeouts));
@@ -472,9 +529,12 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     });
     let lazy_starts = upstream.starts();
     let slow_start = upstream.slow_start();
+    // The WSL helpers run outside the private Docker network. Forwarding to
+    // their loopback could connect to a different engine or distro.
+    let shared_network = !distro.is_fast();
     let host_names = HostNamesRewriter::new({
         let config = config.subscribe();
-        move || config.borrow().docker.inject_host_docker_internal
+        move || shared_network && config.borrow().docker.inject_host_docker_internal
     })
     .with_gateway({
         let engine = engine.clone();
@@ -508,18 +568,22 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             .with_wsl_client_rewriter(Arc::new(RewriterChain::new(wsl_rewriters)))
             .with_start_gate(Arc::new(bind_gate)),
     );
-    let udp = tokio::spawn(udp::run(
-        engine.clone(),
-        distro.clone(),
-        config.subscribe(),
-        relay.activity(),
-    ));
-    let domains = tokio::spawn(domains::run(
-        engine.clone(),
-        distro,
-        config.subscribe(),
-        relay.activity(),
-    ));
+    let udp = shared_network.then(|| {
+        tokio::spawn(udp::run(
+            engine.clone(),
+            distro.clone(),
+            config.subscribe(),
+            relay.activity(),
+        ))
+    });
+    let domains = shared_network.then(|| {
+        tokio::spawn(domains::run(
+            engine.clone(),
+            distro,
+            config.subscribe(),
+            relay.activity(),
+        ))
+    });
     let disk = Arc::new(DiskService::new(engine.clone(), disk, relay.activity()));
     let upkeep = spawn_maintenance(disk.clone(), TRIM_INTERVAL);
     let containers = DockerContainers::new(engine.clone());
@@ -559,6 +623,10 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     let idle = tokio::spawn(idle.run());
     let activity = relay.activity();
     let docker = serve_docker(args, relay, &config.borrow());
+    anyhow::ensure!(
+        !args.fast_profile || !docker.is_empty(),
+        "could not bind the private Fast Docker endpoint",
+    );
     let daemon_sync = sync_daemon_settings(engine.clone(), config.subscribe());
     let resource_state = Arc::new(ResourceState::default());
     let resources = tokio::spawn(
@@ -567,7 +635,7 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
             config.subscribe(),
             resource_state.clone(),
             events.clone(),
-            activity,
+            activity.clone(),
         )
         .run(),
     );
@@ -639,6 +707,8 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
     )
     .with_disk(disk)
     .with_metrics(history)
+    .with_activity(activity)
+    .with_fast_tasks(args.fast_profile && args.isolated())
     .with_lazy_starts(lazy_starts)
     .with_updates(Arc::new(updates) as Arc<dyn UpdateApi>);
     let reporter = if normal_instance(args, std::env::var_os("WISP_HOME").is_some()) {
@@ -689,8 +759,9 @@ async fn serve(listener: Listener, paths: &Paths, args: &Args) -> anyhow::Result
         let _ = tray.await;
     }
     mount_root.abort();
-    domains.abort();
-    udp.abort();
+    for helper in [domains, udp].into_iter().flatten() {
+        helper.abort();
+    }
     file_events.abort();
     idle.abort();
     resources.abort();

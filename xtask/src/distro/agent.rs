@@ -10,7 +10,8 @@ use crate::{
     util::{cargo, run_status, workspace_root},
 };
 
-const PROFILE: &str = "release-agent";
+const STANDARD: &str = "release-agent";
+const FAST: &str = "release-agent-fast";
 
 const ELF_HEADER_LEN: usize = 64;
 const ELFCLASS64: u8 = 2;
@@ -25,6 +26,16 @@ const PT_INTERP: u32 = 3;
 const PF_X: u32 = 1;
 
 pub fn check_static(arch: Arch, elf: &[u8]) -> anyhow::Result<()> {
+    check_elf(arch, elf, None)
+}
+
+const MUSL_INTERPRETER: &[u8] = b"/lib/ld-musl-x86_64.so.1\0";
+
+pub(crate) fn check_fast_nft(elf: &[u8]) -> anyhow::Result<()> {
+    check_elf(Arch::X64, elf, Some(MUSL_INTERPRETER))
+}
+
+fn check_elf(arch: Arch, elf: &[u8], interpreter: Option<&[u8]>) -> anyhow::Result<()> {
     ensure!(
         elf.len() >= ELF_HEADER_LEN && elf.starts_with(b"\x7fELF"),
         "not an ELF binary",
@@ -58,12 +69,23 @@ pub fn check_static(arch: Arch, elf: &[u8]) -> anyhow::Result<()> {
         .and_then(|bytes| bytes.get(..entries * PHDR_LEN))
         .context("truncated ELF64 program header table")?;
     let mut executable = false;
+    let mut dynamic = false;
     for header in headers.as_chunks::<PHDR_LEN>().0 {
         let segment = u32::from_le_bytes(field(header, 0)?);
-        ensure!(
-            segment != PT_INTERP,
-            "dynamically linked (has an ELF interpreter); expected a static musl binary",
-        );
+        if segment == PT_INTERP {
+            let expected = interpreter.context(
+                "dynamically linked (has an ELF interpreter); expected a static musl binary",
+            )?;
+            let start = usize::try_from(u64::from_le_bytes(field(header, 8)?))?;
+            let size = usize::try_from(u64::from_le_bytes(field(header, 32)?))?;
+            ensure!(
+                !dynamic
+                    && size == expected.len()
+                    && elf.get(start..).is_some_and(|s| s.starts_with(expected)),
+                "unexpected or repeated ELF interpreter",
+            );
+            dynamic = true;
+        }
         if segment == PT_LOAD {
             let flags = u32::from_le_bytes(field(header, 4)?);
             let start = usize::try_from(u64::from_le_bytes(field(header, 8)?))?;
@@ -76,6 +98,7 @@ pub fn check_static(arch: Arch, elf: &[u8]) -> anyhow::Result<()> {
         }
     }
     ensure!(executable, "no executable ELF load segment");
+    ensure!(dynamic == interpreter.is_some(), "missing musl interpreter");
     Ok(())
 }
 
@@ -87,9 +110,7 @@ fn field<const N: usize>(elf: &[u8], offset: usize) -> anyhow::Result<[u8; N]> {
         .context("the ELF file is truncated")
 }
 
-/// Cross-builds wisp-agent with cargo-zigbuild (ADR-008), with Zig as the linker.
-pub fn cross_build(arch: Arch) -> anyhow::Result<PathBuf> {
-    let target = arch.linux();
+fn configure_zig(build: &mut Command) -> anyhow::Result<()> {
     let zigbuild = cargo()
         .args(["zigbuild", "--help"])
         .stdout(Stdio::null())
@@ -102,19 +123,48 @@ pub fn cross_build(arch: Arch) -> anyhow::Result<PathBuf> {
         );
     }
 
+    if let Some(zig) = zig_from_python() {
+        build.env("CARGO_ZIGBUILD_ZIG_PATH", zig);
+    }
+    Ok(())
+}
+
+fn use_rust_lld(arch: Arch, fast: bool) -> bool {
+    fast && arch == Arch::X64
+}
+
+fn build_command(arch: Arch, fast: bool) -> Command {
     let mut build = cargo();
+    if use_rust_lld(arch, fast) {
+        // GH-310: Zig's per-thread allocation pools retained memory across
+        // short-lived task workers. Use the pinned target's static musl.
+        build.arg("build");
+        build.env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld");
+    } else {
+        build.arg("zigbuild");
+    }
     build.args([
-        "zigbuild",
         "--package",
         "wisp-agent",
         "--bins",
         "--target",
-        target,
+        arch.linux(),
         "--profile",
-        PROFILE,
+        if fast { FAST } else { STANDARD },
     ]);
-    if let Some(zig) = zig_from_python() {
-        build.env("CARGO_ZIGBUILD_ZIG_PATH", zig);
+    if fast {
+        build.args(["--jobs", "2"]);
+    }
+    build
+}
+
+/// Keep the ADR-008 cross-build for standard profiles and ARM64.
+pub fn cross_build(arch: Arch, fast: bool) -> anyhow::Result<PathBuf> {
+    let profile = if fast { FAST } else { STANDARD };
+    let target = arch.linux();
+    let mut build = build_command(arch, fast);
+    if !use_rust_lld(arch, fast) {
+        configure_zig(&mut build)?;
     }
     if !run_status(build)? {
         bail!("cross-building wisp-agent for {target} failed");
@@ -123,9 +173,9 @@ pub fn cross_build(arch: Arch) -> anyhow::Result<PathBuf> {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root().join("target"));
-    let binary = target_dir.join(target).join(PROFILE).join("wisp-agent");
+    let binary = target_dir.join(target).join(profile).join("wisp-agent");
     if !binary.is_file() {
-        bail!("cargo zigbuild did not produce {}", binary.display());
+        bail!("the agent build did not produce {}", binary.display());
     }
     check_static(arch, &std::fs::read(&binary)?)?;
     Ok(binary)
@@ -166,12 +216,59 @@ pub(super) mod tests {
 
     const PHDR_OFFSET: usize = ELF_HEADER_LEN;
 
+    #[test]
+    fn only_x64_fast_cross_builds_select_the_bundled_linker() {
+        use std::ffi::OsStr;
+
+        for (arch, fast, command, linker) in [
+            (Arch::X64, true, "build", Some("rust-lld")),
+            (Arch::X64, false, "zigbuild", None),
+            (Arch::Arm64, true, "zigbuild", None),
+            (Arch::Arm64, false, "zigbuild", None),
+        ] {
+            let build = build_command(arch, fast);
+            let args = build.get_args().collect::<Vec<_>>();
+            assert_eq!(args[0], command);
+            assert!(args.windows(2).any(|p| p == ["--target", arch.linux()]));
+            assert_eq!(args.windows(2).any(|p| p == ["--jobs", "2"]), fast);
+            let selected = build.get_envs().find_map(|(name, value)| {
+                (name == "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER")
+                    .then_some(value)
+                    .flatten()
+            });
+            assert_eq!(selected, linker.map(OsStr::new));
+        }
+    }
+
     pub(crate) fn agent_fixture(arch: Arch) -> Vec<u8> {
         let machine = match arch {
             Arch::X64 => EM_X86_64,
             Arch::Arm64 => EM_AARCH64,
         };
         elf(ELFCLASS64, machine, &[PT_LOAD])
+    }
+
+    pub(crate) fn fast_nft_fixture() -> Vec<u8> {
+        let mut bytes = elf(ELFCLASS64, EM_X86_64, &[PT_INTERP, PT_LOAD]);
+        let offset = bytes.len() as u64;
+        bytes.extend_from_slice(MUSL_INTERPRETER);
+        let at = PHDR_OFFSET;
+        bytes[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
+        bytes[at + 32..at + 40].copy_from_slice(&(MUSL_INTERPRETER.len() as u64).to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_the_fast_firewall_helper_accepts_the_guest_musl_interpreter() {
+        let mut helper = fast_nft_fixture();
+        check_fast_nft(&helper).unwrap();
+        assert!(check_static(Arch::X64, &helper).is_err());
+        assert!(check_fast_nft(&agent_fixture(Arch::X64)).is_err());
+        let last = helper.len() - 1;
+        helper[last] = b'x';
+        assert!(check_fast_nft(&helper).is_err());
+        helper.truncate(last);
+        assert!(check_fast_nft(&helper).is_err());
     }
 
     fn elf(class: u8, machine: u16, program_headers: &[u32]) -> Vec<u8> {
@@ -225,7 +322,7 @@ pub(super) mod tests {
     #[test]
     #[ignore = "requires cargo-zigbuild, Zig and the aarch64-unknown-linux-musl target"]
     fn arm64_agent_binary() {
-        let path = cross_build(Arch::Arm64).unwrap();
+        let path = cross_build(Arch::Arm64, false).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert!(check_static(Arch::X64, &bytes).is_err());
         println!(

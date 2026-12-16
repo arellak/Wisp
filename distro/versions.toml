@@ -2,7 +2,7 @@
 # Bump `distro.version` whenever any pin below changes. See distro/README.md.
 
 [distro]
-version = "0.2.0"
+version = "0.3.0"
 
 [alpine]
 version = "3.25.0"
@@ -25,6 +25,16 @@ binaries = [
     "dockerd",
     "runc",
 ]
+
+# Static OCI binary, separate from the Moby bundle. Wisp uses cgroupfs.
+[crun]
+version = "1.31"
+binary = { url = "https://github.com/containers/crun/releases/download/1.31/crun-1.31-linux-amd64-disable-systemd", sha256 = "44d493d4b00914ea2f153631ad825c7653aacfa09c373c50dfe08c61258ede9d" }
+
+# Included only by build-distro --fast-egress. Upstream's static release assets.
+[slirp4netns]
+version = "1.3.8"
+binary = { url = "https://github.com/rootless-containers/slirp4netns/releases/download/v1.3.8/slirp4netns-x86_64", sha256 = "ceb1be636223078d3f7bac59ac65dc316b4d8b04291ba2781553c52b8199309a" }
 
 # Requested with `apk add name=version`. `iptables` ships ip6tables and defaults to the nft backend.
 # `nftables` provides `nft` for dockerd's nftables firewall backend, Wisp's default (GH-36).

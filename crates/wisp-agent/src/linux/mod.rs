@@ -1,7 +1,9 @@
 pub mod bridge;
 mod disk;
 mod docker;
+mod egress;
 mod env;
+mod fast;
 mod launcher;
 mod mounts;
 mod oom;

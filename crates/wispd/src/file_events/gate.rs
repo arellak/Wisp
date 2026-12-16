@@ -3,8 +3,8 @@
 //! pinned yet and miss their changes (GH-74 TC-74-3).
 //!
 //! Only starts of containers with bind sources on Windows drives wait, and only while the bridge
-//! runs. The relay asks before every start; the answer comes from the last container listing,
-//! so other starts pass at once. A container created through the relay since that listing is
+//! runs. The relay asks before every start; the answer comes from the last container listing
+//! or a targeted inspection. A container created through the relay since that listing is
 //! unknown: it waits only if a create with drive binds went through shortly before.
 
 use std::{
@@ -23,7 +23,7 @@ use wisp_engine::{
 };
 use wisp_platform::wsl::SharedHostPaths;
 
-use super::sources::windows_path;
+use super::sources::{is_full_id, windows_path};
 
 /// A start of an unknown container waits only this long after a create with drive binds.
 const CREATE_WINDOW: Duration = Duration::from_secs(30);
@@ -49,10 +49,12 @@ struct GateState {
     drive_create: Option<Instant>,
 }
 
-/// What the last listing said, and what the agent has pinned.
+/// What the last listing and subsequent inspections said, and what the agent has pinned.
 #[derive(Default)]
 pub struct Known {
     sources: HashMap<String, Vec<String>>,
+    /// Full IDs only. An inspection cannot establish which names or prefixes are unique.
+    inspected: HashMap<String, Vec<String>>,
     names: HashMap<String, String>,
     pinned: BTreeSet<String>,
 }
@@ -60,27 +62,36 @@ pub struct Known {
 impl Known {
     /// Docker's order: full ID, then name, then a unique ID prefix.
     pub fn resolve(&self, container: &str) -> Option<&str> {
-        if let Some((id, _)) = self.sources.get_key_value(container) {
+        if let Some((id, _)) = self
+            .sources
+            .get_key_value(container)
+            .or_else(|| self.inspected.get_key_value(container))
+        {
             return Some(id);
         }
         if let Some(id) = self.names.get(container.trim_start_matches('/')) {
             return Some(id);
+        }
+        if is_full_id(container) || self.inspected.keys().any(|id| id.starts_with(container)) {
+            return None;
         }
         let mut matches = self.sources.keys().filter(|id| id.starts_with(container));
         let id = matches.next()?;
         matches.next().is_none().then_some(id.as_str())
     }
 
-    pub fn sources(&self, id: &str) -> &[String] {
-        self.sources.get(id).map_or(&[], Vec::as_slice)
+    fn by_id(&self, id: &str) -> Option<&[String]> {
+        self.sources
+            .get(id)
+            .or_else(|| self.inspected.get(id))
+            .map(Vec::as_slice)
     }
 
     fn is_pinned(&self, source: &str) -> bool {
-        self.pinned.iter().any(|root| {
-            source
-                .strip_prefix(root.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        })
+        self.pinned.contains(source)
+            || source
+                .match_indices('/')
+                .any(|(i, _)| self.pinned.contains(&source[..i]))
     }
 
     fn decide(
@@ -91,7 +102,7 @@ impl Known {
     ) -> Decision {
         match self.resolve(&start.container) {
             Some(id) => {
-                let sources = self.sources(id);
+                let sources = self.by_id(id).unwrap_or_default();
                 if sources.is_empty() {
                     Decision::Pass
                 } else if start.restart {
@@ -139,12 +150,8 @@ impl BindGate {
 
     /// Records one listing: each container's ID, names and drive bind sources.
     pub fn listed(&self, containers: impl IntoIterator<Item = (String, Vec<String>, Vec<String>)>) {
-        let mut state = self.lock();
-        let pinned = std::mem::take(&mut state.known.pinned);
-        let mut known = Known {
-            pinned,
-            ..Known::default()
-        };
+        // Build and retire snapshots outside the lock taken on every relay start.
+        let mut known = Known::default();
         for (id, names, sources) in containers {
             for name in names {
                 known
@@ -153,11 +160,24 @@ impl BindGate {
             }
             known.sources.insert(id, sources);
         }
-        state.known = known;
+        let mut state = self.lock();
+        known.pinned = std::mem::take(&mut state.known.pinned);
+        std::mem::swap(&mut state.known, &mut known);
     }
 
     pub fn pinned(&self, roots: impl IntoIterator<Item = String>) {
-        self.lock().known.pinned = roots.into_iter().collect();
+        let pinned = roots.into_iter().collect();
+        self.lock().known.pinned = pinned;
+    }
+
+    /// Bind sources are immutable for a container ID. Names and prefixes can change
+    /// between the start request and the bridge servicing it, so never resolve them here.
+    pub fn known_sources(&self, id: &str) -> Option<Vec<String>> {
+        self.lock().known.by_id(id).map(<[String]>::to_vec)
+    }
+
+    pub fn inspected(&self, id: &str, sources: Vec<String>) {
+        self.lock().known.inspected.insert(id.to_owned(), sources);
     }
 
     /// Resolves a held container against the last listing.
@@ -290,6 +310,28 @@ mod tests {
         assert_eq!(known.resolve("bb"), Some("bbb333"));
         assert_eq!(known.resolve("aa"), None, "an ambiguous prefix");
         assert_eq!(known.resolve("zzz"), None);
+    }
+
+    #[test]
+    fn a_targeted_inspection_only_seeds_the_matching_id_until_the_next_listing() {
+        let gate = BindGate::default();
+        let id = "a".repeat(64);
+        let other = "b".repeat(64);
+        gate.listed([(other.clone(), vec!["/web".to_owned()], vec![])]);
+        assert_eq!(gate.known_sources(&id), None);
+        gate.inspected(&id, vec!["/mnt/c/app".to_owned()]);
+        assert_eq!(gate.known_sources(&id).unwrap(), ["/mnt/c/app"]);
+        assert_eq!(gate.known_sources(&other).unwrap(), Vec::<String>::new());
+        assert_eq!(gate.known_sources("web"), None);
+        assert_eq!(gate.known_sources("aaaa"), None);
+        assert_eq!(gate.resolve("aaaa"), None, "it might be an unlisted name");
+        assert_eq!(gate.resolve(&id).as_deref(), Some(id.as_str()));
+        assert_eq!(gate.resolve("web").as_deref(), Some(other.as_str()));
+        gate.listed([]);
+        assert_eq!(gate.known_sources(&id), None);
+        gate.inspected(&id, vec![]);
+        gate.close_session();
+        assert_eq!(gate.known_sources(&id), None);
     }
 
     #[test]

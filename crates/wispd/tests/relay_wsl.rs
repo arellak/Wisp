@@ -1060,6 +1060,13 @@ async fn docker_cli_wisp_runtime_in_disposable_distro() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires WSL 2, the new fast distro bundle and a pinned offline rootfs"]
+async fn fast_profile_in_disposable_distro() {
+    assert!(std::env::var_os(TARBALL_ENV).is_some());
+    relay_scenario(Fixture::Fast).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires WISP_TEST_MSI_BIN from an administrative extraction and a pinned offline rootfs"]
 async fn docker_cli_wisp_runtime_from_msi() {
     let bin = PathBuf::from(std::env::var_os("WISP_TEST_MSI_BIN").unwrap());
@@ -1070,11 +1077,13 @@ async fn docker_cli_wisp_runtime_from_msi() {
 enum Fixture {
     Relay,
     Runtime,
+    Fast,
     PackagedRuntime(PathBuf),
 }
 
 async fn relay_scenario(fixture: Fixture) {
     let runtime_only = !matches!(fixture, Fixture::Relay);
+    let fast = matches!(fixture, Fixture::Fast);
     let bin = match &fixture {
         Fixture::PackagedRuntime(bin) => Some(bin),
         _ => None,
@@ -1110,7 +1119,7 @@ async fn relay_scenario(fixture: Fixture) {
             "select one relay scenario",
         );
     }
-    let tarball = if login || reset || rootfs.is_some() {
+    let tarball = if !fast && (login || reset || rootfs.is_some()) {
         assert!(!(login && reset), "select one lifecycle test at a time");
         assert!(std::env::var_os("WISP_TEST_PORT_MATRIX").is_none());
         assert!(std::env::var_os("WISP_TEST_HOST_HTTP_PORT").is_none());
@@ -1121,11 +1130,14 @@ async fn relay_scenario(fixture: Fixture) {
         tarball
     };
     std::fs::create_dir_all(home.path().join("config")).unwrap();
-    std::fs::write(
-        home.path().join("config/config.toml"),
-        relay_config(login, rootfs.is_some() && !interactive),
-    )
-    .unwrap();
+    let mut settings = relay_config(login, rootfs.is_some() && !interactive && !fast);
+    if fast {
+        settings.push_str(
+            "[docker.daemon]\ndefault-runtime = \"wisp-crun\"\nfirewall-backend = \"nftables\"\n\
+             [docker.daemon.runtimes.wisp-crun]\nruntimeType = \"io.containerd.wisp-crun.v2\"\n",
+        );
+    }
+    std::fs::write(home.path().join("config/config.toml"), settings).unwrap();
     let suffix = run_id.unwrap_or_else(|| {
         format!(
             "{}-{:x}",
@@ -1136,9 +1148,30 @@ async fn relay_scenario(fixture: Fixture) {
                 .subsec_nanos(),
         )
     });
-    let name = format!("wisp-test-relay-ipc-{suffix}");
-    let pipe = format!("wisp-test-relay-{suffix}");
-    let distro = format!("wisp-test-relay-{suffix}");
+    let (distro, name, pipe) = if fast {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let distro = format!(
+            "wisp-test-fast-{:032x}",
+            (stamp << 32) | u128::from(std::process::id()),
+        );
+        let marker = serde_json::json!({
+            "root": home.path(),
+            "id": distro.strip_prefix("wisp-test-fast-").unwrap(),
+            "egress": false,
+        });
+        std::fs::write(home.path().join("fast-profile.json"), marker.to_string()).unwrap();
+        (
+            distro.clone(),
+            format!("{distro}-control"),
+            format!("{distro}-docker"),
+        )
+    } else {
+        let pipe = format!("wisp-test-relay-{suffix}");
+        (pipe.clone(), format!("wisp-test-relay-ipc-{suffix}"), pipe)
+    };
     let endpoint = Endpoint::named(&name).unwrap();
     let test_distro = wisp_platform::wsl::DistroName::new(&distro).unwrap();
     assert!(
@@ -1153,8 +1186,10 @@ async fn relay_scenario(fixture: Fixture) {
     let mut daemon = Command::new(executable);
     daemon
         .args(login.then_some("--background"))
+        .args(fast.then_some("--fast-profile"))
         .args(["--endpoint", &name])
         .env_remove("WISP_AUTOSTART_NAME")
+        .env_remove("WISP_FAST_EGRESS")
         .env("WISP_HOME", home.path())
         .env("WISP_DISTRO", &distro)
         .env("WISP_DISTRO_BUNDLE", &tarball)
@@ -1257,7 +1292,9 @@ async fn relay_scenario(fixture: Fixture) {
                 OFFLINE_GATEWAY,
             );
         });
-        if runtime_only {
+        if fast {
+            runtime::fast_tasks(&client, &docker, &guard.distro).await;
+        } else if runtime_only {
             runtime::run(&client, &docker, &guard.distro, &pipe).await;
         }
         if !runtime_only

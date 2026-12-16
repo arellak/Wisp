@@ -36,7 +36,7 @@ const MIRROR_AT_START: &str = "https://mirror-start.wisp.invalid";
 const MIRROR_RELOADED: &str = "https://mirror-reload.wisp.invalid";
 const UNKNOWN_KEY: &str = "wisp-acceptance-unknown-option";
 const ENGINE_PROCESSES: &str =
-    "^(containerd|dockerd|containerd-shim.*|runc|docker-proxy|sleep|hello)$";
+    "^(containerd|dockerd|containerd-shim.*|runc|crun|docker-proxy|sleep|hello)$";
 
 #[derive(clap::Args)]
 pub struct AgentAcceptanceArgs {

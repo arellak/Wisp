@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Wisp Fast · WSL 2 performance report</title>
+<style>
+:root{
+  --paper:#f6f8fc;--ink:#17243c;--muted:#52647c;--line:#d7e0eb;--blue:#174dc8;
+  --old:#778ba7;--new:#215fe8;--green:#00694f;--red:#aa3026;
+  --mono:"Cascadia Mono",Consolas,"Liberation Mono",monospace;
+  --cols:minmax(200px,2.1fr) minmax(84px,.75fr) minmax(84px,.75fr) minmax(105px,1.3fr) minmax(94px,.8fr) minmax(92px,.75fr)
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.wrap{width:min(1160px,92%);margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line)}
+nav,.line,.tools,.brand,.tabs,.switch,.filters,.legend,.legend span,.counts{display:flex;align-items:center}
+nav,.line,.tools{justify-content:space-between;gap:14px}
+nav{min-height:64px}
+.brand{font-size:20px;letter-spacing:-.7px;font-weight:730;gap:8px}
+.brand small{margin-left:10px;padding-left:17px;border-left:1px solid var(--line);font-size:14px;font-weight:500;letter-spacing:0;color:var(--muted)}
+a{color:var(--blue);font-weight:600;text-underline-offset:4px;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+button,input,select{font:inherit;color:inherit}
+button,select,summary{cursor:pointer}
+button{border:none;background:none;padding:0}
+input,select{border-radius:7px;border:1px solid #becbdb;padding:8px 11px;background:white;max-width:100%;font-size:14px}
+button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #d47900;outline-offset:3px;z-index:1}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(31px,3.8vw,48px);font-weight:700;letter-spacing:-.047em;line-height:1.13}
+h2{font-size:24px;letter-spacing:-.035em;line-height:1.28}
+h3{font-size:15px}
+.intro{padding:34px 0 22px}
+.intro p{margin-top:9px;color:var(--muted);max-width:86ch;font-size:16px}
+.intro p,.names,.op,#notes{overflow-wrap:anywhere}
+.switch{border:1px solid #bdcbe0;border-radius:9px;background:#fff;padding:3px;gap:3px}
+.switch button{padding:7px 18px;font-size:14px;font-weight:650;border-radius:6px;min-width:76px}
+.switch button:hover,.tabs button:hover{background:#e8effb}
+.switch button[aria-pressed=true]{color:white;background:var(--blue)}
+.panel{display:grid;grid-template-columns:30% 1fr;gap:4%;padding:28px 32px;border-radius:14px;background:#122345;color:white;align-items:center}
+.kicker,.grid-head,.micro{text-transform:uppercase;letter-spacing:.085em;font:600 11px/1.55 var(--mono)}
+.kicker{color:#c3d6fd}
+.panel h2{margin-top:4px;font-size:clamp(22px,2.2vw,29px)}
+.counts{font-size:clamp(46px,4.7vw,65px);font-weight:640;letter-spacing:-.055em;line-height:1.2;gap:5%;margin:5px 0}
+#oldScore{color:#b8c8e8}
+#newScore{color:#83f3d9}
+.arrow{font-size:.59em;color:#9daed0;font-weight:400}
+.panel p{font-size:14px;color:#d0dcf3}
+.scoreboard{min-width:0}
+.band{display:grid;grid-template-columns:72px 1fr 54px;gap:11px;align-items:center;margin-bottom:10px;font:14px var(--mono)}
+.band strong{text-align:right;font-size:14px;font-weight:550}
+.segments{display:flex;gap:clamp(1px,.23vw,4px)}
+.segments i{flex:1;background:#3c5078;height:26px;border-radius:3px}
+.segments i.hit{background:#b8c8e8}
+#newStrip .hit{background:#74e9cf}
+#newStrip .loss{background:#fca98e}
+#changes{margin-top:15px}
+.panel small{display:block;color:#b8c8e8;margin-top:3px;font-size:13px}
+.names{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:13px 2px;color:var(--muted);font:13px/1.55 var(--mono)}
+.names b{font:600 14px "Segoe UI",system-ui,sans-serif;margin-right:8px;color:var(--ink)}
+.names div:before,.legend span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--old);margin-right:7px}
+.names div+div:before,.legend span+span:before{background:var(--new)}
+#results{margin-top:24px}
+.tabs,.filters{gap:7px;flex-wrap:wrap}
+.tabs{margin:13px 0;border-bottom:1px solid #bdcbe0;gap:4px}
+.tabs button{position:relative;padding:10px 12px;border-bottom:3px solid transparent;font-size:14px;color:var(--muted);font-weight:600}
+.tabs button[aria-pressed=true]{border-color:var(--blue);color:var(--blue)}
+.tabcount{font:12px var(--mono);margin-left:7px;color:inherit}
+.tools{flex-wrap:wrap;gap:9px}
+#search{width:min(290px,100%);flex:1;min-width:160px}
+.filters{font-size:14px}
+.filters label{color:var(--muted);margin:0 2px 0 8px}
+#reset{color:var(--blue);font-size:14px;font-weight:650;padding:7px}
+#reset:hover{text-decoration:underline}
+.meta{color:var(--muted);font-size:13px;margin:12px 1px}
+#status{color:var(--ink);font-weight:620}
+.table{background:#fff;border:1px solid var(--line);border-radius:11px}
+.row{display:grid;grid-template-columns:var(--cols);align-items:center;gap:3%;padding:14px 20px;text-align:right}
+.grid-head{background:#e9eff8;border-radius:10px 10px 0 0;padding-top:12px;padding-bottom:12px;color:#435872;position:sticky;top:0;z-index:2}
+.op,.grid-head span:first-child{text-align:left}
+.grid-head span:nth-child(4){text-align:center}
+details.case{border-top:1px solid var(--line)}
+.case>summary{list-style:none;font:14px var(--mono);line-height:1.4;border-radius:7px}
+.case>summary::-webkit-details-marker{display:none}
+.case>summary:hover,.case[open]>summary{background:#f0f5ff}
+.op{display:block;font:600 15px/1.35 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;padding-left:21px;position:relative}
+.op:before{content:"";position:absolute;left:2px;top:6px;width:6px;height:6px;transform:rotate(-45deg);border-right:2px solid #536a8a;border-bottom:2px solid #536a8a}
+.case[open] .op:before{transform:rotate(45deg);top:4px}
+.op small{display:block;margin-top:4px;color:var(--muted);font:400 12.5px/1.4 "Segoe UI",system-ui,sans-serif}
+.now{font-weight:bold;color:var(--blue)}
+.pair{display:grid;gap:4px;text-align:left}
+.pair i{background:var(--old);height:6px;min-width:1px;border-radius:1px 3px 3px 1px}
+.pair i+i{background:var(--new)}
+.gain{color:var(--green)}
+.loss{color:var(--red)}
+.target{font:600 12px "Segoe UI",system-ui,sans-serif;justify-self:end;padding:4px 8px;border-radius:5px;background:#edf1f8;color:#475977}
+.target.met{background:#def6ed;color:#006349}
+.target.fell{background:#ffede9;color:var(--red)}
+.detail{padding:20px 24px 23px 42px;display:grid;grid-template-columns:1fr 1.15fr;gap:25px;background:#f8faff;border-top:1px solid #e3eaf5}
+.detail>*{min-width:0}
+table{width:100%;border-collapse:collapse;text-align:right;font:13px/1.5 var(--mono);margin-bottom:13px}
+td,th{padding:6px 1px;border-bottom:1px solid var(--line)}
+th{font:600 13px "Segoe UI",system-ui,sans-serif}
+th:first-child{text-align:left}
+.detail p,.detail summary,.legend{font-size:13px;color:var(--muted)}
+.detail h3{margin-bottom:7px}
+.detail p{overflow-wrap:anywhere}
+.detail p+p{margin-top:5px}
+.legend{gap:12px}
+.plots{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-top:12px}
+.plot{display:flex;position:relative;height:66px;align-items:end;gap:2px;border-bottom:1px solid #adbed4;background:#edf2fa}
+.plot i{flex:1;min-height:1px;background:var(--old)}
+.plot.current i{background:var(--new)}
+.plot b{position:absolute;width:100%;border-bottom:1px dashed #1a304f;pointer-events:none}
+.detail .range{margin-top:6px}
+.raw{margin-top:8px}
+.raw summary{color:var(--blue);font-weight:600}
+.raw p{overflow-wrap:anywhere;margin-top:8px;font:12px/1.6 var(--mono);user-select:all}
+.empty{text-align:center;padding:35px;color:var(--muted)}
+#method{padding:32px 0 52px;font-size:14px;color:var(--muted);max-width:90ch}
+#method h2{color:var(--ink);margin:0 0 10px;font-size:20px}
+#method p+p{margin-top:7px}
+#method ul{padding-left:19px}
+#method li{margin-top:6px}
+footer{padding:17px 0;border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+.visually-hidden{position:absolute;height:1px;width:1px;padding:0;overflow:hidden;white-space:nowrap;clip-path:inset(50%)}
+.areas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.areas button{display:grid;grid-template-columns:1fr auto;align-items:center;text-align:left;background:white;border:1px solid var(--line);border-radius:8px;gap:3px 8px;padding:13px 15px}
+.areas button:is(:hover,[aria-pressed=true]){border-color:var(--blue);background:#eff4ff}
+.areas button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--blue)}
+.areas small{grid-column:1/-1;color:var(--muted);font-size:13px}
+.areas strong{font:650 20px/1.3 var(--mono)}
+.areas b{font-weight:620}
+@media(max-width:930px){
+  .areas button{padding:10px}
+  .areas strong{font-size:17px}
+  .row{grid-template-columns:minmax(185px,2.25fr) repeat(3,minmax(78px,1fr)) 89px;gap:2%;padding:13px}
+  .pair,.grid-head span:nth-child(4){display:none}
+  .detail{padding:15px;grid-template-columns:1fr}
+  .panel{grid-template-columns:1fr;padding:22px;gap:19px}
+  .overview{display:grid;grid-template-columns:1fr auto;align-items:center}
+  .counts{grid-column:2;grid-row:1/4;gap:9px}
+  .band{margin-bottom:7px}
+  .tools{align-items:flex-start}
+  #search{width:100%;flex-basis:100%}
+  .filters label:first-child{margin-left:0}
+}
+@media(max-width:780px){
+  .areas{grid-template-columns:1fr;gap:6px}
+  .areas button{padding:7px 12px;gap:0 10px}
+}
+@media(max-width:675px){
+  .brand small,.meta span+span,.grid-head{display:none}
+  .intro{padding-top:23px}
+  .intro.line,.meta,.detail .line{display:block}
+  .intro .switch{margin-top:18px;width:fit-content}
+  .panel{padding:18px}
+  .panel h2{font-size:19px}
+  .counts{font-size:36px}
+  .panel small{font-size:12px}
+  .band{grid-template-columns:55px 1fr 44px;gap:7px;font-size:12px}
+  .band strong{font-size:12px}
+  .segments i{height:20px;border-radius:1px}
+  .names{grid-template-columns:1fr;gap:6px}
+  #results{margin-top:16px}
+  .tabs{gap:1px 3px}
+  .tabs button{padding:8px 5px}
+  .tabcount{margin-left:4px}
+  .filters{display:grid;width:100%;grid-template-columns:auto minmax(0,1fr);gap:8px}
+  .filters label{margin-left:0}
+  .filters select{width:100%}
+  .row{grid-template-columns:1fr 1fr 1fr;column-gap:4px;row-gap:14px;padding:14px}
+  .op{grid-column:1/3;grid-row:1;font-size:14px}
+  .target{grid-column:3;grid-row:1}
+  .case>summary>:is(.previous,.now,.delta){text-align:left;font-size:14px}
+  .case>summary>:is(.previous,.now,.delta):before{content:attr(data-caption);display:block;font:12px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--muted)}
+  .detail{padding:14px 10px;gap:15px}
+  table,th{font-size:12px}
+  th,td{padding:6px 0}
+}
+@media(max-width:400px){.overview{display:block}.counts{font-size:39px}.row{padding:13px 10px}table,th{font-size:11px}}
+@media print{
+  .wrap{width:100%}
+  body{background:white}
+  nav a,.tools,.tabs,.switch,footer{display:none}
+  .panel,.segments,.pair,.target{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .grid-head{position:static}
+  .row,.detail{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<header id="top">
+<nav class="wrap">
+  <div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#2563eb"/><path d="M20 38c6-10 18-10 24-20" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/></svg> Wisp Fast <small>Windows · WSL 2</small></div>
+  <a href="#method">How to read this</a>
+</nav>
+</header>
+<main class="wrap">
+  <section class="intro line">
+    <div><h1>Performance comparison</h1><p id="subtitle"></p></div>
+    <div class="switch" aria-label="Timing statistic" role="group">
+      <button id="median" aria-pressed="true">Median</button>
+      <button id="p95" aria-pressed="false">p95</button>
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="scoreHeading">
+    <div class="overview">
+      <div class="kicker" id="scope"></div>
+      <h2 id="scoreHeading">Under 100 ms</h2>
+      <div class="counts" aria-hidden="true"><span id="oldScore"></span><span class="arrow">→</span><span id="newScore"></span></div>
+      <p id="deltaScore"></p>
+    </div>
+    <div class="scoreboard">
+      <div class="band">Previous <div class="segments" id="oldStrip" aria-hidden="true"></div><strong id="oldN"></strong></div>
+      <div class="band">Current <div class="segments" id="newStrip" aria-hidden="true"></div><strong id="newN"></strong></div>
+      <p id="changes"></p>
+      <small>Each column tracks one original case. The filters below leave this score unchanged.</small>
+    </div>
+  </section>
+  <div class="names"><div><b>Previous</b><span id="before"></span></div><div><b>Current</b><span id="after"></span></div></div>
+  <div class="areas" id="areas" role="group" aria-label="Reductions for cases with previous medians above 100 ms"></div>
+  <section id="results" aria-labelledby="title">
+    <div class="line"><h2 id="title">Operation timings</h2><button id="reset">Reset filters</button></div>
+    <div class="tabs" role="group" aria-label="Case group" id="tabs"></div>
+    <div class="tools">
+      <label class="visually-hidden" for="search">Search operations or categories</label>
+      <input id="search" type="search" placeholder="Search operations or categories" autocomplete="off">
+      <div class="filters">
+        <label for="view">Show</label>
+        <select id="view">
+          <option value="all">All timings</option>
+          <option value="over">Previous median &gt; 100 ms</option>
+          <option value="miss">Current ≥ 100 ms</option>
+          <option value="won">Newly under 100 ms</option>
+          <option value="lost">No longer under 100 ms</option>
+          <option value="slower">Slower now</option>
+          <option value="faster4">Median ≥5% faster in all pairs</option>
+          <option value="slower4">Median ≥5% slower in all pairs</option>
+        </select>
+        <label for="sort">Sort by</label>
+        <select id="sort">
+          <option value="saved">Most time saved</option>
+          <option value="percent">Largest reduction</option>
+          <option value="slow">Slowest current</option>
+          <option value="regress">Most time added</option>
+          <option value="alpha">Operation name</option>
+        </select>
+      </div>
+    </div>
+    <div class="line meta"><span id="status" role="status"></span><span>Open any row for both statistics and individual runs.</span></div>
+    <div class="table">
+      <div class="row grid-head" aria-hidden="true"><span>Operation</span><span>Previous</span><span>Current</span><span>Row scale</span><span>Reduction</span><span>Target</span></div>
+      <div id="rows"></div>
+    </div>
+    <noscript>Enable local JavaScript to calculate the comparison from the embedded samples.</noscript>
+  </section>
+  <section id="method">
+    <h2>Reading the results</h2>
+    <p>Only the original 43 operations count toward the goal. These exceeded 100 ms in the historical baseline. The previous median filter selects cases above 100 ms in the previous Fast build, even when viewing p95. Additional cases, workflows and controls remain separate.</p>
+    <p>The three area buttons select workloads whose previous median exceeded 100 ms. Percentages give each selected case equal weight, using one minus the geometric mean of current over previous timings. They track the selected statistic. Click a button again to return to the full list.</p>
+    <p>All times are in milliseconds. The median averages the two middle readings for even sample counts. The p95 is the observation at rank ⌈0.95 × n⌉ after sorting. The target uses the unrounded value and requires strictly less than 100 ms.</p>
+    <p>Reduction is the time saved divided by the previous timing. Positive values mean less time and negative values mean more. A dash means no percentage applies. Each pair of horizontal bars uses its own maximum. The bars in an expanded row follow the order of collection.</p>
+    <ul id="notes"></ul>
+  </section>
+</main>
+<footer><div class="wrap line"><span>Wisp Fast · Offline report</span><a href="#top">Back to top ↑</a></div></footer>
+<script type="application/json" id="data">__WISP_RESULTS__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+};
+const data = JSON.parse($('data').textContent);
+const fmt = new Intl.NumberFormat('en-US', {maximumFractionDigits:2});
+const ms = x => {
+  const rounded = fmt.format(x);
+  if (rounded === '100' && x !== 100) return x < 100 ? '<100' : '>100';
+  return rounded === '0' && x > 0 ? '<0.01' : rounded;
+};
+const reduction = (b,a) => b > 0 ? (b-a)*100/b : null;
+const sign = x => x > 0 ? 'gain' : x < 0 ? 'loss' : '';
+const percent = x => x == null ? '—' : x === 0 ? '0%' :
+  (x > 0 ? '+' : '−') + (Math.abs(x)<0.05 ? Math.abs(x).toPrecision(1) : Math.abs(x).toFixed(1)) + '%';
+function stats(values) {
+  const v = [...values].sort((a,b) => a-b);
+  const n = v.length;
+  if (!n || !v.every(x => Number.isFinite(x) && x >= 0)) throw new Error('Invalid timings');
+  return {
+    median: (v[Math.floor((n-1)/2)] + v[Math.floor(n/2)])/2,
+    p95: v[Math.ceil(0.95*n)-1],
+    hits: v.filter(x => x < 100).length + '/' + n
+  };
+}
+const all = 'All cases', original = 'Original 43';
+const cases = data.rows.map(r => ({
+  ...r, prev:stats(r.b), curr:stats(r.a),
+  search:[r.label,r.category,r.key,r.group,r.area].join(' ').toLowerCase()
+}));
+let metric = 'median', group = all;
+const opened = new Set();
+const metricName = () => metric === 'median' ? 'Median' : 'p95';
+const inGroup = (r,g) => g === all || r.group === g || (r.area === g && r.prev.median > 100);
+const compare = r => {
+  const b = r.prev[metric], a = r.curr[metric];
+  return {r,b,a,save:b-a,pct:reduction(b,a),won:b >= 100 && a < 100,lost:b < 100 && a >= 100};
+};
+function score() {
+  for (const button of $('areas').children) {
+    const subset = cases.filter(r => inGroup(r,button.value)).map(compare);
+    const saved = 100 * (1 - Math.exp(subset.reduce((s,x) => s + Math.log(x.a/x.b),0) / subset.length));
+    const value = el('strong',sign(saved),percent(saved));
+    button.replaceChildren(el('b','',button.value),value,
+      el('small','',metricName() + ' reduction · ' + subset.length + ' previous medians >100 ms'));
+  }
+  const originals = cases.filter(r => r.group === original).map(compare);
+  const old = originals.filter(x => x.b < 100).length;
+  const now = originals.filter(x => x.a < 100).length;
+  const change = now-old;
+  const won = originals.filter(x => x.won).length;
+  const lost = originals.filter(x => x.lost).length;
+  $('scope').textContent = original + ' · ' + metricName();
+  $('oldScore').textContent = old;
+  $('newScore').textContent = now;
+  $('oldN').textContent = old + '/' + originals.length;
+  $('newN').textContent = now + '/' + originals.length;
+  $('deltaScore').textContent = change === 0 ? 'Same number of cases' :
+    Math.abs(change) + (change > 0 ? ' more' : ' fewer') + (Math.abs(change) === 1 ? ' case' : ' cases');
+  $('changes').textContent = won + ' newly under target · ' + lost + ' no longer under · ' +
+    (originals.length-now-lost) + ' still at or above 100 ms';
+  const order = x => x.lost ? 1 : x.won ? 2 : x.a < 100 ? 0 : 3;
+  originals.sort((x,y) => order(x)-order(y));
+  for (const [id,key] of [['oldStrip','b'],['newStrip','a']]) {
+    $(id).replaceChildren(...originals.map(x => {
+      const col = el('i',x[key] < 100 ? 'hit' : key === 'a' && x.lost ? 'loss' : '');
+      col.title = x.r.label + ' · ' + ms(x[key]) + ' ms';
+      return col;
+    }));
+  }
+}
+function plots(r) {
+  const area = el('div');
+  const line = el('div','line');
+  const legend = el('div','legend');
+  legend.append(el('span','','Previous'),el('span','','Current'));
+  line.append(el('h3','','Samples in run order'),legend);
+  const bars = el('div','plots');
+  bars.setAttribute('aria-hidden','true');
+  const max = Math.max(1,...r.b,...r.a);
+  for (const [name,values] of [['Previous',r.b],['Current',r.a]]) {
+    const plot = el('div',name === 'Previous' ? 'plot' : 'plot current');
+    for (const [i,v] of values.entries()) {
+      const bar = el('i');
+      bar.style.height = (100*v/max) + '%';
+      bar.title = name + ' · sample ' + (i+1) + ' · ' + v + ' ms';
+      plot.append(bar);
+    }
+    if (max >= 100) {
+      const line = el('b');
+      line.style.bottom = 10000/max + '%';
+      plot.append(line);
+    }
+    bars.append(plot);
+  }
+  const raw = el('details','raw');
+  raw.append(el('summary','','Exact samples in ms'),el('p','','Previous · ' + r.b.join(', ')),el('p','','Current · ' + r.a.join(', ')));
+  area.append(line,bars,el('p','range','Both scales run from 0 to ' + ms(max) + ' ms.' +
+    (max >= 100 ? ' The dashed line marks 100 ms.' : '')),raw);
+  return area;
+}
+function detail({r,save}) {
+  const body = el('div','detail'), metrics = el('div'), table = el('table');
+  for (const cells of [
+    ['Time in ms','Median','p95','<100 ms'],
+    ['Previous',ms(r.prev.median),ms(r.prev.p95),r.prev.hits],
+    ['Current',ms(r.curr.median),ms(r.curr.p95),r.curr.hits],
+    ['Reduction',percent(reduction(r.prev.median,r.curr.median)),percent(reduction(r.prev.p95,r.curr.p95)),'—']
+  ]) {
+    const tr = table.insertRow();
+    cells.forEach((value,i) => tr.append(el(!i || !tr.rowIndex ? 'th' : 'td','',value)));
+  }
+  const delta = save === 0 ? 'unchanged' : ms(Math.abs(save)) + ' ms ' + (save > 0 ? 'saved' : 'added');
+  metrics.append(table,el('p','',metricName() + ' · ' + delta));
+  if (r.wave?.length) metrics.append(el('p','','Median reductions by pair · ' + r.wave.map(percent).join(', ')));
+  metrics.append(el('p','','Case · ' + r.key));
+  body.append(metrics,plots(r));
+  return body;
+}
+function row(x) {
+  const {r,b,a,pct,won,lost} = x;
+  const item = el('details','case'), summary = el('summary','row');
+  const op = el('span','op',r.label);
+  const counts = r.b.length === r.a.length ? r.b.length + ' per build' : r.b.length + ' previous, ' + r.a.length + ' current';
+  op.append(el('small','',[r.group,r.category,counts].filter(Boolean).join(' · ')));
+  const pair = el('span','pair');
+  pair.setAttribute('aria-hidden','true');
+  for (const time of [b,a]) {
+    const bar = el('i');
+    bar.style.width = 100*time/(Math.max(a,b) || 1) + '%';
+    pair.append(bar);
+  }
+  const target = a < 100 ? won ? 'Newly met' : 'Met' : lost ? 'Lost' : 'Missed';
+  const cell = (cls,label,text) => {
+    const span = el('span',cls,text);
+    span.dataset.caption = label;
+    span.prepend(el('span','visually-hidden',label + ' '));
+    return span;
+  };
+  summary.append(op,cell('previous','Previous',ms(b)),cell('now','Current',ms(a)),pair,
+    cell('delta ' + sign(pct),'Reduction',percent(pct)),cell('target ' + (a < 100 ? 'met' : lost ? 'fell' : ''),'Target',target));
+  item.append(summary);
+  const expand = () => {
+    if (item.open) {
+      opened.add(r);
+      if (item.childElementCount === 1) item.append(detail(x));
+    } else opened.delete(r);
+  };
+  item.addEventListener('toggle',expand);
+  if (opened.has(r)) {
+    item.open = true;
+    expand();
+  }
+  return item;
+}
+function render() {
+  const q = $('search').value.toLowerCase().trim();
+  const matches = {
+    all: () => true,
+    over: x => x.r.prev.median > 100,
+    miss: x => x.a >= 100,
+    won: x => x.won,
+    lost: x => x.lost,
+    slower: x => x.save < 0,
+    faster4: x => Math.min(...x.r.wave) >= 5,
+    slower4: x => Math.max(...x.r.wave) <= -5
+  };
+  const sort = {
+    saved: (x,y) => y.save-x.save,
+    percent: (x,y) => (y.pct ?? -Infinity)-(x.pct ?? -Infinity),
+    slow: (x,y) => y.a-x.a,
+    regress: (x,y) => x.save-y.save,
+    alpha: (x,y) => x.r.label.localeCompare(y.r.label)
+  };
+  const visible = cases.filter(r => inGroup(r,group) && r.search.includes(q)).map(compare)
+    .filter(matches[$('view').value]).sort(sort[$('sort').value]);
+  for (const button of $('tabs').children) button.setAttribute('aria-pressed',button.value === group);
+  for (const button of $('areas').children) button.setAttribute('aria-pressed',button.value === group);
+  $('status').textContent = 'Showing ' + visible.length + ' of ' + cases.length + ' · ' + metricName() + ' in ms · Lower is faster';
+  if (!visible.length) $('rows').replaceChildren(el('p','empty','No matching operations. Try another group or reset the filters.'));
+  else $('rows').replaceChildren(...visible.map(row));
+}
+for (const name of data.areas) {
+  const button = el('button');
+  button.value = name;
+  button.addEventListener('click',() => {
+    group = group === name ? all : name;
+    $('search').value = '';
+    $('view').value = 'all';
+    render();
+  });
+  $('areas').append(button);
+}
+for (const name of [all,original,'Workflows','Additional','Controls']) {
+  const button = el('button','',name);
+  button.value = name;
+  if (name !== original) button.append(el('span','tabcount',' ' + cases.filter(r => inGroup(r,name)).length));
+  button.addEventListener('click',() => {
+    group = name;
+    render();
+  });
+  $('tabs').append(button);
+}
+for (const name of ['median','p95']) $(name).addEventListener('click',() => {
+  metric = name;
+  for (const id of ['median','p95']) $(id).setAttribute('aria-pressed',metric === id);
+  score();
+  render();
+});
+$('view').addEventListener('change',render);
+$('sort').addEventListener('change',render);
+$('search').addEventListener('input',render);
+$('reset').addEventListener('click',() => {
+  $('search').value = '';
+  $('sort').value = 'saved';
+  $('view').value = 'all';
+  group = all;
+  render();
+});
+for (const id of ['before','after','subtitle']) $(id).textContent = data[id];
+for (const note of data.notes) $('notes').append(el('li','',note));
+score();
+render();
+</script>
+</body>
+</html>

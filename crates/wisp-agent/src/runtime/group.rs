@@ -2,6 +2,7 @@
 
 use std::{
     fs, future, io,
+    os::unix::fs::{FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -11,21 +12,32 @@ use rustix::{
 };
 use tokio::io::Interest;
 
-use super::{rpc::Result, stats, sys};
+use super::{model::Cgroup, reservation::Reservation, rpc::Result, stats, sys};
+
+enum Watch {
+    Priority(sys::Registered),
+    Inotify(sys::Registered),
+}
 
 pub struct Group {
     pub path: PathBuf,
-    changes: Option<sys::Registered>,
+    pub private_pid: bool,
+    pub isolated_delete: bool,
+    pub reservation: Option<Reservation>,
+    changes: Option<Watch>,
     oom_kills: u64,
 }
 
 impl Group {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(group: Cgroup, reservation: Option<Reservation>) -> Self {
         // Some older kernels lack notifications on memory.events. Always
         // check the counter again at exit so fast OOM kills are not missed.
-        let changes = watch(&path).ok();
+        let changes = watch(&group.path).ok();
         Self {
-            path,
+            path: group.path,
+            private_pid: group.private_pid,
+            isolated_delete: group.isolated_delete,
+            reservation,
             changes,
             oom_kills: 0,
         }
@@ -35,12 +47,22 @@ impl Group {
         let Some(changes) = group.and_then(|group| group.changes.as_ref()) else {
             return future::pending().await;
         };
-        let mut buffer = [0; 4096];
-        changes
-            .async_io(Interest::READABLE, |fd| {
-                rustix::io::read(fd, &mut buffer[..]).map_err(io::Error::from)
-            })
-            .await?;
+        match changes {
+            Watch::Priority(fd) => {
+                let mut ready = fd.ready(Interest::PRIORITY).await?;
+                // Reading at offset zero acknowledges the kernfs change on
+                // this descriptor. take_oom samples the latest counter.
+                acknowledge(fd.get_ref())?;
+                ready.clear_ready();
+            }
+            Watch::Inotify(fd) => {
+                let mut buffer = [0; 4096];
+                fd.async_io(Interest::READABLE, |fd| {
+                    rustix::io::read(fd, &mut buffer[..]).map_err(io::Error::from)
+                })
+                .await?;
+            }
+        }
         Ok(())
     }
 
@@ -59,8 +81,12 @@ impl Group {
     }
 
     pub fn signal_all(&self, signal: u32) -> Result<()> {
+        let path = match &self.reservation {
+            Some(owner) => owner.live_path()?,
+            None => self.path.clone(),
+        };
         if signal == libc::SIGKILL as u32 {
-            match fs::write(self.path.join("cgroup.kill"), "1") {
+            match fs::write(path.join("cgroup.kill"), "1") {
                 Ok(()) => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
@@ -73,7 +99,7 @@ impl Group {
             .strip_prefix("/sys/fs/cgroup")
             .map_err(|_| io::Error::other("invalid task cgroup"))?;
         let group = Path::new("/").join(group);
-        for pid in stats::pids(&self.path)? {
+        for pid in stats::pids(&path)? {
             let Some(number) = Pid::from_raw(pid as i32) else {
                 continue;
             };
@@ -85,10 +111,16 @@ impl Group {
             let current = fs::read_to_string(format!("/proc/{pid}/cgroup"))
                 .ok()
                 .and_then(|text| crate::cgroup::own_cgroup(&text));
-            if current
+            if !current
                 .as_deref()
                 .is_some_and(|path| Path::new(path).starts_with(&group))
-                && let Err(error) = sys::signal(&handle, signal)
+            {
+                continue;
+            }
+            if let Some(owner) = &self.reservation {
+                owner.live_path()?;
+            }
+            if let Err(error) = sys::signal(&handle, signal)
                 && error.raw_os_error() != Some(libc::ESRCH)
             {
                 return Err(error.into());
@@ -98,8 +130,65 @@ impl Group {
     }
 }
 
-fn watch(path: &Path) -> io::Result<sys::Registered> {
+fn acknowledge(file: &fs::File) -> io::Result<()> {
+    if file.read_at(&mut [0; 4096], 0)? == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+fn priority_watch(events: &Path) -> io::Result<sys::Registered> {
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(events)?;
+    acknowledge(&file)?;
+    sys::Registered::with_interest(file, Interest::PRIORITY)
+}
+
+fn watch(path: &Path) -> io::Result<Watch> {
+    // Closing an inotify instance can wait for an fsnotify grace period
+    // during every Delete. Prefer kernfs priority notifications directly.
+    let events = path.join("memory.events");
+    if let Ok(fd) = priority_watch(&events) {
+        return Ok(Watch::Priority(fd));
+    }
     let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
-    inotify::add_watch(&fd, path.join("memory.events"), WatchFlags::MODIFY)?;
-    sys::Registered::new(fd.into())
+    inotify::add_watch(&fd, events, WatchFlags::MODIFY)?;
+    Ok(Watch::Inotify(sys::Registered::new(fd.into())?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn unsupported_polling_falls_back_and_exit_still_checks_the_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("memory.events");
+        fs::write(&events, "oom_kill 0\n").unwrap();
+        let mut group = Group::new(
+            Cgroup {
+                path: dir.path().to_owned(),
+                private_pid: true,
+                isolated_delete: false,
+            },
+            None,
+        );
+        // epoll rejects ordinary files, so the fallback is deterministic.
+        assert!(matches!(group.changes, Some(Watch::Inotify(_))));
+        assert!(!group.take_oom());
+        fs::write(&events, "oom_kill 1\n").unwrap();
+        timeout(Duration::from_secs(2), Group::changed(Some(&group)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(group.take_oom());
+        assert!(!group.take_oom());
+        group.stop_watching();
+        fs::write(&events, "oom_kill 2\n").unwrap();
+        assert!(group.take_oom());
+        assert!(!group.take_oom());
+    }
 }

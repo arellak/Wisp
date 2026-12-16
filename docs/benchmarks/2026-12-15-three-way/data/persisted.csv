@@ -1,0 +1,5 @@
+cohort,wave,slot,edition,label,block,reopens,image_identity,network_identity,container_identity,read_only,volume_fsync,dns_alias,no_copy,copied
+memory,1,1,shim,memory-11-shim,persistence,1,1,1,1,1,1,1,1,1
+memory,1,2,resident,memory-12-resident,persistence,1,1,1,1,1,1,1,1,1
+memory,1,3,stock,memory-13-stock,persistence,1,1,1,1,1,1,1,1,1
+memory,1,4,fast,memory-14-fast,persistence,1,1,1,1,1,1,1,1,1

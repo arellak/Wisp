@@ -1,0 +1,5 @@
+profile,phase,vm_present,start_ms,ready_ps_ms,utc
+finalprimary1,new,True,5590.4157,5634.2488,2026-12-15T17:41:12.5376336Z
+finalprimary1,reuse,True,1169.1299,1173.9678,2026-12-15T17:41:14.1074758Z
+finalprimary2,new,True,5900.3088,5943.4112,2026-12-15T17:43:29.7740163Z
+finalprimary2,reuse,True,1651.9856,1670.9929,2026-12-15T17:43:31.8388961Z

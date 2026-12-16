@@ -83,6 +83,8 @@ pub fn run(args: CheckArgs) -> anyhow::Result<()> {
             "wisp-agent",
             "--package",
             "wisp-agent-proto",
+            "--package",
+            "wisp-fast-nft",
             "--target",
             crate::arch::Arch::host()?.linux(),
             "--all-targets",

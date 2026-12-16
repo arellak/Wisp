@@ -45,6 +45,13 @@ impl DistroName {
     pub fn is_test(&self) -> bool {
         self.0.starts_with(TEST_PREFIX)
     }
+
+    /// Dedicated fast profiles get a fresh private network on every start.
+    pub fn is_fast(&self) -> bool {
+        self.0
+            .strip_prefix("wisp-test-fast-")
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
 }
 
 impl Default for DistroName {
@@ -68,6 +75,26 @@ impl AsRef<std::ffi::OsStr> for DistroName {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dedicated_fast_profile_names_get_the_private_network() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(
+            DistroName::new(&format!("wisp-test-fast-{id}"))
+                .unwrap()
+                .is_fast(),
+        );
+        for ordinary in [
+            "wisp",
+            "wisp-test-fast",
+            "wisp-test-fast-x",
+            "wisp-test-fast-0123456789abcdef0123456789abcdeg",
+            "wisp-test-fast-0123456789abcdef0123456789abcdef0",
+            "wisp-test-other-0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(!DistroName::new(ordinary).unwrap().is_fast());
+        }
+    }
 
     #[test]
     fn accepts_wisp_and_test_distros() {

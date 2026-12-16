@@ -1,0 +1,13 @@
+run,barrier,mode,fast_commits_after_first_reopen
+diskclient1,True,ordered,16
+diskclient2,True,ordered,16
+diskcompose1,True,ordered,16
+diskcompose2,True,ordered,16
+diskreopen1,True,ordered,16
+diskreopen2,True,ordered,16
+diskapps1,True,ordered,16
+diskapps2,True,ordered,16
+diskimages1,True,ordered,16
+diskimages2,True,ordered,16
+diskstorage1,True,ordered,16
+diskstorage2,True,ordered,16

@@ -1,0 +1,145 @@
+key,label,category,group
+core/wisp-status,"Wisp status, JSON",Lifecycle,Additional
+core/images,List images,Lifecycle,Original 43
+core/networks,List networks,Lifecycle,Original 43
+core/volumes,List volumes,Lifecycle,Original 43
+core/image-inspect,Inspect Alpine image,Lifecycle,Original 43
+core/ps,List containers,Lifecycle,Original 43
+core/create,"Create, network off",Lifecycle,Original 43
+core/start,"Start, network off",Lifecycle,Original 43
+core/exec-echo,Exec echo,Lifecycle,Original 43
+core/inspect-runtime,Inspect selected runtime,Lifecycle,Original 43
+core/stop,"Stop, network off",Lifecycle,Original 43
+core/rm,Remove stopped container,Lifecycle,Original 43
+core/run-none,"Run echo and remove, network off",Lifecycle,Original 43
+core/run-bridge,"Run echo and remove, bridge",Lifecycle,Original 43
+core/true-bridge,"Run true and remove, bridge",Lifecycle,Original 43
+core/true-none,"Run true and remove, network off",Lifecycle,Original 43
+core/exec-true,Exec true,Lifecycle,Original 43
+parallel/parallel-exec,Four execs into one container,Concurrency,Original 43
+parallel/parallel-run,"Four runs, network off",Concurrency,Original 43
+parallel/parallel-bridge,"Four runs, bridge",Concurrency,Additional
+services/five-ps,List five services,Services,Original 43
+services/five-stats,Memory of five services,Services,Original 43
+services/pause,Pause,Services,Original 43
+services/unpause,Unpause,Services,Original 43
+services/restart,Restart,Services,Original 43
+services/exec-work,"Hash 192 MiB and write 1,024 files",Services,Original 43
+services/body-hash,"In guest, hash 192 MiB",Services,Controls
+services/body-files,"In guest, write and hash 1,024 files",Services,Controls
+api/api-create,Create via API,Engine API,Controls
+api/api-start,Start via API,Engine API,Controls
+api/api-inspect,Inspect via API,Engine API,Controls
+api/api-ps,List containers via API,Engine API,Controls
+api/api-exec-create,"Exec phase, create",Engine API,Controls
+api/api-exec-attach,"Exec phase, start and attach",Engine API,Controls
+api/api-exec-inspect,"Exec phase, confirm exit",Engine API,Controls
+api/api-exec,Exec echo with exit check,Engine API,Controls
+api/api-stop,Stop via API,Engine API,Controls
+api/api-remove,Remove via API,Engine API,Controls
+api/api-run-none,"One-shot true, network off",Engine API,Controls
+api/api-run-none-create,"One-shot create, network off",Engine API,Controls
+api/api-run-none-start,"One-shot start, network off",Engine API,Controls
+api/api-run-none-wait,"One-shot wait, network off",Engine API,Controls
+api/api-run-none-remove,"One-shot remove, network off",Engine API,Controls
+api/api-run-bridge,"One-shot true, bridge",Engine API,Controls
+api/api-run-bridge-create,"One-shot create, bridge",Engine API,Controls
+api/api-run-bridge-start,"One-shot start, bridge",Engine API,Controls
+api/api-run-bridge-wait,"One-shot wait, bridge",Engine API,Controls
+api/api-run-bridge-remove,"One-shot remove, bridge",Engine API,Controls
+api/api-exec-1-same,"1× exec, same container",Engine API,Controls
+api/api-exec-1-separate,"1× exec, separate containers",Engine API,Controls
+api/api-exec-2-same,"2× exec, same container",Engine API,Controls
+api/api-exec-2-separate,"2× exec, separate containers",Engine API,Controls
+api/api-exec-4-same,"4× exec, same container",Engine API,Controls
+api/api-exec-4-separate,"4× exec, separate containers",Engine API,Controls
+api/api-exec-8-same,"8× exec, same container",Engine API,Controls
+api/api-exec-8-separate,"8× exec, separate containers",Engine API,Controls
+network/network-create,Create Docker bridge,Networks and volumes,Original 43
+network/network-connect,Connect running container,Networks and volumes,Original 43
+network/network-disconnect,Disconnect running container,Networks and volumes,Original 43
+network/network-container-create,Create on named bridge,Networks and volumes,Original 43
+network/network-rm,Remove Docker bridge,Networks and volumes,Original 43
+network/run-container-network,Run in existing container network,Networks and volumes,Original 43
+network/volume-create-local,Create labeled volume,Networks and volumes,Original 43
+network/volume-container-create,"Create with volume, no copy",Networks and volumes,Original 43
+network/volume-create-anonymous,Create unnamed volume,Networks and volumes,Original 43
+compose/compose-up,"Compose up, wait for three services",Compose,Original 43
+compose/compose-exec,"Compose exec, read shared file",Compose,Original 43
+compose/compose-down,Compose down with volumes,Compose,Original 43
+ioextra/create-bridge,"Create, bridge",Streams and TTY,Additional
+ioextra/start-bridge,"Start, bridge",Streams and TTY,Additional
+ioextra/stop-bridge,"Stop, bridge",Streams and TTY,Additional
+ioextra/rm-bridge,"Remove, bridge",Streams and TTY,Additional
+ioextra/volume-fsync-24,Exec 24 separate fsync writes,Streams and TTY,Additional
+http/docker-http,Run and fetch HTTP over bridge,HTTP,Additional
+http/docker-echo,"HTTP control, echo only",HTTP,Additional
+http/docker-true,"HTTP control, true only",HTTP,Additional
+http/four-docker-http,Four runs with HTTP,HTTP,Additional
+transfer/exec-4MiB-pipe,"Exec, 4 MiB pipe round trip",I/O,Original 43
+transfer/exec-4MiB-file,"Exec, 4 MiB file round trip",I/O,Additional
+transfer/run-4MiB-pipe,"Run, 4 MiB pipe round trip",I/O,Original 43
+transfer/run-4MiB-file,"Run, 4 MiB file round trip",I/O,Additional
+transfer/tty,Exec with TTY,I/O,Original 43
+transfer/stdout_16MiB,Read 16 MiB from stdout,I/O,Additional
+transfer/stdin_16MiB,Send 16 MiB to stdin,I/O,Additional
+transfer/stdout_200MB,Read 200 MB from stdout,I/O,Additional
+transfer/volume_write,Write 32 MiB to volume and sync,I/O,Additional
+transfer/volume_read,Read 32 MiB from volume,I/O,Additional
+transfer/bind_write,Write 32 MiB to Windows bind and sync,I/O,Additional
+transfer/bind_read,Read 32 MiB from Windows bind,I/O,Additional
+builds/build-3,"Uncached build, three RUN steps",Uncached builds,Original 43
+builds/build-3-offline,"Same build, network off",Uncached builds,Additional
+layers/layers-miss,Fresh 64 MiB image layer,Image layers,Original 43
+layers/layers-hit,Rebuild unchanged image,Image layers,Original 43
+layers/layers-edit,Rebuild after editing final input,Image layers,Original 43
+builds/build-3-tar,"Uncached build, three RUN steps (tar only)",Uncached builds,Controls
+builds/build-3-offline-tar,"Same build, network off (tar only)",Uncached builds,Controls
+layers/layers-miss-tar,Fresh 64 MiB image layer (tar only),Image layers,Controls
+layers/layers-hit-tar,Rebuild unchanged image (tar only),Image layers,Controls
+layers/layers-edit-tar,Rebuild after editing final input (tar only),Image layers,Controls
+workflow/session-bridge,"Container session, default bridge",Shell workflows,Workflows
+workflow/inventory,"Inventory, five sequential Docker commands",Shell workflows,Workflows
+workflow/session-none,"Container session, network off",Shell workflows,Workflows
+tasks/task-cold,Cold import and run,Tasks,Controls
+tasks/task-prepare,Prepare after pruning,Tasks,Controls
+tasks/task-prepared,Prepared echo,Tasks,Controls
+tasks/task-tag,Echo by tag,Tasks,Controls
+tasks/task-4,Four prepared echo jobs,Tasks,Controls
+peers/task-local-fresh-http,"Private peer, HTTP on demand",Peer HTTP,Controls
+peers/task-bridge-true,"Private bridge, true",Peer HTTP,Controls
+peers/docker-http,"Docker control, HTTP",Peer HTTP,Controls
+peers/task-bridge-fresh-http,"Private bridge, HTTP on demand",Peer HTTP,Controls
+peers/task-bridge-tag-http,"Private bridge, HTTP by tag",Peer HTTP,Controls
+peers/task-bridge-echo,"Private bridge, echo",Peer HTTP,Controls
+peers/task-bridge-http,"Private bridge, HTTP",Peer HTTP,Controls
+peers/task-offline-true,True offline,Peer HTTP,Controls
+peers/task-local-fresh-echo,"Private peer, echo on demand",Peer HTTP,Controls
+peers/task-local-http,"Private peer, HTTP",Peer HTTP,Controls
+peers/task-local-echo,"Private peer, echo",Peer HTTP,Controls
+peers/docker-true,"Docker control, true",Peer HTTP,Controls
+peers/task-offline-echo,Echo offline,Peer HTTP,Controls
+peers/task-bridge-fresh-echo,"Private bridge, echo on demand",Peer HTTP,Controls
+peers/task-local-tag-http,"Private peer, HTTP by tag",Peer HTTP,Controls
+peers/docker-echo,"Docker control, echo",Peer HTTP,Controls
+peers/task-local-true,"Private peer, true",Peer HTTP,Controls
+peers/four-bridge-http,"Four jobs, private bridge each",Peer HTTP,Controls
+peers/four-local-http,"Four jobs, private local peer each",Peer HTTP,Controls
+cycle/prepare-after-restart,Verify saved Alpine and prepare,Task recovery,Controls
+cycle/run-prepared,First prepared job after restart,Task recovery,Controls
+persistence/recover-list,List running services after recovery,Persistence,Controls
+persistence/recover-read,Read a flushed volume after reopening,Persistence,Controls
+natural/directory-default,"Directory build, three RUN steps",Uncached builds,Workflows
+natural/directory-none,"Directory build, three RUN steps, network off",Uncached builds,Workflows
+copyfile/copy-ordinary,Directory build with a 32 KiB COPY,Uncached builds,Workflows
+copyfile/copy-reference,Bundled Docker control with the same COPY,Uncached builds,Controls
+requests/run-configured-none,"Configured run and remove, network off",Configured runs,Workflows
+requests/run-configured-http,"Configured run, DNS, HTTP and remove",Configured runs,Workflows
+ports/create-published,Create with a published TCP port,Port publishing,Workflows
+ports/port-lookup,Look up a published TCP port,Port publishing,Workflows
+communication/network-members,Inspect a network and its members,Network membership,Workflows
+communication/network-disconnect-force,Disconnect a network with --force,Network membership,Workflows
+livecase/session-published,"Create, start, exec, port, stop and remove",Shell workflows,Workflows
+livecase/session-configured,"Create, start, exec, stop and remove, network off",Shell workflows,Workflows
+ioarchive/upload-build-16m,Uncached archive with 16 MiB COPY and SHA-256,Uncached builds,Workflows
+ioarchive/directory-build-16m,Uncached directory with 16 MiB COPY and SHA-256,Uncached builds,Workflows

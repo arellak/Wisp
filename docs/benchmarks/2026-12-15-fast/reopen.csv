@@ -1,0 +1,4 @@
+mode,run,upgrade,ephemeral_mib,refused_storage_change,reopened_images,reopened_volumes,bind_readback,verified
+disk,diskhot,False,0,True,1,1,bound,True
+ram,ramhot,False,832,True,0,0,bound,True
+upgrade,upgrade1,True,0,True,1,1,bound,True

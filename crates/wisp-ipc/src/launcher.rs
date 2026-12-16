@@ -34,6 +34,15 @@ pub struct InstanceArgs {
 }
 
 impl InstanceArgs {
+    fn fast_profile(&self) -> bool {
+        crate::isolated_task_profile(
+            self.distro.as_deref().unwrap_or_default(),
+            self.endpoint.as_deref(),
+            self.docker_pipe.as_deref().unwrap_or_default(),
+            true,
+        )
+    }
+
     pub fn to_args(&self) -> Vec<String> {
         [
             ("--endpoint", &self.endpoint),
@@ -74,11 +83,25 @@ impl DaemonLauncher {
     }
 
     pub fn args(&self) -> Vec<String> {
-        self.instance.to_args()
+        let mut args = self.instance.to_args();
+        if self.instance.fast_profile() {
+            // An older daemon must reject this invocation before starting
+            // an engine in WSL's shared network namespace.
+            args.push("--fast-profile".to_owned());
+        }
+        args
     }
 
     pub fn launch(&self) -> io::Result<()> {
-        let args = self.args();
+        let mut args = self.args();
+        if self.instance.fast_profile() && wisp_core::paths::fast_ephemeral_mib()? != 0 {
+            // A daemon predating disposable stores must fail before it can
+            // silently leave session data on the profile disk.
+            args.push("--fast-ephemeral".to_owned());
+        }
+        if self.instance.fast_profile() && wisp_core::paths::fast_disk() {
+            args.push("--fast-disk".to_owned());
+        }
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         spawn_detached(&self.program, &args).map(drop)
     }
@@ -132,8 +155,14 @@ pub async fn connect_or_launch(
         source,
     })?;
     let deadline = Instant::now() + wait;
+    let mut pause = if launcher.instance.fast_profile() {
+        Duration::from_millis(5)
+    } else {
+        LAUNCH_POLL
+    };
     loop {
-        sleep(LAUNCH_POLL).await;
+        sleep(pause).await;
+        pause = (pause * 2).min(LAUNCH_POLL);
         match Client::connect(endpoint, peer.clone()).await {
             Ok(client) => return Ok((client, Connected::Launched)),
             Err(e @ ClientError::Unavailable { .. }) if Instant::now() < deadline => {
@@ -208,6 +237,20 @@ fn command_line(program: &Path, args: &[&OsStr]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_isolated_profile_cannot_launch_a_legacy_daemon() {
+        let distro = "wisp-test-fast-0123456789abcdef0123456789abcdef";
+        let launcher = DaemonLauncher::new(
+            PathBuf::from("wispd"),
+            InstanceArgs {
+                endpoint: Some(format!("{distro}-control")),
+                docker_pipe: Some(format!("{distro}-docker")),
+                distro: Some(distro.into()),
+            },
+        );
+        assert_eq!(launcher.args().last().unwrap(), "--fast-profile");
+    }
 
     #[test]
     fn finds_the_daemon_next_to_the_app() {

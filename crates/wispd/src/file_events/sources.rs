@@ -1,6 +1,6 @@
 //! The bind sources on Windows drives of dockerd's containers.
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -35,15 +35,47 @@ impl Listed {
 
     /// Its bind sources under the drive mount root, as guest paths.
     pub fn drive_sources(&self, mount_root: &str) -> Vec<String> {
-        self.mounts
-            .iter()
-            .flatten()
-            .filter(|m| m.kind == "bind")
-            .filter_map(|m| m.source.as_deref())
-            .filter(|source| windows_path(source, mount_root).is_some())
-            .map(str::to_owned)
-            .collect()
+        drive_sources(self.mounts.as_deref().unwrap_or_default(), mount_root)
     }
+}
+
+/// A full ID returned by Docker on create, safe to insert directly into a GET path.
+pub fn is_full_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Only accept an inspection with resolved mounts. HostConfig alone can omit binds
+/// inherited through VolumesFrom. Missing fields fall back to the normal listing.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Inspected {
+    id: String,
+    mounts: Vec<Mount>,
+}
+
+impl Inspected {
+    pub fn sources_for(&self, id: &str, mount_root: &str) -> Option<Vec<String>> {
+        // A 64-digit name may have matched instead of an ID.
+        if self.id != id
+            || self
+                .mounts
+                .iter()
+                .any(|m| m.kind == "bind" && m.source.as_deref().is_none_or(str::is_empty))
+        {
+            return None;
+        }
+        Some(drive_sources(&self.mounts, mount_root))
+    }
+}
+
+fn drive_sources(mounts: &[Mount], mount_root: &str) -> Vec<String> {
+    mounts
+        .iter()
+        .filter(|m| m.kind == "bind")
+        .filter_map(|m| m.source.as_deref())
+        .filter(|source| windows_path(source, mount_root).is_some())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -64,13 +96,12 @@ pub fn bind_roots<'a>(sources: impl IntoIterator<Item = &'a str>, mount_root: &s
             roots.insert(windows, source.to_owned());
         }
     }
-    let all: Vec<String> = roots.values().cloned().collect();
+    // Probe each path's ancestors instead of comparing every root to every other root.
+    let all: HashSet<String> = roots.values().cloned().collect();
     roots.retain(|_, guest| {
-        !all.iter().any(|outer| {
-            guest
-                .strip_prefix(outer.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
-        })
+        !guest
+            .match_indices('/')
+            .any(|(i, _)| all.contains(&guest[..i]))
     });
     roots
 }
@@ -99,6 +130,63 @@ pub fn windows_path(guest: &str, mount_root: &str) -> Option<PathBuf> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_lowercase_docker_id_can_be_used_in_an_inspection_path() {
+        let id = "abcdef01".repeat(8);
+        assert!(is_full_id(&id));
+        assert!(!is_full_id(&id[..12]));
+        assert!(!is_full_id(&id.to_uppercase()));
+        assert!(!is_full_id(&format!("{id}/json")));
+        assert!(!is_full_id(&format!("/{}", &id[1..])));
+        assert!(!is_full_id(&"g".repeat(64)));
+    }
+
+    #[test]
+    fn inspections_require_a_matching_id_and_resolved_mounts() {
+        let id = "a".repeat(64);
+        let inspected: Inspected = serde_json::from_value(serde_json::json!({
+            "Id": id,
+            "State": {"Status": "created"},
+            "HostConfig": {"Binds": [], "VolumesFrom": ["parent"]},
+            "Mounts": [
+                {"Type": "bind", "Source": "/mnt/c/inherited"},
+                {"Type": "volume", "Source": "/mnt/c/volume"},
+                {"Type": "bind", "Source": "/var/run/docker.sock"},
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            inspected.sources_for(&id, "/mnt/").unwrap(),
+            ["/mnt/c/inherited"],
+        );
+        assert!(inspected.sources_for(&"b".repeat(64), "/mnt/").is_none());
+        let incomplete: Inspected = serde_json::from_value(serde_json::json!({
+            "Id": id,
+            "Mounts": [{"Type": "bind"}],
+        }))
+        .unwrap();
+        assert!(incomplete.sources_for(&id, "/mnt/").is_none());
+        let incomplete = serde_json::json!({"Id": id});
+        assert!(serde_json::from_value::<Inspected>(incomplete).is_err());
+    }
+
+    #[test]
+    fn a_parent_added_last_only_subsumes_descendants_on_its_own_drive() {
+        let roots = bind_roots(
+            [
+                "/mnt/c/project",
+                "/mnt/d/project",
+                "/mnt/c/project/code",
+                "/mnt/c",
+            ],
+            "/mnt/",
+        );
+        assert_eq!(
+            roots.values().map(String::as_str).collect::<Vec<_>>(),
+            ["/mnt/c", "/mnt/d/project"],
+        );
+    }
 
     #[test]
     fn only_clean_drive_paths_map_to_windows() {
