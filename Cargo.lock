@@ -6400,7 +6400,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "getrandom",
@@ -6421,7 +6421,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-agent-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6431,7 +6431,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -6463,7 +6463,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "notify",
  "serde",
@@ -6480,7 +6480,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-doctor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6498,7 +6498,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6513,7 +6513,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-fast-nft"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "libloading",
@@ -6521,7 +6521,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6559,7 +6559,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-icon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "resvg",
  "tiny-skia 0.12.0",
@@ -6567,7 +6567,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "serde",
@@ -6584,7 +6584,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-migrate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bollard",
  "bytes",
@@ -6607,7 +6607,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "getrandom",
@@ -6625,7 +6625,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-update"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom",
@@ -6642,7 +6642,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-volume-helper"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bollard",
  "tokio",
@@ -6650,7 +6650,7 @@ dependencies = [
 
 [[package]]
 name = "wispd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6785,7 +6785,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
