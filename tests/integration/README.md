@@ -69,6 +69,20 @@ the agent in a private network namespace in a temporary copy of the distro.
 Only one scenario should run at a time. Leave the login, reset and port
 scenario variables unset.
 
+Set `WISP_TEST_ISOLATED_NETWORK=1` to require isolation. The standalone
+idle and standard relay checks then fail before launching a daemon if
+the offline fixture is missing. Both wait for the daemon to exit and
+verify that the temporary distribution has been unregistered.
+
+- For [lazy start and idle shutdown](../../docs/research/ide-polling.md), set
+  `WISP_TEST_DISTRO_TARBALL` to the standard guest archive and `WISP_TEST_DIST`
+  to the matching directory containing `bin/docker.exe`. Run
+  `cargo test -p wispd --test lazy_idle_wsl lazy_start_and_idle_shutdown -- --exact --ignored --nocapture`.
+  The test checks the three-run warm median, 20 clients sharing one launch,
+  GET and HEAD pings across idle shutdown, live and restarting containers,
+  and a passive event stream. It uses a 15-second idle timeout and a 2 GiB
+  guest limit. Allow a few minutes on an otherwise quiet host. The first
+  measurement includes registration and startup. The warm median excludes it.
 - For the relay, use the pinned Alpine minirootfs or an equivalent image with
   BusyBox. Set `WISP_TEST_DISTRO_TARBALL` to the distro bundle and point
   `WISP_TEST_DIST` at the matching CLI and plugin bundle. Run
