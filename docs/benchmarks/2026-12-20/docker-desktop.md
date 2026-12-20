@@ -2,7 +2,7 @@
 
 The same Windows 11 PC ran a three-service Compose project and a build that wrote a 1 GiB random layer. With Compose active, the Windows process trees used **13.7 MiB for Wisp** and **260.0 MiB for Docker Desktop** at the median. The build took **58.9 s** and **103.0 s** respectively.
 
-[All recorded windows and timings](docker-desktop.csv) · [Wisp version and storage measurements](README.md) · [Original Docker Desktop report](../../benchmarks.md#docker-desktop)
+[All recorded windows and timings](docker-desktop.csv) · [Interactive charts to open locally](index.html) · [Original Docker Desktop report](../../benchmarks.md#docker-desktop)
 
 | Session | Date | Engine | Runs |
 |---|---|---|---:|

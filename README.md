@@ -32,18 +32,6 @@ This installer is **unsigned** and requires manual updates. The [release securit
 - [Troubleshooting](docs/guide/troubleshooting.md): every `wisp doctor` check and the diagnostics bundle
 - [Configuration reference](docs/config.md)
 
-## Wisp 0.3.1 benchmarks
-
-With two Compose services and five Windows bind mounts, median engine stop time dropped from **4.73 s to 164 ms**. The first `docker ps -aq` after shutdown still took about **1.3 s**. These are three trials per version on one Windows 11 PC with WSL 2 on 20 December 2026. All three 0.3.0 runs completed the timings but failed the subsequent watch checks.
-
-[![Standard Wisp, three trials per version. Engine stop went from 4725.06 to 164.15 ms (96.5% shorter). Compose up went from 2881.46 to 932.90 ms (67.6% shorter). Compose stop went from 511.61 to 450.09 ms (12.0% shorter). First docker ps -aq went from 1256.90 to 1297.48 ms (3.2% longer).](website/benchmark-v0.3.1.svg)](docs/benchmarks/2026-12-20/README.md)
-
-In a separate 110-second trial per version, 0.3.0 ran out of file descriptors and Compose stop timed out at 25 s. Wisp 0.3.1 stopped both services in **550 ms**. After restart in the shorter trials, the idle Linux engine used **198.04 MiB** including cache, or **49.14 MiB** excluding inactive file cache. Median CPU use was **0.152% of one core**.
-
-The optional profile also ran five operations on persistent USB and NVMe storage. All five medians remained above 100 ms on both drives. The storage comparison used the same 0.3.1 package throughout.
-
-[Method and raw data](docs/benchmarks/2026-12-20/README.md) · [Interactive results to open locally](docs/benchmarks/2026-12-20/index.html) · [Benchmark history](docs/benchmarks.md)
-
 ## Wisp vs Docker Desktop
 
 With **both engines running** and no containers active, Wisp 0.3.1 used **13.4 MiB** of Windows process memory and Docker Desktop 4.26.1 used **235.7 MiB**. With the three-service Compose project running, the medians were **13.7 MiB** and **260.0 MiB**. These figures exclude the WSL virtual machine.
@@ -58,7 +46,7 @@ The image build created a 1 GiB random layer, computed SHA-256 and ran gzip. Med
 
 Each product ran three times on the same Windows 11 PC. We measured Wisp on **20 December 2026** and reused the saved Docker Desktop measurements from **12 December 2026**. The two sessions used different engine versions, storage and cache states. With its engine stopped, Wisp’s daemon used 6.4 MiB in a separate idle measurement.
 
-[Procedure and caveats](docs/benchmarks/2026-12-20/docker-desktop.md) · [All runs](docs/benchmarks/2026-12-20/docker-desktop.csv) · [Earlier chart from 12 December](website/benchmark-comparison.svg)
+[Procedure and caveats](docs/benchmarks/2026-12-20/docker-desktop.md) · [All runs](docs/benchmarks/2026-12-20/docker-desktop.csv) · [Interactive charts to open locally](docs/benchmarks/2026-12-20/index.html)
 
 ## Performance targets
 
@@ -69,7 +57,7 @@ Each product ran three times on the same Windows 11 PC. We measured Wisp on **20
 | GUI open / closed | ≤ 60 MB / 0 MB |
 | Warm / cold start to the first `docker ps` | ≤ 3 s / ≤ 6 s ([amended](docs/adr/009-resource-budget.md#amendment-2026-12-12-start-targets) from 1.5 s / 4 s) |
 
-In the [earlier measurements](docs/benchmarks.md#results-against-the-adr-009-budgets), the idle daemon used 6.5 MiB with the engine stopped. The median was [2.80 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.33 s for a cold start](https://github.com/arellak/Wisp/issues/168), within the amended targets; the original 1.5 s and 4 s were not reached. Results depend on the machine and other WSL workloads.
+These [engineering targets](docs/adr/009-resource-budget.md) depend on the machine and other WSL workloads.
 
 ## Architecture
 
@@ -108,7 +96,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/README.
 
 The [experimental WSL profile](docs/fast.md) keeps a Windows client running between commands and uses its own distro, data and endpoints. Its built-in Linux agent runs short isolated tasks offline by default. A task can opt into [one private TCP service](docs/fast.md#one-private-tcp-peer). The [persistent Fast disk](docs/fast.md#persistent-fast-disk) is an optional x64 setup. The [installer with Fast](docs/fast.md#start-the-installed-profile) keeps the standard Wisp shortcut. Start Fast from PowerShell.
 
-The [16 December comparison](docs/benchmarks/2026-12-16-fast/README.md) measures networking, complete container lifecycles and uncached builds on two persistent Fast versions. Open the [interactive timings](docs/benchmarks/2026-12-16-fast/index.html) locally to explore all 144 workloads. See the [three-version comparison](docs/benchmarks/2026-12-15-three-way/README.md) for stock Wisp and the older Wisp shim, and the [recovery checks](docs/benchmarks/2026-12-15-recheck/README.md) for persistence.
+See the [development measurement archive](docs/benchmarks/) for the experimental profile and [recovery checks](docs/benchmarks/2026-12-15-recheck/README.md) for persistence.
 
 Prerequisites:
 

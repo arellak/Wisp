@@ -1,22 +1,5 @@
 # Wisp benchmarks
 
-## Wisp 0.3.1 on Windows 11 and WSL 2
-
-On 20 December 2026 we measured two standard Wisp versions with two Alpine services, five Windows bind mounts and 20,480 shard directories. Each trial used a fresh engine with a 2 GiB limit and an isolated network. We requested Compose stop six seconds after startup. The table shows median milliseconds for three trials per version on one PC.
-
-| Operation | 0.3.0 | 0.3.1 | Elapsed time |
-|---|---:|---:|---:|
-| Engine stop | 4725.06 | 164.15 | 96.5% shorter |
-| Compose up | 2881.46 | 932.90 | 67.6% shorter |
-| Compose stop | 511.61 | 450.09 | 12.0% shorter |
-| First docker ps -aq | 1256.90 | 1297.48 | 3.2% longer |
-
-All three 0.3.0 runs returned timings but failed the subsequent watch checks. One also logged a transport timeout. Restarting with two stopped containers took about 1.3 s on both versions. The small change falls within the observed variation. In one separate 110-second trial per version, 0.3.0 ran out of file descriptors and Compose stop timed out at 25 s. Version 0.3.1 completed that stop in 549.57 ms.
-
-With no running containers shortly after restart, nine 0.3.1 readings gave medians of **198.04 MiB** for the Linux engine including cache, **49.14 MiB** excluding inactive file cache and **0.152%** of one CPU core. The five-minute idle measurement below uses a different sampling window.
-
-We also compared two persistent storage locations for the **same 0.3.1 optional profile**. The five selected operations all had medians above 100 ms on USB and NVMe. See the [full report, p95 and raw data](benchmarks/2026-12-20/README.md) and [interactive results for local viewing](benchmarks/2026-12-20/index.html).
-
 ## Wisp 0.3.1 vs Docker Desktop 4.26.1
 
 The same Windows 11 PC ran the standard Wisp 0.3.1 engine on 20 December and Docker Desktop 4.26.1 on 12 December 2026. These medians cover three trials per product. The Docker Desktop trials are from the [original comparison](#docker-desktop). The Windows memory counts exclude WSL.
@@ -29,7 +12,7 @@ The same Windows 11 PC ran the standard Wisp 0.3.1 engine on 20 December and Doc
 | Last minute of five after build | 13.6 MiB | 257.5 MiB |
 | Build a 1 GiB layer and compress it | 58.9 s | 103.0 s |
 
-Wisp used 6.4 MiB of Windows memory with the engine stopped in a separate window. Docker Desktop’s engine stayed running. See [charts, measurements and limitations](benchmarks/2026-12-20/docker-desktop.md) and [individual runs](benchmarks/2026-12-20/docker-desktop.csv).
+Wisp used 6.4 MiB of Windows memory with the engine stopped in a separate window. Docker Desktop’s engine stayed running. See [charts, measurements and limitations](benchmarks/2026-12-20/docker-desktop.md), [individual runs](benchmarks/2026-12-20/docker-desktop.csv) and [interactive charts for local viewing](benchmarks/2026-12-20/index.html).
 
 ## Earlier Wisp and Docker Desktop measurements
 
