@@ -1,5 +1,7 @@
 import { Theme } from "../theme.slint";
 import { RunningRow } from "../globals/dashboard.slint";
+import { ComposeState } from "../globals/compose-state.slint";
+import { ProcessPhase } from "../types.slint";
 import { EmptyState } from "empty-state.slint";
 import { IconButton } from "icon-button.slint";
 import { Icon, Icons } from "icon.slint";
@@ -61,6 +63,9 @@ component RunningItem inherits Rectangle {
             IconButton {
                 icon: Icons.stop;
                 label: "Stop " + root.item.name;
+                enabled: !root.item.busy && !(root.item.project
+                    && ComposeState.run.phase == ProcessPhase.running
+                    && ComposeState.run.project == root.item.name);
                 clicked => {
                     root.stop();
                 }
@@ -70,6 +75,7 @@ component RunningItem inherits Rectangle {
 }
 
 export component RunningList inherits VerticalLayout {
+    in property <bool> engine-running;
     in property <[RunningRow]> rows;
     in property <string> more;
     callback stop(row: RunningRow);
@@ -82,8 +88,10 @@ export component RunningList inherits VerticalLayout {
 
     if root.rows.length == 0: EmptyState {
         icon: Icons.containers;
-        title: "Nothing running";
-        message: "Containers you start with docker or Compose appear here.";
+        title: root.engine-running ? "Engine running" : "No running containers";
+        message: root.engine-running
+            ? "Docker and containerd can use CPU and RAM even with no containers running. Engine RAM also includes cached files."
+            : "Containers you start with Docker or Compose appear here.";
     }
     for row in root.rows: RunningItem {
         item: row;

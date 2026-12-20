@@ -13,6 +13,7 @@ import { ConfirmDialog } from "components/confirm-dialog.slint";
 import { ConnectionBanner } from "components/connection-banner.slint";
 import { Icons } from "components/icon.slint";
 import { ComposeCreateDialog } from "components/compose-create-dialog.slint";
+import { ComposeRunDialog } from "components/compose-run-dialog.slint";
 import { PullOverlay } from "components/pull-overlay.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { Toast } from "components/toast.slint";
@@ -66,6 +67,7 @@ export component AppWindow inherits Window {
     in property <ListStats> container-stats;
     in property <ListStats> image-stats;
     in property <ContainerSelection> container-selection;
+    in-out property <int> container-action-generation;
     in property <ImageSelection> image-selection;
     in property <PruneEstimate> prune-estimate;
     in property <ImageDetail> image-detail;
@@ -540,6 +542,16 @@ export component AppWindow inherits Window {
         engine: root.engine;
         feed-live: root.resource-feed.phase == FeedPhase.live;
         start-engine => { root.start-engine(); }
+    }
+
+    if ComposeState.run.visible: ComposeRunDialog {
+        width: parent.width;
+        height: parent.height;
+        run: ComposeState.run;
+        lines: ComposeState.run-lines;
+        cancel-run => { ComposeState.cancel-run(); }
+        copy-output => { ComposeState.copy-output(); }
+        closed => { ComposeState.close-run(); }
     }
 
     if PullFlow.open: PullOverlay {

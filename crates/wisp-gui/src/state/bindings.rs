@@ -13,7 +13,7 @@ use crate::{
         compose, networks, reference,
         resources::{
             Change, Filter, ImageEntry, Nav, Resource, ResourceList, ResourceView, Sort,
-            Transition, query::Column,
+            query::Column,
         },
         run_form::{self, RunForm},
         volumes,
@@ -58,11 +58,29 @@ fn filter(filter: &ui::ListFilter) -> Filter {
     }
 }
 
+pub(super) fn sync_container_selection(app: &AppWindow, view: &ResourceView<'_>) {
+    let mut selected = view.containers.selected_items();
+    let run = app.global::<ui::ComposeState>().get_run();
+    let mut selection = actions::container_selection(&selected);
+    if run.phase == ui::ProcessPhase::Running {
+        selected.retain(|container| !compose::busy(&run, container));
+        if count(selected.len()) != selection.count {
+            // The selection stays intact. Only the commands that can run change.
+            selection = ui::ContainerSelection {
+                count: selection.count,
+                names: selection.names,
+                ..actions::container_selection(&selected)
+            };
+        }
+    }
+    app.set_container_selection(selection);
+}
+
 /// Pushes what the toolbars, dialogs and headers show: selection, enablement, counts and sort.
 pub fn sync(app: &AppWindow, view: &ResourceView<'_>) {
     let containers = view.containers;
     let images = view.images;
-    app.set_container_selection(actions::container_selection(&containers.selected_items()));
+    sync_container_selection(app, view);
     app.set_container_sort(sort_state(containers.sort()));
     app.set_container_stats(stats(
         "container",
@@ -273,24 +291,50 @@ fn send_containers(app: &slint::Weak<AppWindow>, requests: &Requests, op: Contai
     request_containers(&app, requests, op, actions::targets(op, &selected));
 }
 
-/// Shows the containers as starting, stopping and so on until dockerd has answered (GH-286).
+/// Marks pending actions until dockerd answers. Returns whether a request was sent.
 pub fn request_containers(
     app: &AppWindow,
     requests: &Requests,
     op: ContainerOp,
-    targets: Vec<Target>,
-) {
-    if targets.is_empty() {
-        return;
+    mut targets: Vec<Target>,
+) -> bool {
+    // The dashboard and detail view also come through here. Recheck the latest
+    // state, including project commands that can continue with their dialog hidden.
+    let run = app.global::<ui::ComposeState>().get_run();
+    let mut skipped = false;
+    let bound = view(app, |view| {
+        targets.retain(|target| {
+            view.containers.get(&target.id).is_some_and(|container| {
+                if compose::busy(&run, &container) {
+                    skipped = true;
+                    return false;
+                }
+                actions::op_applies(op, &container)
+            })
+        });
+    });
+    if skipped {
+        compose::report_busy(app, &run, targets.is_empty());
     }
+    if bound.is_none() || targets.is_empty() {
+        return false;
+    }
+    let generation = app.get_container_action_generation().wrapping_add(1);
+    app.set_container_action_generation(generation);
     super::store::apply_resources(
         app,
         vec![Change::Transition {
             ids: targets.iter().map(|target| target.id.clone()).collect(),
-            transition: Some(Transition::of(op)),
+            generation,
+            op: Some(op),
         }],
     );
-    requests(Request::Containers { op, targets });
+    requests(Request::Containers {
+        generation,
+        op,
+        targets,
+    });
+    true
 }
 
 pub fn bind_actions(app: &AppWindow, requests: &Requests) {

@@ -232,13 +232,17 @@ wispd collects metrics only while at least one connection subscribes to `metrics
 - `host.wispd` is wispd itself; `host.vmmem` is `vmmemWSL`, the WSL VM, which also runs the user's other distros. Either is missing when Windows does not answer the process query.
 - `vm`, `engine` and `containers` are missing while the engine is not running, when its wisp-agent is older than agent protocol 1.2 or did not report its version (it would not answer `metrics`), and in a sample whose `metrics` request failed or took longer than 5 s. CPU rates start over after such a sample. `engine` is the cgroup `/wisp` (engine and containers). `memory.used` is `current` minus the inactive page cache, which `docker stats` reports as usage; `max` is missing without a limit.
 - `containers` lists every container cgroup under `/wisp/containers` with its full id and the name from dockerd; `name` is missing when dockerd's `config.v2.json` cannot be read. `block_io` and `net` are totals since the container started; `net` is missing for `--network host` (the VM's own namespace), for `--network none` (only `lo`) and for a container without a process.
-- `disk` is in every 15th sample (30 s): the `disk_usage` report without `docker system df`.
+- `disk` is the `disk_usage` report without `docker system df`. Collection starts alongside the other metrics on the first tick and every 15 ticks (30 s) thereafter. The optional reading is omitted if it takes longer than 500 ms. The dashboard and CLI expire a previous disk reading after 32 s.
+
+An engine state change cancels an in-flight sample and resets the guest CPU counters and disk schedule. Windows process counters continue. The dashboard uses `get_metrics` to seed its charts and waits for a live event before showing current values. Missing metrics alone do not indicate that the engine has stopped.
 
 `wisp stats` shows the samples like `docker stats` (`--no-stream`, `--json`); `wisp status --watch` adds the summary to the status and reads the status again with every sample. Against a wispd older than 1.3 it shows the status once, then the error.
 
 ### The engine poll
 
 While the engine runs, wispd sends wisp-agent one `stats` request every 10 s, whether or not anyone subscribes. It reads six small files of `/wisp` and has three users: the `oom` event (the `oom_kill` counter in `memory.events`), the engine's memory in the tray's tooltip, and the decision when to [reclaim memory](config.md#memory-reclaim) after a pull or build. While the engine is stopped it does not run.
+
+If a poll fails or takes over 5 s, the tray hides the previous memory reading. Every engine transition cancels the old poll and releases its agent connection. A restart can produce a single `Running` notification when transitions happen quickly. In that case wispd still reacquires the connection and applies resource limits to the new engine.
 
 #41 asks for "no periodic calls without subscribers". wispd reads that as "no metrics sampling without subscribers", and keeps the poll (GH-96):
 

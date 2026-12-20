@@ -11,6 +11,7 @@ export component ResourcePage inherits VerticalLayout {
     in property <string> noun;
     in property <string> search;
     in property <string> create-label;
+    in property <string> create-icon: Icons.plus;
     callback create();
     callback search-edited(text: string);
 
@@ -24,7 +25,7 @@ export component ResourcePage inherits VerticalLayout {
         subtitle: root.subtitle;
         if root.create-label != "": Button {
             text: root.create-label;
-            icon: Icons.plus;
+            icon: root.create-icon;
             kind: ButtonKind.primary;
             clicked => { root.create(); }
         }

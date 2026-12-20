@@ -144,6 +144,14 @@ async fn next_connection(updates: &mut UnboundedReceiver<Update>) -> Connection 
     }
 }
 
+async fn next_metrics(updates: &mut UnboundedReceiver<Update>) -> MetricsUpdate {
+    loop {
+        if let Update::Metrics(update) = next(updates).await {
+            return update;
+        }
+    }
+}
+
 fn options(endpoint: Endpoint, dir: &tempfile::TempDir) -> IpcOptions {
     IpcOptions {
         endpoint,
@@ -151,6 +159,99 @@ fn options(endpoint: Endpoint, dir: &tempfile::TempDir) -> IpcOptions {
         config_file: dir.path().join("config.toml"),
         retry_interval: Duration::from_millis(100),
     }
+}
+
+#[tokio::test]
+async fn a_running_event_advances_the_engine_session_but_a_state_snapshot_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint();
+    let server = serve(&endpoint).await;
+    *server.daemon.state.lock().unwrap() = EngineState::Running;
+    let (sink, mut updates) = channel_sink();
+    let (commands, receiver) = unbounded_channel();
+    let (sender, mut running) = tokio::sync::watch::channel(false);
+    let client = tokio::spawn(ipc::run_with_engine(
+        options(endpoint, &dir),
+        receiver,
+        sink,
+        sender,
+    ));
+    assert_eq!(next_connection(&mut updates).await, Connection::Connecting);
+    assert_eq!(
+        next_connection(&mut updates).await.engine(),
+        Some(&EngineState::Running),
+    );
+    assert!(*running.borrow_and_update());
+    commands.send(Command::WatchMetrics(true)).unwrap();
+    assert!(matches!(
+        next_metrics(&mut updates).await,
+        MetricsUpdate::History(_),
+    ));
+    let mut sample = MetricsSample {
+        at: 2_000,
+        engine: Some(Default::default()),
+        ..MetricsSample::default()
+    };
+    server
+        .events
+        .publish(Event::Metrics(Box::new(sample.clone())));
+    assert_eq!(
+        next_metrics(&mut updates).await,
+        MetricsUpdate::Sample(Box::new(sample.clone())),
+    );
+    commands.send(Command::Reconnect).unwrap();
+    loop {
+        match next(&mut updates).await {
+            Update::Connection(connection) => {
+                assert_eq!(connection.engine(), Some(&EngineState::Running));
+                break;
+            }
+            Update::Metrics(update) => panic!("a refresh changed the live readings: {update:?}"),
+            _ => {}
+        }
+    }
+    assert!(
+        !running.has_changed().unwrap(),
+        "a refresh leaves active work alone",
+    );
+    server
+        .events
+        .publish(Event::EngineState(EngineState::Running));
+    loop {
+        match next(&mut updates).await {
+            Update::Metrics(update) => {
+                assert_eq!(update, MetricsUpdate::Unavailable);
+                break;
+            }
+            Update::Connection(_) => panic!("a restart kept the previous engine's readings"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        next_connection(&mut updates).await.engine(),
+        Some(&EngineState::Running),
+    );
+    assert!(
+        running.has_changed().unwrap(),
+        "a coalesced restart invalidates old work",
+    );
+    // The independent metrics queue can still deliver a point from the previous engine.
+    sample.at += 1;
+    server
+        .events
+        .publish(Event::Metrics(Box::new(sample.clone())));
+    sample.at = u64::MAX;
+    server
+        .events
+        .publish(Event::Metrics(Box::new(sample.clone())));
+    assert_eq!(
+        next_metrics(&mut updates).await,
+        MetricsUpdate::Sample(Box::new(sample)),
+    );
+    drop(commands);
+    timeout(WAIT, client).await.unwrap().unwrap();
+    server.stop.send(()).unwrap();
+    timeout(WAIT, server.task).await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -300,6 +401,12 @@ async fn metrics_are_followed_only_while_wanted() {
 
     commands.send(Command::WatchMetrics(false)).unwrap();
     metrics_subscribers(&server, 0).await;
+    loop {
+        if let Update::Metrics(update) = next(&mut updates).await {
+            assert_eq!(update, MetricsUpdate::Unavailable);
+            break;
+        }
+    }
 
     commands.send(Command::WatchMetrics(true)).unwrap();
     metrics_subscribers(&server, 1).await;

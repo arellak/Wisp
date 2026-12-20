@@ -104,6 +104,7 @@ impl Resource for Container {
                 ContainerState::Running | ContainerState::Restarting,
             ),
             paused: self.state == ContainerState::Paused,
+            busy: self.transition.is_some(),
         }
     }
 
@@ -156,6 +157,7 @@ impl Resource for Container {
             expanded,
             members: project.count_label().into(),
             running: project.running > 0,
+            busy: members.iter().any(|c| c.transition.is_some()),
             ..ContainerRow::default()
         })
     }

@@ -25,6 +25,7 @@ use wisp_gui::{
             control::{ImageDetail, PruneReport},
             objects::{NetworkDetail, VolumeDetail},
         },
+        engine_queue,
     },
     state::pull::{PullFailure, PullPhase, PullView},
 };
@@ -33,6 +34,8 @@ use wisp_gui::{
 struct World {
     calls: Vec<String>,
     failing: HashSet<String>,
+    held: HashSet<String>,
+    unresponsive: HashSet<String>,
     pulls: Vec<mpsc::UnboundedSender<Result<PullMessage, ApiError>>>,
 }
 
@@ -96,7 +99,17 @@ impl FakeControl {
 
 impl DockerControl for FakeControl {
     async fn container(&self, id: &str, op: ContainerOp) -> Result<(), ApiError> {
-        self.call(format!("{} {id}", op.verb()))
+        self.call(format!("{} {id}", op.verb()))?;
+        let unresponsive = self.0.borrow().unresponsive.contains(id);
+        if unresponsive {
+            sleep(Duration::from_secs(35)).await;
+            return Err(ApiError::ShutdownUnconfirmed);
+        }
+        let held = self.0.borrow().held.contains(id);
+        if held {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
     }
 
     async fn remove_image(&self, reference: &str, force: bool) -> Result<(), ApiError> {
@@ -234,7 +247,7 @@ struct Harness {
     trims: Rc<Cell<usize>>,
     starts: Rc<Cell<usize>>,
     recorder: Recorder,
-    requests: mpsc::UnboundedSender<Request>,
+    requests: engine_queue::Sender<Request>,
     running: watch::Sender<bool>,
 }
 
@@ -242,8 +255,8 @@ impl Harness {
     fn start(local: &LocalSet, running: bool) -> Self {
         let api = FakeControl::default();
         let recorder = Recorder::default();
-        let (requests, receiver) = mpsc::unbounded_channel();
         let (running, watch) = watch::channel(running);
+        let (requests, receiver) = engine_queue::channel(&watch);
         let trims = Rc::new(Cell::new(0));
         let counted = trims.clone();
         let starts = Rc::new(Cell::new(0));
@@ -299,6 +312,7 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
         .run_until(async {
             let h = Harness::start(&local, false);
             h.send(Request::Containers {
+                generation: 1,
                 op: ContainerOp::Stop,
                 targets: vec![target("web")],
             })
@@ -308,7 +322,10 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
             assert_eq!(
                 h.recorder.take(),
                 [
-                    ActionUpdate::ContainersSettled(vec!["id-web".to_owned()]),
+                    ActionUpdate::ContainersSettled {
+                        generation: 1,
+                        ids: vec!["id-web".to_owned()],
+                    },
                     ActionUpdate::EngineRequired,
                     ActionUpdate::EngineRequired,
                 ],
@@ -318,6 +335,7 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
 
             h.running.send_replace(true);
             h.send(Request::Containers {
+                generation: 2,
                 op: ContainerOp::Stop,
                 targets: vec![target("web")],
             })
@@ -325,7 +343,10 @@ async fn a_stopped_engine_gets_no_requests_and_offers_to_start_it() {
             assert_eq!(h.api.calls(), ["stop id-web"]);
             assert_eq!(
                 h.recorder.take(),
-                [ActionUpdate::ContainersSettled(vec!["id-web".to_owned()])],
+                [ActionUpdate::ContainersSettled {
+                    generation: 2,
+                    ids: vec!["id-web".to_owned()],
+                }],
                 "success shows through the events feed",
             );
         })
@@ -452,6 +473,133 @@ async fn pull_errors_are_sorted_for_the_dialog() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_queued_stop_is_rejected_if_the_engine_restarts_before_dispatch() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let stop = |generation| Request::Containers {
+                generation,
+                op: ContainerOp::Stop,
+                targets: vec![target("web")],
+            };
+            // No yield between the click and both edges. The newest value is true.
+            h.requests.send(stop(1)).unwrap();
+            h.running.send_replace(false);
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(1)).await;
+            assert!(h.api.calls().is_empty());
+            assert!(matches!(
+                h.recorder.take().as_slice(),
+                [
+                    ActionUpdate::ContainersSettled { generation: 1, ids },
+                    ActionUpdate::Failed { .. },
+                ] if ids == &["id-web"],
+            ));
+
+            h.send(stop(2)).await;
+            assert_eq!(h.api.calls(), ["stop id-web"]);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_stops_settle_early_and_queued_stops_do_not_wake_a_stopped_engine() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let names = ["a", "b", "c", "d", "e", "f"];
+            h.api.0.borrow_mut().held = names[1..].iter().map(|n| format!("id-{n}")).collect();
+            h.send(Request::Containers {
+                generation: 3,
+                op: ContainerOp::Stop,
+                targets: names.map(target).to_vec(),
+            })
+            .await;
+            assert_eq!(h.api.calls().len(), 5);
+            assert_eq!(
+                h.recorder.take(),
+                [ActionUpdate::ContainersSettled {
+                    generation: 3,
+                    ids: vec!["id-a".to_owned()],
+                }],
+                "one slow container cannot hold the other transitions open",
+            );
+            h.send(Request::Containers {
+                generation: 4,
+                op: ContainerOp::Stop,
+                targets: vec![target("later")],
+            })
+            .await;
+            assert_eq!(h.api.calls().len(), 5, "the parallel limit spans requests");
+            h.running.send_replace(false);
+            sleep(Duration::from_millis(1)).await;
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(h.api.calls().len(), 5, "nothing is replayed after restart");
+            let mut settled = Vec::new();
+            for update in h.recorder.take() {
+                if let ActionUpdate::ContainersSettled { generation, ids } = update {
+                    settled.extend(ids.into_iter().map(|id| (generation, id)));
+                }
+            }
+            settled.sort();
+            let mut expected: Vec<_> = names[1..].iter().map(|n| (3, format!("id-{n}"))).collect();
+            expected.push((4, "id-later".to_owned()));
+            assert_eq!(settled, expected);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_probe_settles_the_whole_batch_before_sending_another_wave() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+            h.api.0.borrow_mut().unresponsive.insert("id-a".to_owned());
+            h.api.0.borrow_mut().held = names[1..4].iter().map(|n| format!("id-{n}")).collect();
+            h.send(Request::Containers {
+                generation: 1,
+                op: ContainerOp::Stop,
+                targets: names.map(target).to_vec(),
+            })
+            .await;
+            assert_eq!(h.api.calls().len(), 4);
+            sleep(Duration::from_secs(35)).await;
+            assert_eq!(
+                h.api.calls().len(),
+                4,
+                "no second wave on an unreachable API",
+            );
+            let mut settled = Vec::new();
+            let mut errors = Vec::new();
+            for update in h.recorder.take() {
+                match update {
+                    ActionUpdate::ContainersSettled { generation: 1, ids } => settled.extend(ids),
+                    ActionUpdate::Failed { title, message } => errors.push((title, message)),
+                    other => panic!("unexpected update: {other:?}"),
+                }
+            }
+            settled.sort();
+            assert_eq!(settled, names.map(|n| format!("id-{n}")));
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].0.contains("confirm"));
+            assert!(errors[0].1.contains("8 requests were not sent"));
+            h.send(Request::Containers {
+                generation: 2,
+                op: ContainerOp::Stop,
+                targets: vec![target("later")],
+            })
+            .await;
+            assert_eq!(h.api.calls().len(), 5, "a fresh action can use the slots");
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_bulk_action_reports_failures_in_one_toast() {
     let local = LocalSet::new();
     local
@@ -460,6 +608,7 @@ async fn a_bulk_action_reports_failures_in_one_toast() {
             h.api.fail("remove id-b");
             h.api.fail("remove id-c");
             h.send(Request::Containers {
+                generation: 5,
                 op: ContainerOp::Remove { volumes: true },
                 targets: ["a", "b", "c", "d", "e"].map(target).to_vec(),
             })
@@ -479,9 +628,10 @@ async fn a_bulk_action_reports_failures_in_one_toast() {
             assert_eq!(
                 h.recorder.take(),
                 [
-                    ActionUpdate::ContainersSettled(
-                        ["a", "b", "c", "d", "e"].map(|n| format!("id-{n}")).to_vec(),
-                    ),
+                    ActionUpdate::ContainersSettled {
+                        generation: 5,
+                        ids: ["a", "b", "c", "d", "e"].map(|n| format!("id-{n}")).to_vec(),
+                    },
                     ActionUpdate::Failed {
                         title: "Could not remove 2 containers".to_owned(),
                         message: "conflict: remove id-b (1 more failed)".to_owned(),

@@ -6,7 +6,7 @@ mod maintenance;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use tokio::{
-    sync::Mutex,
+    sync::{Mutex, OwnedMutexGuard},
     time::{Instant, timeout},
 };
 use tracing::{info, warn};
@@ -108,6 +108,7 @@ pub struct DiskService<H, D> {
     disk: Arc<D>,
     activity: Arc<Activity>,
     compacting: Mutex<()>,
+    sampling: Arc<Mutex<()>>,
 }
 
 impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
@@ -117,6 +118,7 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
             disk,
             activity,
             compacting: Mutex::new(()),
+            sampling: Arc::default(),
         }
     }
 
@@ -134,13 +136,18 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
     }
 
     pub async fn report(&self) -> Result<DiskReport, DiskServiceError> {
-        self.report_with(DockerUsage::Include).await
+        self.report_with(ReportMode::Full).await
     }
 
-    async fn report_with(&self, docker: DockerUsage) -> Result<DiskReport, DiskServiceError> {
-        let vhdx = self.vhdx().await?;
+    async fn report_with(&self, mode: ReportMode) -> Result<DiskReport, DiskServiceError> {
         let disk = self.disk.clone();
-        let host = match tokio::task::spawn_blocking(move || disk.host_drive()).await? {
+        // Cancelling the async sample cannot interrupt a Windows filesystem call.
+        // Keep the sampling permit with that work until both host lookups finish.
+        let (vhdx, host, mode) = tokio::task::spawn_blocking(move || {
+            disk.vhdx().map(|vhdx| (vhdx, disk.host_drive(), mode))
+        })
+        .await??;
+        let host = match host {
             Ok(host) => Some(host),
             Err(e) => {
                 warn!(error = %e, "cannot read the free space of the Wisp drive");
@@ -151,9 +158,9 @@ impl<H: EngineHost, D: DiskControl> DiskService<H, D> {
             vhdx,
             host,
             filesystem: self.filesystem().await,
-            docker: match docker {
-                DockerUsage::Include => self.docker_usage().await,
-                DockerUsage::Skip => None,
+            docker: match mode {
+                ReportMode::Full => self.docker_usage().await,
+                ReportMode::Sample(_permit) => None,
             },
             warnings: Vec::new(),
         };
@@ -335,16 +342,16 @@ async fn request_trim(
 
 /// `docker system df` walks every volume and goes through the relay, where it counts as engine
 /// use; the resource monitor's samples leave it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DockerUsage {
-    Include,
-    Skip,
+enum ReportMode {
+    Full,
+    Sample(OwnedMutexGuard<()>),
 }
 
 impl<H: EngineHost, D: DiskControl> DiskSampler for DiskService<H, D> {
     fn sample(&self) -> SampleFuture<'_> {
         Box::pin(async move {
-            self.report_with(DockerUsage::Skip)
+            let permit = self.sampling.clone().try_lock_owned().ok()?;
+            self.report_with(ReportMode::Sample(permit))
                 .await
                 .inspect_err(|e| warn!(error = %e, "cannot sample the engine disk"))
                 .ok()

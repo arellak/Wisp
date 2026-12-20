@@ -129,8 +129,8 @@ pub fn tooltip(
 fn memory_text(memory: EngineMemory) -> String {
     let current = ByteSize(memory.current);
     match memory.max {
-        Some(max) => format!("{current} of {} memory", ByteSize(max)),
-        None => format!("{current} memory"),
+        Some(max) => format!("{current} of {} RAM incl. cache", ByteSize(max)),
+        None => format!("{current} RAM incl. cache"),
     }
 }
 
@@ -293,7 +293,7 @@ mod tests {
         };
         assert_eq!(
             tooltip(&EngineState::Running, Some(memory), None),
-            "Wisp: Engine running, 412MiB of 4GiB memory",
+            "Wisp: Engine running, 412MiB of 4GiB RAM incl. cache",
         );
         assert_eq!(
             tooltip(
@@ -304,7 +304,7 @@ mod tests {
                 }),
                 None,
             ),
-            "Wisp: Engine running, 412MiB memory",
+            "Wisp: Engine running, 412MiB RAM incl. cache",
         );
         assert_eq!(
             tooltip(&EngineState::Stopping, Some(memory), Some(&docker())),
@@ -313,7 +313,8 @@ mod tests {
         );
         assert_eq!(
             tooltip(&EngineState::Running, Some(memory), Some(&docker())),
-            "Wisp: Engine running, 412MiB of 4GiB memory, started by docker.exe (pwsh.exe)",
+            "Wisp: Engine running, 412MiB of 4GiB RAM incl. cache, \
+             started by docker.exe (pwsh.exe)",
         );
         assert_eq!(
             tooltip(&EngineState::Running, None, Some(&ApiClient::default())),

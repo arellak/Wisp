@@ -240,6 +240,7 @@ fn containers_and_images_pages_with_data() {
         recorded.take(),
         [
             Request::Containers {
+                generation: 1,
                 op: ContainerOp::Start,
                 targets: vec![
                     Target {
@@ -253,6 +254,7 @@ fn containers_and_images_pages_with_data() {
                 ],
             },
             Request::Containers {
+                generation: 2,
                 op: ContainerOp::Unpause,
                 targets: vec![Target {
                     id: format!("{:064x}", 1),
@@ -267,13 +269,15 @@ fn containers_and_images_pages_with_data() {
         !selection.can_start && !selection.can_unpause,
         "GH-286: nothing applies while the requests are under way",
     );
-    store::apply(
-        &app,
-        &context,
-        Update::Action(ActionUpdate::ContainersSettled(
-            (0..3).map(|i| format!("{i:064x}")).collect(),
-        )),
-    );
+    let settle = |generation, ids| {
+        store::apply(
+            &app,
+            &context,
+            Update::Action(ActionUpdate::ContainersSettled { generation, ids }),
+        );
+    };
+    settle(1, vec![format!("{:064x}", 0), format!("{:064x}", 2)]);
+    settle(2, vec![format!("{:064x}", 1)]);
     assert!(app.get_container_selection().can_start);
 
     press(&app, Key::Delete);
@@ -286,21 +290,16 @@ fn containers_and_images_pages_with_data() {
     app.invoke_remove_containers(true);
     assert!(matches!(
         recorded.take().as_slice(),
-        [Request::Containers { op: ContainerOp::Remove { volumes: true }, targets }] if targets.len() == 3,
+        [Request::Containers { op: ContainerOp::Remove { volumes: true }, targets, .. }] if targets.len() == 3,
     ));
-    store::apply(
-        &app,
-        &context,
-        Update::Action(ActionUpdate::ContainersSettled(
-            (0..3).map(|i| format!("{i:064x}")).collect(),
-        )),
-    );
+    settle(3, (0..3).map(|i| format!("{i:064x}")).collect());
 
     let removed = |recorded: &Recorded| match recorded.take().as_slice() {
         [
             Request::Containers {
                 op: ContainerOp::Remove { volumes },
                 targets,
+                ..
             },
         ] if targets.len() == 1 => *volumes,
         other => panic!("expected one removal, got {other:?}"),
@@ -336,13 +335,9 @@ fn containers_and_images_pages_with_data() {
     }
     press(&app, Key::Return);
     assert!(!removed(&recorded), "the next deletion starts unchecked");
-    store::apply(
-        &app,
-        &context,
-        Update::Action(ActionUpdate::ContainersSettled(
-            (0..CONTAINERS).map(|i| format!("{i:064x}")).collect(),
-        )),
-    );
+    for (generation, i) in [(4, 2), (5, 3), (6, 4)] {
+        settle(generation, vec![format!("{i:064x}")]);
+    }
 
     click_row(&app, 0);
     with_modifier(&app, Key::Control, "a");

@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod compose;
 pub mod daemon;
 pub mod docker;
+pub mod engine_queue;
 pub mod folder;
 pub mod ipc;
 pub mod migration;

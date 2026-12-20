@@ -76,7 +76,7 @@ export component DashboardPage inherits Rectangle {
             }
             if root.running: HorizontalLayout {
                 spacing: Theme.space-l;
-                height: 168px;
+                height: 184px;
                 for tile in DashboardData.tiles: StatCard {
                     horizontal-stretch: 1;
                     tile: tile;
@@ -132,6 +132,7 @@ export component DashboardPage inherits Rectangle {
                     title: "Running";
                     horizontal-stretch: 2;
                     RunningList {
+                        engine-running: root.running;
                         rows: DashboardData.running;
                         more: DashboardData.running-more;
                         stop(row) => {

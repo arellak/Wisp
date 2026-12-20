@@ -14,7 +14,7 @@ use tokio::sync::{
     watch,
 };
 use tracing::{debug, warn};
-use wisp_core::{Config, EngineState, Paths, config::WindowGeometry};
+use wisp_core::{Config, Paths, config::WindowGeometry};
 use wisp_doctor::Target;
 use wisp_ipc::{DEFAULT_DOCKER_PIPE, Endpoint, EndpointError, GuiPage, InstanceArgs};
 use wisp_platform::wsl::DistroName;
@@ -28,7 +28,7 @@ use crate::{
             self, ActionOptions, ActionUpdate, BollardApi, ContainerSignal, DetailCommand,
             DetailOptions, FeedOptions, Hooks, Request, files::explorer::Shown,
         },
-        folder, ipc,
+        engine_queue, folder, ipc,
         migration::{self as migration_service, MigrationCommand, MigrationOptions},
         terminal::TerminalLauncher,
         troubleshoot,
@@ -111,9 +111,10 @@ pub fn run(options: Options) -> Result<(), GuiError> {
     };
 
     let (troubleshoot_sender, troubleshoot_commands) = unbounded_channel();
-    let (request_sender, requests) = unbounded_channel();
+    let (engine_running, running) = watch::channel(false);
+    let (request_sender, requests) = engine_queue::channel(&running);
     let (detail_sender, detail_commands) = unbounded_channel();
-    let (compose_sender, compose_commands) = unbounded_channel();
+    let (compose_sender, compose_commands) = engine_queue::channel(&running);
     let (commands, command_receiver) = unbounded_channel();
     let settings_sender = commands.clone();
     let send: Requests = Rc::new(move |request| {
@@ -163,6 +164,7 @@ pub fn run(options: Options) -> Result<(), GuiError> {
         },
         &options.docker_pipe,
         Channels {
+            engine_running,
             commands: commands.clone(),
             ipc: command_receiver,
             requests,
@@ -286,15 +288,16 @@ fn ui_sink(app: &AppWindow, context: StoreContext) -> Sink {
 }
 
 struct Channels {
+    engine_running: watch::Sender<bool>,
     commands: UnboundedSender<Command>,
     ipc: UnboundedReceiver<Command>,
     registries: tokio::sync::mpsc::Receiver<crate::state::registry::Job>,
-    requests: UnboundedReceiver<Request>,
+    requests: engine_queue::Receiver<Request>,
     detail: UnboundedReceiver<DetailCommand>,
     files: UnboundedReceiver<crate::state::files::Job>,
     explorer: Arc<Shown>,
     tty: tokio::sync::mpsc::Receiver<docker::tty::Attach>,
-    compose: UnboundedReceiver<ComposeCommand>,
+    compose: engine_queue::Receiver<ComposeCommand>,
     troubleshoot: UnboundedReceiver<TroubleshootCommand>,
     builds: UnboundedReceiver<crate::state::builds::Job>,
 }
@@ -311,17 +314,21 @@ fn spawn_services(
     target: Target,
     sink: Sink,
 ) -> Result<(), GuiError> {
-    let (engine_running, running) = watch::channel(false);
-    let ipc_sink: Sink = {
-        let sink = sink.clone();
-        Arc::new(move |update| {
-            if let Update::Connection(connection) = &update {
-                let now = connection.engine() == Some(&EngineState::Running);
-                engine_running.send_if_modified(|was| std::mem::replace(was, now) != now);
-            }
-            sink(update);
-        })
-    };
+    let Channels {
+        engine_running,
+        commands: trim,
+        ipc: receiver,
+        registries,
+        requests,
+        detail,
+        files,
+        explorer,
+        tty,
+        compose: compose_commands,
+        troubleshoot: troubleshoot_commands,
+        builds,
+    } = channels;
+    let running = engine_running.subscribe();
     let api = match BollardApi::for_pipe(docker_pipe) {
         Ok(api) => Some(api),
         Err(error) => {
@@ -344,19 +351,6 @@ fn spawn_services(
             sink(update);
         })
     };
-    let Channels {
-        commands: trim,
-        ipc: receiver,
-        registries,
-        requests,
-        detail,
-        files,
-        explorer,
-        tty,
-        compose: compose_commands,
-        troubleshoot: troubleshoot_commands,
-        builds,
-    } = channels;
     let registry = crate::services::registry::Client::new(&target.paths, docker_pipe);
     let buildx = crate::services::builds::Buildx::new(&target.paths, docker_pipe, TokioRunner);
     let prune = trim.clone();
@@ -407,7 +401,7 @@ fn spawn_services(
                     }
                 };
                 tokio::join!(
-                    ipc::run(options, receiver, ipc_sink),
+                    ipc::run_with_engine(options, receiver, sink, engine_running),
                     crate::state::registry::run(registry, registries),
                     feed,
                     actions,
@@ -425,7 +419,7 @@ fn spawn_services(
 
 async fn actions(
     api: Option<BollardApi>,
-    mut requests: UnboundedReceiver<Request>,
+    mut requests: engine_queue::Receiver<Request>,
     running: watch::Receiver<bool>,
     sink: Sink,
     hooks: Hooks,
@@ -436,7 +430,8 @@ async fn actions(
             docker::actions::run(api, options, requests, running, sink, hooks).await;
         }
         None => {
-            while requests.recv().await.is_some() {
+            while let Some(request) = requests.recv().await {
+                docker::actions::settle_unsent(request.command, &sink);
                 sink(Update::Action(ActionUpdate::Failed {
                     title: "The Docker API is not available".to_owned(),
                     message: "See the GUI log for details.".to_owned(),

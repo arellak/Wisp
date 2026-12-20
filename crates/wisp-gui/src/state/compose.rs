@@ -10,7 +10,7 @@ use crate::{
         docker::Request,
     },
     state::{
-        bindings::{Requests, view},
+        bindings::{self, Requests, view},
         detail::{self, export},
         logs::{CONTAINER_CAPACITY, LogModel},
         resources::{ComposeProject, Container, Resource, ResourceList, ResourceView},
@@ -231,25 +231,77 @@ fn target(app: &AppWindow) -> Option<ProjectRef> {
     .flatten()
 }
 
-fn begin_run(app: &AppWindow, title: String, visible: bool) -> u64 {
+pub(super) fn busy(run: &ComposeRun, container: &Container) -> bool {
+    run.phase == ProcessPhase::Running && container.project() == Some(run.project.as_str())
+}
+
+pub(super) fn report_busy(app: &AppWindow, run: &ComposeRun, all_skipped: bool) {
+    let state = app.global::<ComposeState>();
+    if all_skipped && !state.get_checking() {
+        state.invoke_show_run();
+    } else {
+        toast(
+            app,
+            StatusTone::Warning,
+            &format!("Skipped containers in {}", run.project),
+            "A Compose command is still running for this project.",
+        );
+    }
+}
+
+// Project commands can start and end without a container event.
+fn set_run_phase(app: &AppWindow, run: ComposeRun) {
+    app.global::<ComposeState>().set_run(run);
+    view(app, |view| {
+        bindings::sync_container_selection(app, &view);
+        detail::sync(app, &view, &[]);
+    });
+}
+
+fn begin_run(app: &AppWindow, project: &str, title: String, visible: bool) -> u64 {
     let state = app.global::<ComposeState>();
     let previous = state.get_run();
     let id = previous.id.saturating_add(1);
     with_model(&state.get_run_lines(), LogModel::clear);
-    state.set_run(ComposeRun {
-        visible,
-        id,
-        phase: ProcessPhase::Running,
-        title: title.into(),
-        command: "".into(),
-        message: "".into(),
-        revision: 0,
-    });
+    set_run_phase(
+        app,
+        ComposeRun {
+            visible,
+            id,
+            phase: ProcessPhase::Running,
+            project: project.into(),
+            title: title.into(),
+            command: "".into(),
+            message: "".into(),
+            revision: 0,
+        },
+    );
     u64::try_from(id).unwrap_or_default()
 }
 
 pub fn start(app: &AppWindow, requests: &Requests, project: ProjectRef, op: ComposeOp) {
-    let run = begin_run(app, format!("{} {}", op.title(), project.name), true);
+    let state = app.global::<ComposeState>();
+    if state.get_run().phase == ProcessPhase::Running {
+        if !state.get_checking() {
+            state.invoke_show_run();
+        }
+        return;
+    }
+    let busy = view(app, |view| {
+        view.containers
+            .count_where(|c| c.project() == Some(project.name.as_str()) && c.transition.is_some())
+    });
+    if busy.is_some_and(|count| count > 0) {
+        toast(
+            app,
+            StatusTone::Warning,
+            "Container action in progress",
+            "Wait for the project's container actions to finish, then try again.",
+        );
+        return;
+    }
+    let title = format!("{} {}", op.title(), project.name);
+    let run = begin_run(app, &project.name, title, true);
     requests(Request::Compose(ComposeCommand::Run { run, project, op }));
 }
 
@@ -298,7 +350,7 @@ pub fn apply(app: &AppWindow, update: ComposeUpdate) {
                 if phase != ProcessPhase::Cancelled {
                     state.set_create_error(message.into());
                 }
-                state.set_run(current);
+                set_run_phase(app, current);
                 return;
             }
             current.message = message.as_str().into();
@@ -318,7 +370,7 @@ pub fn apply(app: &AppWindow, update: ComposeUpdate) {
                     ),
                 }
             }
-            state.set_run(current);
+            set_run_phase(app, current);
         }
         ComposeUpdate::Logs {
             session: number,
@@ -397,7 +449,7 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
         }
         state.set_create_error("".into());
         state.set_checking(true);
-        let run = begin_run(&app, format!("Up {name}"), false);
+        let run = begin_run(&app, name, format!("Up {name}"), false);
         send(Request::Compose(ComposeCommand::Create {
             run,
             draft: Draft {

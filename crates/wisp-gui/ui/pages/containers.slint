@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { ColumnDef, ComposeOp, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ResourceFeed, SortState } from "../types.slint";
+import { ColumnDef, ComposeOp, ContainerOp, ContainerRow, ContainerSelection, DetailTab, EngineStatus, FeedPhase, ListFilter, ListKey, ListStats, ProcessPhase, ResourceFeed, SortState } from "../types.slint";
 import { ContainerCells, ContainerGroupCells } from "../components/container-cells.slint";
 import { ContainerRowMenu } from "../components/container-row-menu.slint";
 import { ContainerToolbar } from "../components/container-toolbar.slint";
@@ -45,6 +45,7 @@ export component ContainersPage inherits Rectangle {
     property <int> cursor: -1;
     property <bool> confirm-remove;
     property <string> down-project;
+    property <bool> compose-busy: ComposeState.run.phase == ProcessPhase.running;
 
     function target(i: int) {
         root.cursor = i;
@@ -62,10 +63,15 @@ export component ContainersPage inherits Rectangle {
         title: "Containers";
         subtitle: root.stats.summary + (root.selection.count > 0 ? "  ·  " + root.selection.count + " selected" : "");
         noun: "containers";
-        create-label: "New project";
+        create-label: root.compose-busy ? "Show output" : "New project";
+        create-icon: root.compose-busy ? Icons.logs : Icons.plus;
         create => {
-            ComposeState.create-error = "";
-            ComposeState.creating = true;
+            if root.compose-busy {
+                ComposeState.show-run();
+            } else {
+                ComposeState.create-error = "";
+                ComposeState.creating = true;
+            }
         }
         search: root.filter.search;
         search-edited(text) => {
@@ -141,7 +147,8 @@ export component ContainersPage inherits Rectangle {
                     for row[i] in root.rows: menu := ContainerRowMenu {
                         height: Theme.table-row-height + 8px;
                         item: row;
-                        engine-running: root.engine.can-stop;
+                        engine-running: root.engine.can-stop && !row.busy
+                            && !(root.compose-busy && (row.group || row.project == ComposeState.run.project));
                         open(tab) => {
                             keys.focus();
                             root.cursor = i;
@@ -179,7 +186,7 @@ export component ContainersPage inherits Rectangle {
                             if row.group: ContainerGroupCells {
                                 item: row;
                                 columns: root.columns;
-                                engine-running: root.engine.can-stop;
+                                engine-running: menu.engine-running;
                                 open => {
                                     root.open-row(i, DetailTab.first);
                                 }
@@ -197,7 +204,7 @@ export component ContainersPage inherits Rectangle {
                                 item: row;
                                 columns: root.columns;
                                 indent: root.filter.grouped && row.nested;
-                                engine-running: root.engine.can-stop;
+                                engine-running: menu.engine-running;
                                 check => {
                                     keys.focus();
                                     root.cursor = i;
@@ -246,7 +253,9 @@ export component ContainersPage inherits Rectangle {
         width: parent.width;
         height: parent.height;
         title: root.selection.count == 1 ? "Delete " + root.selection.names + "?" : "Delete " + root.selection.count + " containers?";
-        message: (root.selection.count == 1 ? "" : root.selection.names + ". ") + "Running containers are stopped first. This cannot be undone.";
+        message: (root.selection.count == 1 ? "" : root.selection.names + ". ")
+            + (root.compose-busy ? "Containers in " + ComposeState.run.project + " are skipped while Compose is running. " : "")
+            + "Running containers are stopped first. This cannot be undone.";
         remove(volumes) => {
             root.confirm-remove = false;
             root.remove(volumes);

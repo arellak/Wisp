@@ -10,17 +10,49 @@ pub struct MetricsSample {
     /// Unix time in milliseconds.
     pub at: u64,
     pub host: HostUsage,
-    /// `None` while the engine is not running.
+    /// Absent if the engine is stopped or its agent could not supply metrics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<VmUsage>,
-    /// `/wisp`: the engine and all containers. `None` while the engine is not running.
+    /// The engine and all containers in /wisp. Absence does not imply a stopped engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<ContainerUsage>,
-    /// Only in every 15th sample (30 s); without `docker system df`.
+    /// Best effort every 30 s and after transitions, without `docker system df`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<DiskReport>,
+}
+
+/// Client-side cache for the optional disk reading between 30 s refreshes.
+#[derive(Debug, Clone, Default)]
+pub struct RecentDisk {
+    at: u64,
+    has_engine: bool,
+    report: Option<DiskReport>,
+}
+
+impl RecentDisk {
+    pub fn update(&mut self, sample: &MetricsSample) {
+        // Allow one sample of jitter. A slow or failed refresh must not leave the
+        // previous reading on screen indefinitely.
+        const MAX_AGE_MS: u64 = 32_000;
+        if let Some(report) = &sample.disk {
+            self.at = sample.at;
+            self.has_engine = sample.engine.is_some();
+            self.report = Some(report.clone());
+        } else if self.has_engine != sample.engine.is_some()
+            // A whole restart can occur between samples, resetting the CPU baseline.
+            || sample.engine.is_some_and(|engine| engine.cpu_percent.is_none())
+            || sample.at < self.at
+            || sample.at.saturating_sub(self.at) > MAX_AGE_MS
+        {
+            self.report = None;
+        }
+    }
+
+    pub fn report(&self) -> Option<&DiskReport> {
+        self.report.as_ref()
+    }
 }
 
 /// Windows processes.
@@ -114,6 +146,28 @@ pub struct ContainerUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_cpu_baseline_drops_the_old_disk_after_a_coalesced_restart() {
+        let mut disk = RecentDisk::default();
+        let mut sample = MetricsSample {
+            at: 1_000,
+            engine: Some(EngineUsage::default()),
+            disk: Some(DiskReport::default()),
+            ..MetricsSample::default()
+        };
+        disk.update(&sample);
+        assert!(disk.report().is_some(), "a fresh report needs no baseline");
+        sample.disk = None;
+        sample.at += 2_000;
+        sample.engine.as_mut().unwrap().cpu_percent = Some(0.0);
+        disk.update(&sample);
+        assert!(disk.report().is_some(), "a quiet engine still has a rate");
+        sample.at += 2_000;
+        sample.engine.as_mut().unwrap().cpu_percent = None;
+        disk.update(&sample);
+        assert!(disk.report().is_none());
+    }
 
     #[test]
     fn used_memory_leaves_out_the_inactive_cache() {

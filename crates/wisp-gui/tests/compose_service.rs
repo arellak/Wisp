@@ -26,6 +26,7 @@ use wisp_gui::{
             ProcessRunner, ProcessStream, ProjectRef, cli::CommandLine, service,
         },
         docker::ActionUpdate,
+        engine_queue,
     },
     state::logs::LogSource,
 };
@@ -136,7 +137,7 @@ impl Recorder {
 
 struct Harness {
     runner: FakeRunner,
-    commands: UnboundedSender<ComposeCommand>,
+    commands: engine_queue::Sender<ComposeCommand>,
     running: watch::Sender<bool>,
     recorder: Recorder,
 }
@@ -144,8 +145,8 @@ struct Harness {
 impl Harness {
     fn start(local: &LocalSet, running: bool) -> Self {
         let runner = FakeRunner::default();
-        let (commands, receiver) = unbounded_channel();
         let (sender, watched) = watch::channel(running);
+        let (commands, receiver) = engine_queue::channel(&watched);
         let recorder = Recorder::default();
         local.spawn_local(service::run(
             runner.clone(),
@@ -183,6 +184,64 @@ fn project() -> ProjectRef {
         files: vec![PathBuf::from(r"Z:\gone\compose.yaml")],
         working_dir: Some(PathBuf::from(r"Z:\gone")),
     }
+}
+
+// Run two generations of this test binary to model docker.exe starting its CLI plugin.
+// The leaf holds a loopback connection until cancellation or a bounded safety timeout.
+#[cfg(windows)]
+#[test]
+#[ignore = "fixture for dropping_compose_kills_the_cli_plugin"]
+fn compose_plugin_fixture() {
+    use std::{io::Read, os::windows::process::CommandExt};
+
+    let host = std::env::var("DOCKER_HOST").unwrap_or_default();
+    let Some(address) = host.strip_prefix("wisp-test-plugin://127.0.0.1:") else {
+        return;
+    };
+    if std::env::var_os("WISP_TEST_PLUGIN_LEAF").is_some() {
+        let mut connection =
+            std::net::TcpStream::connect(("127.0.0.1", address.parse::<u16>().unwrap())).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let _ = connection.read(&mut [0]);
+    } else {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .creation_flags(0x0800_0000)
+            .args(["--ignored", "--exact", "compose_plugin_fixture"])
+            .env("WISP_TEST_PLUGIN_LEAF", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dropping_compose_kills_the_cli_plugin() {
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+    use wisp_gui::services::compose::TokioRunner;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let process = TokioRunner
+        .spawn(&CommandLine {
+            program: std::env::current_exe().unwrap(),
+            args: ["--ignored", "--exact", "compose_plugin_fixture"]
+                .map(std::ffi::OsString::from)
+                .to_vec(),
+            host: format!("wisp-test-plugin://{}", listener.local_addr().unwrap()),
+        })
+        .unwrap();
+    let (mut connection, _) = timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("the plugin connected")
+        .unwrap();
+    drop(process);
+    let mut buffer = [0];
+    let closed = timeout(Duration::from_secs(3), connection.read(&mut buffer))
+        .await
+        .expect("cancellation must end the plugin as well as its parent");
+    assert!(matches!(closed, Ok(0) | Err(_)));
 }
 
 fn texts(update: &ComposeUpdate) -> Vec<String> {
@@ -377,6 +436,81 @@ async fn a_stopped_engine_starts_no_compose_and_logs_resume_when_it_runs() {
             h.running.send_replace(true);
             settle().await;
             assert_eq!(h.runner.count(), 1, "a closed log does not come back");
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_project_stop_does_not_run_on_the_next_engine() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            let stop = |run| ComposeCommand::Run {
+                run,
+                project: project(),
+                op: ComposeOp::Stop,
+            };
+            h.commands.send(stop(1)).unwrap();
+            h.running.send_replace(false);
+            h.running.send_replace(true);
+            settle().await;
+            assert_eq!(h.runner.count(), 0);
+            assert!(matches!(
+                h.recorder.compose().as_slice(),
+                [ComposeUpdate::RunEnded {
+                    run: 1,
+                    result: Err(_),
+                }],
+            ));
+            h.send(stop(2)).await;
+            assert_eq!(h.runner.count(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_project_stop_survives_repeated_clicks_but_ends_with_the_engine() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            for run in 1..=2 {
+                h.send(ComposeCommand::Run {
+                    run,
+                    project: project(),
+                    op: ComposeOp::Stop,
+                })
+                .await;
+            }
+            assert_eq!(h.runner.count(), 1);
+            assert!(h.runner.with(0, |p| p.alive.get()));
+            assert!(matches!(
+                h.recorder.compose().as_slice(),
+                [
+                    ComposeUpdate::RunStarted { run: 1, .. },
+                    ComposeUpdate::RunEnded {
+                        run: 2,
+                        result: Err(_)
+                    },
+                ],
+            ));
+
+            h.runner.with(0, |p| p.print("Stopping shop-web-1"));
+            settle().await;
+            h.running.send_replace(false);
+            settle().await;
+            assert!(!h.runner.with(0, |p| p.alive.get()));
+            let updates = h.recorder.compose();
+            assert_eq!(texts(&updates[0]), ["Stopping shop-web-1"]);
+            assert!(matches!(
+                &updates[1],
+                ComposeUpdate::RunEnded { run: 1, result: Err(message) }
+                    if message.contains("engine"),
+            ));
+            h.running.send_replace(true);
+            settle().await;
+            assert_eq!(h.runner.count(), 1, "an interrupted stop is never replayed");
         })
         .await;
 }

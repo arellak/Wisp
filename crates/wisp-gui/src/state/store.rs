@@ -271,11 +271,12 @@ fn apply_action(app: &AppWindow, update: ActionUpdate) {
         ActionUpdate::VolumeSizes(sizes) => volumes::apply_sizes(app, sizes),
         ActionUpdate::VolumeDetail(name, detail) => volumes::apply_detail(app, &name, detail),
         ActionUpdate::NetworkDetail(id, detail) => networks::apply_detail(app, &id, detail),
-        ActionUpdate::ContainersSettled(ids) => apply_resources(
+        ActionUpdate::ContainersSettled { generation, ids } => apply_resources(
             app,
             vec![Change::Transition {
                 ids,
-                transition: None,
+                generation,
+                op: None,
             }],
         ),
     }

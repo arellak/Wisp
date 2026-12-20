@@ -24,6 +24,7 @@ pub struct RunningItem {
     pub name: String,
     pub detail: String,
     pub project: bool,
+    pub busy: bool,
     pub ports: Vec<format::PortLinkText>,
 }
 
@@ -73,6 +74,7 @@ pub fn running(containers: &[Container]) -> Running {
                 name: project.to_owned(),
                 detail: format!("{} of {total} running: {}", running.len(), names.join(", ")),
                 project: true,
+                busy: running.iter().any(|c| c.transition.is_some()),
                 ports: format::port_links(&ports),
             }
         })
@@ -81,6 +83,7 @@ pub fn running(containers: &[Container]) -> Running {
             name: container.name.clone(),
             detail: format!("{} \u{b7} {}", container.image, container.status),
             project: false,
+            busy: container.transition.is_some(),
             ports: format::port_links(&container.ports),
         }))
         .collect();
@@ -107,6 +110,7 @@ pub fn ui_rows(running: &Running) -> ModelRc<RunningRow> {
             name: item.name.as_str().into(),
             detail: item.detail.as_str().into(),
             project: item.project,
+            busy: item.busy,
             ports: ModelRc::from(Rc::new(VecModel::from(
                 item.ports
                     .iter()

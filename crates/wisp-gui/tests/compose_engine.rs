@@ -16,7 +16,7 @@ use std::{
 use common::{Recorded, headless, render};
 use engine::{IMAGE, TARBALL_ENV, WISPD_ENV, memory, pull};
 use slint::ComponentHandle;
-use tokio::sync::{mpsc::unbounded_channel, watch};
+use tokio::sync::watch;
 use wisp_core::EngineState;
 use wisp_gui::{
     services::{
@@ -26,6 +26,7 @@ use wisp_gui::{
             TokioRunner, service,
         },
         docker::{BollardApi, DockerApi, api::snapshot},
+        engine_queue,
     },
     state::{
         compose,
@@ -59,7 +60,7 @@ fn compose_exe() -> PathBuf {
 }
 
 struct Driver {
-    commands: tokio::sync::mpsc::UnboundedSender<ComposeCommand>,
+    commands: engine_queue::Sender<ComposeCommand>,
     updates: mpsc::Receiver<Update>,
     next: u64,
 }
@@ -187,7 +188,8 @@ fn every_compose_action_works_on_a_project_started_in_a_terminal() {
     assert!(actions.can_up && actions.can_stop && actions.note.is_empty());
     render(&window);
 
-    let (commands, receiver) = unbounded_channel();
+    let (_running, running) = watch::channel(true);
+    let (commands, receiver) = engine_queue::channel(&running);
     let (update_sender, updates) = mpsc::channel();
     let sink: Sink = Arc::new(move |update| {
         let _ = update_sender.send(update);
@@ -198,7 +200,6 @@ fn every_compose_action_works_on_a_project_started_in_a_terminal() {
         host,
     };
     let service = thread::spawn(move || {
-        let (_running, running) = watch::channel(true);
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

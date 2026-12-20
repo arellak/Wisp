@@ -113,7 +113,7 @@ fn target(detail: &ContainerDetail) -> Target {
 }
 
 /// The header follows the containers list, which the events feed keeps current.
-fn header(detail: &mut ContainerDetail, container: Option<&Container>) {
+fn header(app: &AppWindow, detail: &mut ContainerDetail, container: Option<&Container>) {
     match container {
         Some(container) => {
             let (label, tone) = state_badge(container);
@@ -122,6 +122,8 @@ fn header(detail: &mut ContainerDetail, container: Option<&Container>) {
             detail.state = label.into();
             detail.tone = tone;
             detail.removed = false;
+            detail.busy = container.transition.is_some()
+                || compose::busy(&app.global::<ui::ComposeState>().get_run(), container);
             detail.can_start = op_applies(ContainerOp::Start, container);
             detail.can_stop = op_applies(ContainerOp::Stop, container);
             detail.can_restart = op_applies(ContainerOp::Restart, container);
@@ -131,6 +133,7 @@ fn header(detail: &mut ContainerDetail, container: Option<&Container>) {
             detail.state = "Removed".into();
             detail.tone = StatusTone::Neutral;
             detail.removed = true;
+            detail.busy = false;
             detail.can_start = false;
             detail.can_stop = false;
             detail.can_restart = false;
@@ -155,7 +158,7 @@ pub fn sync(app: &AppWindow, view: &ResourceView<'_>, removed: &[String]) {
         return;
     }
     let before = detail.clone();
-    header(&mut detail, container.as_ref());
+    header(app, &mut detail, container.as_ref());
     if detail != before {
         app.set_container_detail(detail);
     }
@@ -187,7 +190,7 @@ pub fn open(app: &AppWindow, requests: &Requests, container: &Container, tab: i3
         status: DetailStatus::Loading,
         ..ContainerDetail::default()
     };
-    header(&mut detail, Some(container));
+    header(app, &mut detail, Some(container));
     app.set_container_detail(detail);
     app.set_container_tab(tab);
     let mut options = app.get_container_log_options();
@@ -330,13 +333,14 @@ pub fn bind(app: &AppWindow, requests: &Requests, downloads: PathBuf) {
             return;
         };
         let detail = app.get_container_detail();
-        crate::state::bindings::request_containers(
+        if crate::state::bindings::request_containers(
             &app,
             &send,
             ContainerOp::Remove { volumes },
             vec![target(&detail)],
-        );
-        close(&app, &send);
+        ) {
+            close(&app, &send);
+        }
     });
     let (weak, send) = (app.as_weak(), requests.clone());
     app.on_open_terminal(move || {

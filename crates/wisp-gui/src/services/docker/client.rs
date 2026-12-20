@@ -34,7 +34,7 @@ use crate::state::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// For requests that walk or copy whole volumes.
+/// For volume work and container actions that can spend a long time in graceful shutdown.
 const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
 /// Talks to the Docker API on wispd's relay pipe (ADR-006). Requests are unversioned, so the

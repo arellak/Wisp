@@ -72,6 +72,7 @@ export component ContainerDetailHeader inherits VerticalLayout {
     callback start-engine();
 
     property <bool> running: root.engine.can-stop;
+    property <bool> can-act: root.running && !root.detail.busy;
 
     spacing: Theme.space-s;
     accessible-role: AccessibleRole.groupbox;
@@ -107,7 +108,7 @@ export component ContainerDetailHeader inherits VerticalLayout {
             if !root.detail.can-stop: HeaderAction {
                 icon: Icons.play;
                 label: "Start";
-                enabled: root.running && root.detail.can-start;
+                enabled: root.can-act && root.detail.can-start;
                 clicked => {
                     root.action(ContainerOp.start);
                 }
@@ -115,7 +116,7 @@ export component ContainerDetailHeader inherits VerticalLayout {
             if root.detail.can-stop: HeaderAction {
                 icon: Icons.stop;
                 label: "Stop";
-                enabled: root.running;
+                enabled: root.can-act;
                 clicked => {
                     root.action(ContainerOp.stop);
                 }
@@ -123,7 +124,7 @@ export component ContainerDetailHeader inherits VerticalLayout {
             HeaderAction {
                 icon: Icons.refresh;
                 label: "Restart";
-                enabled: root.running && root.detail.can-restart;
+                enabled: root.can-act && root.detail.can-restart;
                 clicked => {
                     root.action(ContainerOp.restart);
                 }
@@ -139,7 +140,7 @@ export component ContainerDetailHeader inherits VerticalLayout {
             HeaderAction {
                 icon: Icons.trash;
                 label: "Delete";
-                enabled: root.running && !root.detail.removed;
+                enabled: root.can-act && !root.detail.removed;
                 clicked => {
                     root.remove();
                 }

@@ -2,7 +2,7 @@ use std::{future::pending, pin::Pin, time::Duration};
 
 use futures_util::StreamExt;
 use tokio::{
-    sync::{mpsc::UnboundedReceiver, watch},
+    sync::watch,
     time::{Instant, sleep_until},
 };
 use tracing::{info, warn};
@@ -15,6 +15,7 @@ use super::{
 use crate::{
     services::{
         docker::ActionUpdate,
+        engine_queue,
         ipc::{Sink, Update},
     },
     state::logs::{CONTAINER_CAPACITY, LineSplitter, LogEntry},
@@ -152,7 +153,7 @@ type Checking<'a> = (
 
 enum Wake {
     Checked(Result<Checked, String>),
-    Command(Option<ComposeCommand>),
+    Command(Option<engine_queue::Queued<ComposeCommand>>),
     Running,
     EngineGone,
     Run(Option<ProcessEvent>),
@@ -176,7 +177,7 @@ pub async fn run(
     runner: impl ProcessRunner,
     cli: ComposeCli,
     options: ComposeOptions,
-    mut commands: UnboundedReceiver<ComposeCommand>,
+    mut commands: engine_queue::Receiver<ComposeCommand>,
     mut running: watch::Receiver<bool>,
     sink: Sink,
 ) {
@@ -216,9 +217,11 @@ pub async fn run(
                 }
             } => output,
         };
-        let engine_running = *running.borrow_and_update();
+        // Only changed() consumes engine transitions. A command or a log frame arriving
+        // alongside a stop must not hide it from the next iteration.
+        let engine_running = *running.borrow();
         match wake {
-            Wake::Command(None) | Wake::EngineGone => return,
+            Wake::Command(None) => return,
             Wake::Checked(result) => {
                 if let Some((run, _)) = checking.take() {
                     let result = if engine_running {
@@ -234,7 +237,15 @@ pub async fn run(
                     }
                 }
             }
-            Wake::Command(Some(command)) => match command {
+            Wake::Command(Some(queued)) => match queued.command {
+                ComposeCommand::Run { run, .. } | ComposeCommand::Create { run, .. }
+                    if queued.stale() =>
+                {
+                    service.failed(
+                        run,
+                        "The engine changed before Compose could start.".to_owned(),
+                    );
+                }
                 ComposeCommand::Create { run, draft } => {
                     if !engine_running {
                         service.failed(run, ENGINE_STOPPED.to_owned());
@@ -246,13 +257,17 @@ pub async fn run(
                     }
                 }
                 ComposeCommand::Run { run, project, op } => {
-                    if let Some((id, _)) = checking.take() {
-                        service.failed(id, "Replaced by another action.".to_owned());
+                    let active = checking
+                        .as_ref()
+                        .map(|(id, _)| *id)
+                        .or_else(|| action.as_ref().map(|tracked| tracked.id));
+                    if let Some(id) = active {
+                        if id != run {
+                            service.failed(run, "Another Compose action is running.".to_owned());
+                        }
+                    } else {
+                        action = service.start_run(run, &project, op, engine_running);
                     }
-                    if let Some(old) = action.take() {
-                        service.end_run(old, Err("Replaced by another action.".to_owned()));
-                    }
-                    action = service.start_run(run, &project, op, engine_running);
                 }
                 ComposeCommand::Cancel(run) => {
                     if checking.take_if(|(id, _)| *id == run).is_some() {
@@ -261,6 +276,14 @@ pub async fn run(
                     if let Some(old) = action.take_if(|tracked| tracked.id == run) {
                         service.end_run(old, Err("Cancelled.".to_owned()));
                     }
+                }
+                ComposeCommand::Logs { session, .. } if queued.stale() => {
+                    logs = None;
+                    log_project = None;
+                    service.send(ComposeUpdate::LogsEnded {
+                        session,
+                        error: Some("The engine changed before logs could start.".to_owned()),
+                    });
                 }
                 ComposeCommand::Logs { session, project } => {
                     logs = None;
@@ -274,18 +297,23 @@ pub async fn run(
                     log_project = None;
                 }
             },
-            Wake::Running => {
-                if !engine_running && let Some((id, _)) = checking.take() {
+            Wake::Running | Wake::EngineGone => {
+                // The sender publishes only edges. Even if a stop and a start coalesced,
+                // an existing command belongs to the previous engine (GH-314).
+                if let Some((id, _)) = checking.take() {
                     service.failed(id, ENGINE_STOPPED.to_owned());
                 }
-                if engine_running {
-                    if logs.is_none()
-                        && let Some((session, project)) = &log_project
-                    {
-                        logs = service.start_logs(*session, project, true);
-                    }
-                } else if let Some(stopped) = logs.take() {
+                if let Some(stopped) = action.take() {
+                    service.end_run(stopped, Err(ENGINE_STOPPED.to_owned()));
+                }
+                if let Some(stopped) = logs.take() {
                     service.end_logs(stopped, Some(ENGINE_STOPPED.to_owned()));
+                }
+                if matches!(wake, Wake::EngineGone) {
+                    return;
+                }
+                if engine_running && let Some((session, project)) = &log_project {
+                    logs = service.start_logs(*session, project, true);
                 }
             }
             Wake::Run(event) => {
