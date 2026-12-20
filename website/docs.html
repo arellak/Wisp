@@ -118,11 +118,11 @@
         <h1>Wisp user guide</h1>
         <p class="lead">Run Linux containers from Windows. Wisp uses a dedicated WSL 2 distribution, the Moby engine, a native app and a small tray daemon.</p>
         <aside><strong>Work in progress.</strong> Development builds may change settings or lose data. Use Wisp at your own discretion and risk in a disposable environment. Keep backups and avoid production workloads.</aside>
-        <p>New to Wisp? <a href="#start">Build the app</a> and <a href="#first">run a test container</a>. Already using Docker Desktop? Check the <a href="#migrate">migration guide</a> before switching. For automation, see the <a href="#cli">CLI reference</a>.</p>
+        <p>New to Wisp? <a href="#start">Install the app</a> and <a href="#first">run a test container</a>. Already using Docker Desktop? Check the <a href="#migrate">migration guide</a> before switching. For automation, see the <a href="#cli">CLI reference</a>.</p>
         <nav class="guides" aria-label="Practical guides">
           <a href="docker-without-desktop.html">Run Docker without Docker Desktop on Windows</a>
           <a href="wisp-vs-docker-desktop.html">Wisp vs Docker Desktop</a>
-          <a href="benchmarks.html">Memory and startup benchmarks</a>
+          <a href="benchmarks.html">Shutdown, startup and memory benchmarks</a>
           <a href="compose-and-buildx.html">Compose and Buildx walkthrough</a>
           <a href="migrate-from-docker-desktop.html">Migration checklist</a>
         </nav>
@@ -130,14 +130,14 @@
 
       <section id="start">
         <h2>Getting started</h2>
-        <p><a href="downloads.html">Download Wisp for Windows</a> to check for a published MSI. If one is available, check your system, verify the installer against the release checksum and skip the build step. To build a development version, follow all three steps below.</p>
+        <p><a href="downloads.html">Download Wisp for Windows x64</a>. Version 0.3.1 is still unstable. Check your system, <a href="https://github.com/arellak/Wisp/blob/main/docs/install.md#download-and-verify">verify the installer against its SHA-256 checksum</a> and skip to step 3. Follow all three steps to build from source.</p>
         <p>Performance reporting is on by default in Wisp. Builds with a configured receiver send broad hardware and software categories, engine startup times and resource measurements. Local builds without a receiver send nothing. Opt out in setup or run <code>wisp config set general.telemetry false</code> before starting the engine. See <a href="https://github.com/arellak/Wisp/blob/main/docs/telemetry.md">the privacy and retention details</a>.</p>
         <h3>1. Check your Windows machine</h3>
         <p>Use Windows 10 22H2 or Windows 11 on x64. Enable hardware virtualization in the firmware and check for WSL 2.0.0 or later in PowerShell.</p>
         <pre><code>wsl --version</code></pre>
         <p>If WSL is missing, run <code>wsl --install --no-distribution</code> as administrator and restart Windows. For an older WSL installation, run <code>wsl --update</code>. Wisp brings its own distribution. You can run it without Docker Desktop.</p>
 
-        <h3>2. Build the development installer</h3>
+        <h3>2. Build from source (optional)</h3>
         <p>Install Git, Rust via rustup with the MSVC C++ build tools and Windows SDK, Python with pip, and a .NET runtime 6 or later for WiX. Allow room for the Windows builds and distro image. Use a regular PowerShell terminal with internet access.</p>
         <pre><code>git clone https://github.com/arellak/Wisp.git
 cd Wisp
@@ -149,6 +149,7 @@ cargo xtask package -j 2 --allow-placeholder-key</code></pre>
 
         <h3>3. Install for your account</h3>
         <p>Open the verified MSI you downloaded or the <code>Wisp-&lt;version&gt;-x64.msi</code> you built under <code>dist\</code>. Development packages are unsigned. The installer writes to <code>%LOCALAPPDATA%\Wisp</code> and changes your user PATH. For a side-by-side trial, leave the option to make Docker use Wisp unchecked. Sign-in startup is optional.</p>
+        <p>Installing the MSI upgrades an existing copy in place. The Start menu opens standard Wisp. The <a href="https://github.com/arellak/Wisp/blob/v0.3.1/docs/fast.md#start-the-installed-profile">optional performance profile</a> uses separate storage and starts from PowerShell.</p>
         <p>Open a fresh terminal. If a command is missing, check <code>Get-Command wisp</code> and <code>Get-Command docker</code>. See the <a href="https://github.com/arellak/Wisp/blob/main/docs/install.md">installer notes on GitHub</a> for package validation details.</p>
       </section>
 
@@ -324,7 +325,7 @@ wisp logs --since 10m</code></pre>
 
       <section id="remove">
         <h2>Updates and removal</h2>
-        <p>Development packages built with the placeholder key require manual updates. Back up data before installing a newer build. The <code>updates</code> settings cover signed release manifests. Their defaults are automatic checks on the stable channel once a day for eligible installations.</p>
+        <p>Wisp 0.3.1 is unsigned and requires <a href="downloads.html">manual updates</a>. Back up data before installing a newer build. The <code>updates</code> settings cover signed release manifests. Their defaults are automatic checks on the stable channel once a day for eligible installations.</p>
         <p>To remove the programs while keeping engine data, use Windows <strong>Settings → Apps → Installed apps</strong>. The MSI cleanup retains the engine disk. Verify your backup first.</p>
         <p>For a full data removal, run <code>wisp uninstall</code> before removing the programs in Windows Settings. Read the removal plan before confirming. This can delete the entire engine distribution and its volumes. The <code>--keep-data</code> option retains engine data.</p>
       </section>
@@ -364,8 +365,10 @@ wisp logs --since 10m</code></pre>
 
       <section id="performance">
         <h2>Benchmarks</h2>
-        <p>See <a href="benchmarks.html">Wisp memory and startup benchmarks</a> for the test machine, engine memory and measurement boundaries.</p>
-        <p>These are medians from three runs on one Windows PC recorded in the <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md">repository benchmarks</a>. They describe that setup and build. Hardware, disk cache, WSL workloads and later builds can change the results.</p>
+        <p>On 20 December 2026, median engine stop time fell from 4.73 s on 0.3.0 to 164 ms on 0.3.1 under <a href="benchmarks.html#shutdown">Windows bind mount load</a>. The first <code>docker ps -aq</code> after stopping still took about 1.3 s. We ran three trials per version on one PC.</p>
+        <p>With the engine running and both containers stopped, the <a href="benchmarks.html#running-idle">0.3.1 readings</a> showed 198.04 MiB including cache and 49.14 MiB excluding inactive file cache. The <a href="benchmarks.html#storage">USB and NVMe comparison</a> covers the separate performance profile.</p>
+        <h3>Earlier measurements</h3>
+        <p>These December 2026 <a href="benchmarks.html#memory">memory and startup tests</a> predate 0.3.1. Their engine state, timing windows and workloads differ from the bind mount test above.</p>
         <table>
           <thead><tr><th>Measurement</th><th>Observed</th></tr></thead>
           <tbody>

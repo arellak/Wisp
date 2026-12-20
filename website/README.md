@@ -19,9 +19,9 @@ Publish the contents of this directory at the root of `https://wisp-stack.org/`,
 
 ## Windows downloads
 
-The Download links lead to [downloads.html](downloads.html). Only that page contacts the [public latest release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). It uses no API token. Allow `https://api.github.com` in the host’s `connect-src` policy. A published release needs a fully uploaded `Wisp-<major>.<minor>.<patch>-x64.msi` and the matching SHA-256 file described in [the packaging instructions](../docs/install.md). The browser uses [GitHub’s latest asset URL](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) so there is no version to update here.
+The Download links lead to [downloads.html](downloads.html). Only that page contacts the [public latest release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). It uses no API token. Allow `https://api.github.com` in the host’s `connect-src` policy. A published release needs a fully uploaded `Wisp-<major>.<minor>.<patch>-x64.msi` and the matching SHA-256 file described in [the packaging instructions](../docs/install.md). The script checks the exact pair of nonempty uploaded files against a published `vX.Y.Z` tag, then pins both file links and the release notes to that tag. A change to GitHub’s latest release during the countdown cannot mix versions.
 
-The page waits three seconds after finding the installer. A manual click or cancellation stops the timer. Until an installer exists, the page offers GitHub or source instructions. With scripts disabled, visitors can select the MSI on GitHub themselves. The site does not host binaries or verify downloaded files.
+The page waits three seconds after finding both files. A manual download, cancellation or leaving the page stops the timer. If the check fails, times out or scripts are disabled, the warning and manual links in `downloads.html` remain usable. At each release, update those static installer, retry, checksum and notes links together. Keep the instability warning above the controls while Wisp is unstable. The site does not host binaries or verify file contents.
 
 The coffee button and [QR code](buy-me-a-coffee.png) are local. The buttons use ordinary links to avoid loading third-party widgets. Check GitHub Sponsors availability in the account settings separately from the repository’s funding file.
 
@@ -35,7 +35,9 @@ Give each new guide its own title, description, canonical URL, Open Graph and Tw
 
 When release status, commands or benchmarks change, check the repository README, `docs/guide/`, `docs/install.md`, `docs/config.md`, `docs/benchmarks.md` and `crates/wisp-cli/src/cli.rs`. Update the site copy, metadata and `llms.txt` together. Keep measurement dates, test conditions and links to the original results.
 
-The homepage and repository README share [benchmark-comparison.svg](benchmark-comparison.svg). When updating the chart, check the medians in [the benchmark report](../docs/benchmarks.md). Keep the SVG description, homepage table and README alt text in sync. Calculate the reduction as `100 × (1 − Wisp / Docker Desktop)` and round to one decimal place. Each bar spans `990 × value / axis maximum` SVG units. Use the same scale for both products and update the axis labels and value positions together.
+The homepage and repository README share [the 0.3.1 comparison](benchmark-v0.3.1.svg). Keep the SVG description, homepage table, benchmark guide and README alt text in sync with the [standard trials](../docs/benchmarks/2026-12-20/standard.csv). Use the three six-second trials per version. Calculate changes from unrounded medians as `100 × (new / old − 1)` and round to one decimal place. Each bar spans `990 × median milliseconds / 5000` SVG units. Keep the 110-second stress case separate and report its timeout as a timeout.
+
+[The earlier Docker Desktop chart](benchmark-comparison.svg) uses the [December 12 comparison](../docs/benchmarks.md#docker-desktop). Its reductions use `100 × (1 − Wisp / Docker Desktop)` and each bar spans `990 × value / axis maximum` SVG units. Use the same scale within each pair. The two charts have different test conditions.
 
 ## Smoke test
 
@@ -44,6 +46,7 @@ The homepage and repository README share [benchmark-comparison.svg](benchmark-co
 3. Switch themes, follow both homepage actions and navigate with the keyboard. In the guide search for `idle_timeout`, press Enter to open a matching section and clear the search. Check a command copy control where available.
 4. Repeat at a narrow width, with reduced motion and with scripts disabled. The guide and links should remain readable.
 5. Check every local link and fragment, unique titles and descriptions, and one H1 per page. Parse the XML sitemap and each JSON-LD block. Verify the set of canonical URLs matches all HTML pages, using the root URL for the homepage.
-6. With a simulated latest release, verify one x64 installer request after three seconds. Test a manual click before the timer, a retry, cancellation, leaving the page, a missing release, an ARM-only release, a rate limit and an offline browser. Confirm that none of the failure cases start a download.
+6. From the repository root, run `node --test tests/website/downloads.test.cjs`. With a simulated latest release, verify one x64 installer request after three seconds. Check manual clicks before and during the timer, retry, cancellation and navigation. Confirm that missing, incomplete or mismatched pairs, an ARM-only release, an API failure or an offline browser never start a download.
+7. Verify the warning and manual links with and without JavaScript. Check the public GitHub release, follow the MSI link and compare its SHA-256 with the checksum file and packaged software inventory.
 
 Based on Wisp by arellak (https://github.com/arellak/Wisp). See the repository LICENSE and NOTICE for distribution terms.

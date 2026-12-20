@@ -102,6 +102,8 @@ Applying the change stops future reports immediately and discards pending report
 
 ### Updates
 
+The [v0.3.1 installer](https://github.com/arellak/Wisp/releases/tag/v0.3.1) requires manual updates. These settings apply to builds with a configured update key and signed release manifests.
+
 With `updates.check = true`, the installed wispd reads the signed release manifest from `https://github.com/arellak/Wisp/releases` two minutes after it starts and then every `updates.interval` (default one day, minimum one hour). A failed check is retried after an hour. `channel = "beta"` follows the release tagged `beta` instead of the latest one. With `check = false`, Wisp checks for updates only when you press **Check now** in Settings → About. A test instance (custom `WISP_HOME`, endpoint, pipe, distro or bundle) and a wispd that does not run from `%LOCALAPPDATA%\Wisp\bin` never update. See [install.md](install.md#automatic-updates) for what an update does.
 
 wispd keeps its update files in `%LOCALAPPDATA%\Wisp\updates`: `downloads\` (the verified MSI of the offered version, and of the installed one until its engine passed a start), `logs\` (the msiexec logs), `checked.json`, and while an update is in progress `pending.json`, `plan.json`, `result.json` and `wisp-updater.exe` (a copy of wispd that runs msiexec while wispd is closed).

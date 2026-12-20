@@ -4,42 +4,67 @@
   const cancel = document.getElementById("cancel");
   const fallback = document.getElementById("fallback");
   const retry = document.getElementById("retry");
+  const checksum = document.getElementById("checksum");
+  const notes = document.getElementById("release");
+  const releases = "https://github.com/arellak/Wisp/releases/";
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => {
+    controller.abort();
+    status.textContent = "The release check timed out. Use the manual download below.";
+  }, 8000);
+  let timer;
 
-  function startCountdown(name) {
-    // Use only the expected Wisp filename on the project's own GitHub release.
-    installer.href = retry.href = "https://github.com/arellak/Wisp/releases/latest/download/" + name;
-    installer.textContent = "Download now";
+  function stop() {
+    clearTimeout(timeout);
+    controller.abort();
+    clearInterval(timer);
+    cancel.hidden = true;
+  }
+
+  function requested() {
+    stop();
+    fallback.hidden = false;
+    status.textContent = "Download requested for " + installer.href.split("/").pop() + ".";
+    installer.textContent = "Download again";
+  }
+
+  function cancelCountdown() {
+    stop();
+    fallback.hidden = true;
+    status.textContent = "Automatic download canceled. You can still download the installer.";
+  }
+
+  // A manual download can happen before the latest release lookup returns.
+  installer.addEventListener("click", requested);
+  retry.addEventListener("click", requested);
+  cancel.addEventListener("click", () => {
+    cancelCountdown();
+    installer.focus();
+  });
+  window.addEventListener("pagehide", () => {
+    if (!controller.signal.aborted) cancelCountdown();
+  });
+
+  function startCountdown(release) {
+    const version = typeof release.tag_name === "string" && /^v(\d+\.\d+\.\d+)$/.exec(release.tag_name)?.[1];
+    const name = "Wisp-" + version + "-x64.msi";
+    const uploaded = filename => release.assets.some(asset =>
+      asset.name === filename && asset.state === "uploaded" &&
+      Number.isSafeInteger(asset.size) && asset.size > 0
+    );
+    if (!version || release.draft !== false || release.prerelease !== false ||
+        !Array.isArray(release.assets) || !uploaded(name) || !uploaded(name + ".sha256")) {
+      status.textContent = "No matching x64 installer and checksum in the latest release. Use the manual links below.";
+      return;
+    }
+
+    // Pin both files to the same tag even if a new release appears during the countdown.
+    installer.href = retry.href = releases + "download/" + release.tag_name + "/" + name;
+    installer.textContent = "Download Wisp " + version;
+    checksum.href = installer.href + ".sha256";
+    notes.href = releases + "tag/" + release.tag_name;
     fallback.hidden = false;
     cancel.hidden = false;
-
-    function stopCountdown() {
-      clearInterval(timer);
-      cancel.hidden = true;
-    }
-
-    function requested() {
-      stopCountdown();
-      fallback.hidden = false;
-      status.textContent = "Download requested for " + name + ".";
-      installer.textContent = "Download again";
-    }
-    installer.addEventListener("click", requested);
-    retry.addEventListener("click", requested);
-    function cancelCountdown() {
-      stopCountdown();
-      status.textContent = "Automatic download canceled. You can still download " + name + ".";
-      fallback.hidden = true;
-    }
-    cancel.addEventListener("click", () => {
-      cancelCountdown();
-      installer.focus();
-    });
-    window.addEventListener("pagehide", () => {
-      if (!cancel.hidden) cancelCountdown();
-    });
-
     let remaining = 3;
     function tick() {
       if (remaining === 0) {
@@ -50,7 +75,7 @@
       remaining--;
     }
     tick();
-    const timer = setInterval(tick, 1000);
+    timer = setInterval(tick, 1000);
   }
 
   async function checkRelease() {
@@ -61,30 +86,17 @@
         referrerPolicy: "no-referrer",
         signal: controller.signal,
       });
-      if (response.status === 404) {
-        status.textContent = "No public release is available yet. You can build Wisp from source.";
-        installer.href = "docs.html#start";
-        installer.textContent = "Build from source";
-        document.getElementById("source-link").hidden = true;
-        return;
-      }
       if (!response.ok) throw new Error("Release check failed");
       const release = await response.json();
-      const msi = release.assets.find(asset =>
-        asset.state === "uploaded" && /^Wisp-\d+\.\d+\.\d+-x64\.msi$/i.test(asset.name)
-      );
-      if (!msi || release.draft || release.prerelease) {
-        status.textContent = "The latest release has no Windows x64 installer. Check the release notes for details.";
-        return;
-      }
-      if (!controller.signal.aborted) startCountdown(msi.name);
+      if (!controller.signal.aborted) startCountdown(release);
     } catch {
-      status.textContent = "We couldn’t check for an installer. Choose the Windows x64 MSI on GitHub if available.";
+      if (!controller.signal.aborted) {
+        status.textContent = "We couldn’t check the latest release. Use the manual download below.";
+      }
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  window.addEventListener("pagehide", () => controller.abort());
   checkRelease();
 })();

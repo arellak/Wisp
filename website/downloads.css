@@ -15,6 +15,18 @@
 .thanks .wrap { position: relative }
 .download-mark { display: block; width: 76px; margin: 0 auto 22px; filter: drop-shadow(0 6px 24px #2563eb55) }
 .thanks h1 { font-size: clamp(42px, 6vw, 72px) }
+#release-warning {
+  max-width: 62ch;
+  margin: 20px auto;
+  padding: 14px 20px;
+  color: var(--fg);
+  border-inline-start: 4px solid #e6a233;
+  background: #e6a23314;
+  text-align: left;
+  text-wrap: pretty;
+}
+#release-warning strong { color: #ffcb71 }
+.light #release-warning strong { color: #844700 }
 #status { font-size: clamp(17px, 1.65vw, 21px); text-wrap: balance; overflow-wrap: anywhere }
 .download-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 16px; margin-top: 24px }
 #installer { min-width: 180px }
@@ -44,5 +56,7 @@
 @media (max-width: 480px) {
   .support { justify-content: center; text-align: center }
   .download-links { flex-direction: column }
-  .download-mark { width: 64px }
+  .thanks { padding-block: 26px }
+  .download-mark { width: 48px; margin-bottom: 12px }
+  #release-warning { margin-block: 16px; padding: 10px 14px; font-size: 15px }
 }

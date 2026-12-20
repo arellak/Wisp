@@ -11,20 +11,20 @@
   <script src="site.js" defer></script>
   <script src="downloads.js" defer></script>
   <title>Download Wisp for Windows x64 – Latest MSI Installer</title>
-  <meta name="description" content="Get the latest Wisp installer for Windows x64 from GitHub Releases, check WSL 2 requirements, or build Wisp from source. Support the project if you like.">
+  <meta name="description" content="Download the Windows x64 MSI for Wisp, check its SHA-256 checksum and review WSL 2 requirements. Wisp is still unstable. Use it for testing only.">
   <link rel="canonical" href="https://wisp-stack.org/downloads.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Wisp">
   <meta property="og:url" content="https://wisp-stack.org/downloads.html">
   <meta property="og:title" content="Download Wisp for Windows x64 – Latest MSI Installer">
-  <meta property="og:description" content="Get the latest Wisp installer for Windows x64 from GitHub Releases, check WSL 2 requirements, or build Wisp from source. Support the project if you like.">
+  <meta property="og:description" content="Download the Windows x64 MSI for Wisp, check its SHA-256 checksum and review WSL 2 requirements. Wisp is still unstable. Use it for testing only.">
   <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Download Wisp for Windows x64 – Latest MSI Installer">
-  <meta name="twitter:description" content="Get the latest Wisp installer for Windows x64 from GitHub Releases, check WSL 2 requirements, or build Wisp from source. Support the project if you like.">
+  <meta name="twitter:description" content="Download the Windows x64 MSI for Wisp, check its SHA-256 checksum and review WSL 2 requirements. Wisp is still unstable. Use it for testing only.">
   <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
   <script type="application/ld+json">
   {
@@ -34,7 +34,7 @@
         "@type": "WebPage",
         "url": "https://wisp-stack.org/downloads.html",
         "name": "Download Wisp for Windows x64 – Latest MSI Installer",
-        "description": "Get the latest Wisp installer for Windows x64 from GitHub Releases, check WSL 2 requirements, or build Wisp from source. Support the project if you like.",
+        "description": "Download the Windows x64 MSI for Wisp, check its SHA-256 checksum and review WSL 2 requirements. Wisp is still unstable. Use it for testing only.",
         "inLanguage": "en",
         "isPartOf": {
           "@id": "https://wisp-stack.org/#website"
@@ -70,13 +70,19 @@
         </svg>
         <p class="kicker">Windows x64 · MSI installer</p>
         <h1 id="thanks-title">Thanks for trying <em>Wisp.</em></h1>
-        <p id="status" role="status">Choose the Windows x64 MSI from the latest GitHub release, if available.</p>
+        <p id="release-warning"><strong>Wisp is still unstable.</strong> Use a disposable test environment and back up your data. Keep production workloads elsewhere. This MSI is unsigned and requires manual updates.</p>
+        <p id="status" role="status">Download Wisp 0.3.1 for Windows x64.</p>
         <div class="download-links">
-          <a id="installer" class="btn primary" href="https://github.com/arellak/Wisp/releases/latest">View latest release</a>
+          <a id="installer" class="btn primary" aria-describedby="release-warning" href="https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi">Download Wisp 0.3.1</a>
           <button type="button" id="cancel" hidden>Cancel automatic download</button>
         </div>
-        <p id="fallback" hidden>If it doesn’t start, <a id="retry" href="https://github.com/arellak/Wisp/releases/latest">click here to download the installer</a>.</p>
-        <p class="alternatives"><a href="https://github.com/arellak/Wisp/releases">All GitHub releases</a><span id="source-link"> · <a href="docs.html#start">Build from source</a></span></p>
+        <p id="fallback" hidden>If it doesn’t start, <a id="retry" href="https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi" aria-describedby="release-warning">download the installer again</a>.</p>
+        <p class="alternatives">
+          <a id="checksum" href="https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi.sha256">SHA-256 checksum</a> ·
+          <a id="release" href="https://github.com/arellak/Wisp/releases/tag/v0.3.1">Release notes</a> ·
+          <a href="https://github.com/arellak/Wisp/releases">All releases</a> ·
+          <a href="docs.html#start">Build from source</a>
+        </p>
       </div>
     </section>
 
@@ -86,10 +92,10 @@
         <h2 id="install-title">Get up and running</h2>
         <ol>
           <li>Use Windows 10 22H2 or Windows 11 with WSL 2. Check the <a href="docs.html#start">setup requirements</a>.</li>
-          <li>Compare the MSI’s SHA-256 hash with the checksum on <a href="https://github.com/arellak/Wisp/releases/latest">GitHub</a> before opening it.</li>
+          <li><a href="https://github.com/arellak/Wisp/blob/main/docs/install.md#download-and-verify">Check the MSI’s SHA-256 hash</a> against the checksum above. Stop if they differ.</li>
           <li>Install Wisp, open PowerShell and <a href="docs.html#first">run your first container</a>.</li>
         </ol>
-        <p class="note">Wisp is in development. Use a disposable test environment. You can turn off <a href="privacy.html#app">desktop performance reporting</a> during setup.</p>
+        <p class="note">Windows SmartScreen may warn about the unsigned installer. You can turn off <a href="privacy.html#app">desktop performance reporting</a> during setup.</p>
       </section>
 
       <section aria-labelledby="support-title">

@@ -38,19 +38,22 @@ Installing WSL is the only step that needs administrator rights.
 
 ## Install Wisp
 
-> Wisp is a work in progress. These steps apply when an installer is available on the [releases page](https://github.com/arellak/Wisp/releases). The [current signing decision](https://github.com/arellak/Wisp/issues/56) is to ship the Windows programs and MSI unsigned.
+> [!WARNING]
+> [Wisp v0.3.1](https://github.com/arellak/Wisp/releases/tag/v0.3.1) is still unstable. Use a disposable test environment and back up your data before installing or upgrading. The x64 MSI is unsigned and requires manual updates.
 
-1. Download the MSI for your architecture and its matching `.msi.sha256` file from the same release.
+1. Download [Wisp-0.3.1-x64.msi](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi) and the matching [SHA-256 file](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi.sha256) from GitHub.
 2. In the download directory, substitute the actual file name in both commands.
 
    ```powershell
-   Get-FileHash .\Wisp-0.1.0-x64.msi -Algorithm SHA256
-   Get-Content .\Wisp-0.1.0-x64.msi.sha256
+   Get-FileHash .\Wisp-0.3.1-x64.msi -Algorithm SHA256
+   Get-Content .\Wisp-0.3.1-x64.msi.sha256
    ```
 
    The hash must match the published one exactly. If it does not, delete the file and do not run it.
 3. Run the verified MSI. If SmartScreen shows “Windows protected your PC”, choose **More info**, check the file name and choose **Run anyway** only if you trust the release.
 4. **Make docker commands use Wisp** selects the `wisp` context by default on a fresh install. Clear it to keep your current context. **Start Wisp when I sign in to Windows** starts the tray at login and is off by default. Choose **Open Wisp** on the last page to launch the app.
+
+The MSI upgrades an existing installation in place. The normal launcher uses standard Wisp. The [optional performance profile](../fast.md#start-the-installed-profile) uses separate storage and starts from PowerShell.
 
 The MSI installs for your account without an administrator prompt. Look for **Wisp** in the Start Menu and in **Settings → Apps → Installed apps**. It adds `%LOCALAPPDATA%\Wisp\bin` to the front of your user `PATH`. The Docker CLI and credential helper live there, with Compose and Buildx under `cli-plugins`. An earlier system `PATH` entry can still select another Docker CLI.
 

@@ -168,33 +168,37 @@ shop-web-1   web      Up 3 seconds
       </div>
     </section>
     <section class="block wrap" id="benchmarks" aria-labelledby="comparison-title">
-      <img src="benchmark-comparison.svg" width="1600" height="1000" alt="" loading="lazy">
+      <img src="benchmark-v0.3.1.svg" width="1600" height="1000" alt="" loading="lazy">
       <div class="comparison-data">
-        <p class="kicker">Windows 11 benchmarks</p>
-        <h2 id="comparison-title">Wisp vs Docker Desktop</h2>
+        <p class="kicker">Windows 11 · WSL 2</p>
+        <h2 id="comparison-title">Wisp under bind mount load</h2>
         <table>
           <thead>
-            <tr><th scope="col">Measurement</th><th scope="col">Wisp</th><th scope="col">Docker Desktop</th></tr>
+            <tr><th scope="col">Median time</th><th scope="col">0.3.0</th><th scope="col">0.3.1</th></tr>
           </thead>
           <tbody>
             <tr>
-              <th scope="row">Idle host memory <span>97.2% less</span></th>
-              <td>6.5 MiB</td><td>235.7 MiB</td>
+              <th scope="row">Engine stop <span>96.5% shorter</span></th>
+              <td>4725.06 ms</td><td>164.15 ms</td>
             </tr>
             <tr>
-              <th scope="row">Compose host memory <span>94.7% less</span></th>
-              <td>13.8 MiB</td><td>260 MiB</td>
+              <th scope="row">Compose up <span>67.6% shorter</span></th>
+              <td>2881.46 ms</td><td>932.90 ms</td>
             </tr>
             <tr>
-              <th scope="row">Large image build <span>7.6% less time</span></th>
-              <td>95.2 s</td><td>103 s</td>
+              <th scope="row">Compose stop <span>12.0% shorter</span></th>
+              <td>511.61 ms</td><td>450.09 ms</td>
+            </tr>
+            <tr>
+              <th scope="row">Restart and list <span>3.2% longer</span></th>
+              <td>1256.90 ms</td><td>1297.48 ms</td>
             </tr>
           </tbody>
         </table>
-        <p>The Compose project ran PostgreSQL, Redis and Node.js. The image build created a 1 GiB random layer and compressed it with gzip.</p>
       </div>
-      <p>These are medians of three runs on a Windows 11 PC on <time datetime="2026-12-12">12 December 2026</time>. The Wisp development build and Docker Desktop 4.26.1 used different engine versions. Host memory excludes the WSL VM. At idle, Wisp’s engine had stopped while Docker Desktop’s was running.</p>
-      <a href="benchmark-comparison.svg">Open full-size chart</a> · <a href="benchmarks.html">Test conditions</a> · <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md#docker-desktop">Full results</a>
+      <p>Engine shutdown fell from <strong>4.73 s to 164 ms</strong> with two services and five Windows bind mounts. The first <code>docker ps -aq</code> after shutdown still took about 1.3 s.</p>
+      <p>We ran three trials per version on one Windows 11 PC on <time datetime="2026-12-20">20 December 2026</time>. The 0.3.0 runs returned timings but failed the subsequent file watch checks.</p>
+      <a href="benchmark-v0.3.1.svg">Open full-size chart</a> · <a href="benchmarks.html">Test conditions</a> · <a href="https://github.com/arellak/Wisp/tree/main/docs/benchmarks/2026-12-20">Raw data</a> · <a href="benchmarks.html#workloads">Earlier Docker Desktop comparison</a>
     </section>
     <section class="block split wrap" id="guides" aria-labelledby="guide-title">
       <div>
@@ -205,7 +209,7 @@ shop-web-1   web      Up 3 seconds
       <nav class="guides" aria-label="Wisp guides">
         <a href="docker-without-desktop.html">Run Docker without Docker Desktop</a>
         <a href="wisp-vs-docker-desktop.html">Compare Wisp and Docker Desktop</a>
-        <a href="benchmarks.html">Check memory use and startup time</a>
+        <a href="benchmarks.html">Compare shutdown, startup and memory use</a>
         <a href="compose-and-buildx.html">Run a Compose project and build an image</a>
         <a href="migrate-from-docker-desktop.html">Plan a migration from Docker Desktop</a>
       </nav>
@@ -223,7 +227,7 @@ shop-web-1   web      Up 3 seconds
         </details>
         <details>
           <summary>Is Wisp ready for production?</summary>
-          <p>Wisp is in development. Use a disposable environment at your own discretion and risk. Back up important data first. <a href="downloads.html">Check for a Windows installer</a> or <a href="docs.html#start">build from source</a>.</p>
+          <p>Wisp is in development. Use a disposable environment at your own discretion and risk. Back up important data first. <a href="downloads.html">Download the unsigned Windows x64 installer</a> or <a href="docs.html#start">build from source</a>.</p>
         </details>
         <details>
           <summary>Which systems can run Wisp?</summary>
