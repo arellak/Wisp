@@ -50,6 +50,8 @@ table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: 
 th, td { padding: 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
 th:first-child { width: 42% }
 th { background: var(--soft); color: var(--fg); font-weight: 600 }
+.report-chart { display: block; margin-block: 22px }
+.report-chart img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px }
 .timings { font-variant-numeric: tabular-nums }
 .timings caption { text-align: left; font-size: .9em; margin-bottom: 8px }
 .timings th[scope="row"] { background: transparent; font-weight: 500 }

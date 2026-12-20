@@ -46,11 +46,19 @@ The optional profile also ran five operations on persistent USB and NVMe storage
 
 ## Wisp vs Docker Desktop
 
-This earlier comparison predates 0.3.1. These are medians of three runs on one Windows 11 PC on 12 December 2026. Host memory excludes the WSL VM. At idle, Wisp had stopped its engine and Docker Desktop was still running its engine. The two products used different engine versions.
+With **both engines running** and no containers active, Wisp 0.3.1 used **13.4 MiB** of Windows process memory and Docker Desktop 4.26.1 used **235.7 MiB**. With the three-service Compose project running, the medians were **13.7 MiB** and **260.0 MiB**. These figures exclude the WSL virtual machine.
 
-[![Windows benchmarks for Wisp and Docker Desktop 4.26.1. Idle host memory was 6.5 MiB vs 235.7 MiB (97.2% less). Compose host memory was 13.8 MiB vs 260 MiB (94.7% less). Building a large image took 95.2 s vs 103 s (7.6% less time).](website/benchmark-comparison.svg)](website/benchmark-comparison.svg)
+Inside WSL, the Wisp engine used [459.3 MiB during Compose](docs/benchmarks/2026-12-20/docker-desktop.md#wisp-memory-inside-wsl) including containers and cache. The shared VM prevented a comparable Linux reading for Docker Desktop.
 
-[Full results and test procedure](docs/benchmarks.md#docker-desktop) · [Measurement caveats](docs/benchmarks.md#caveats)
+[![Median Windows private working set in MiB, excluding the WSL virtual machine. Both engines ran at idle. Idle · Wisp 13.4 MiB, Docker Desktop 235.7 MiB. Compose · Wisp 13.7 MiB, Docker Desktop 260.0 MiB. During build · Wisp 17.5 MiB, Docker Desktop 248.2 MiB. After build · Wisp 13.6 MiB, Docker Desktop 257.5 MiB.](website/benchmark-v0.3.1-memory.svg)](website/benchmark-v0.3.1-memory.svg)
+
+The image build created a 1 GiB random layer, computed SHA-256 and ran gzip. Median time was **58.9 s** for Wisp and **103.0 s** for Docker Desktop.
+
+[![Median time to build a 1 GiB random layer and compress it with gzip. Wisp 0.3.1 took 58.9 s and Docker Desktop 4.26.1 took 103.0 s. Wisp took 42.8% less time at the median.](website/benchmark-v0.3.1-build.svg)](website/benchmark-v0.3.1-build.svg)
+
+Each product ran three times on the same Windows 11 PC. We measured Wisp on **20 December 2026** and reused the saved Docker Desktop measurements from **12 December 2026**. The two sessions used different engine versions, storage and cache states. With its engine stopped, Wisp’s daemon used 6.4 MiB in a separate idle measurement.
+
+[Procedure and caveats](docs/benchmarks/2026-12-20/docker-desktop.md) · [All runs](docs/benchmarks/2026-12-20/docker-desktop.csv) · [Earlier chart from 12 December](website/benchmark-comparison.svg)
 
 ## Performance targets
 

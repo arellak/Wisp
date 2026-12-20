@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000"
+     role="img" aria-labelledby="title description" font-family="Inter, Arial, sans-serif" fill="#f5f7fb">
+  <title id="title">Wisp 0.3.1 vs Docker Desktop 4.26.1 · Building a 1 GiB layer</title>
+  <desc id="description">Wisp took 58.9 seconds and Docker Desktop took 103.0 seconds at the median. Wisp took 42.8% less time at the median.
+    Three runs each on one Windows 11 PC. Wisp measured 20 December 2026, Docker Desktop 12 December 2026.</desc>
+  <rect width="1600" height="1000" fill="#0c0f15"/>
+  <text x="76" y="58" font-size="24" font-weight="600" fill="#acb6c6">Wisp 0.3.1 vs Docker Desktop 4.26.1</text>
+  <text x="76" y="123" font-size="54" font-weight="750">Building a 1 GiB layer</text>
+  <text x="76" y="169" font-size="26" fill="#acb6c6">Median elapsed time in seconds · Random data, SHA-256 and gzip · Local Alpine base</text>
+  <text x="1524" y="58" font-size="21" font-weight="600" text-anchor="end" fill="#acb6c6">WINDOWS 11  /  WSL 2</text>
+  <path d="M76 204H1524 M76 856H1524" stroke="#394352" stroke-width="2"/>
+  <g fill="#acb6c6" font-size="22" text-anchor="middle">
+    <text x="362" y="259">0</text>
+    <text x="517" y="259">20</text>
+    <text x="672" y="259">40</text>
+    <text x="827" y="259">60</text>
+    <text x="982" y="259">80</text>
+    <text x="1137" y="259">100</text>
+    <text x="1292" y="259">120</text>
+  </g>
+  <path d="M362 280V494" stroke="#69778a" stroke-width="2"/>
+  <path d="M517 280V494 M672 280V494 M827 280V494 M982 280V494 M1137 280V494 M1292 280V494" stroke="#2b3441" stroke-width="2"/>
+  <g transform="translate(0 300)">
+    <text x="76" y="46" font-size="32" font-weight="650">Wisp</text>
+    <rect x="362" y="0" width="456.54" height="68" fill="#70a7ff"/>
+    <text x="837.54" y="46" font-size="33" font-weight="700">58.9 s</text>
+  </g>
+  <g transform="translate(0 404)">
+    <text x="76" y="46" font-size="32" font-weight="650">Docker Desktop</text>
+    <rect x="362" y="0" width="798.20" height="68" fill="#9daabf"/>
+    <text x="1179.20" y="46" font-size="33" font-weight="700">103.0 s</text>
+  </g>
+  <path d="M76 544H1524 M76 644H1524 M76 731H1524" stroke="#2b3441" stroke-width="2"/>
+  <g font-size="23" fill="#acb6c6" text-anchor="end">
+    <text x="76" y="610" text-anchor="start">Elapsed seconds</text>
+    <text x="642" y="610">Run 1</text>
+    <text x="936" y="610">Run 2</text>
+    <text x="1230" y="610">Run 3</text>
+    <text x="1524" y="610">Median</text>
+  </g>
+  <g font-size="30" text-anchor="end" transform="translate(0 700)">
+    <text x="76" text-anchor="start" font-weight="650">Wisp</text>
+    <text x="642">57.2 s</text>
+    <text x="936">58.9 s</text>
+    <text x="1230">59.2 s</text>
+    <text x="1524" font-weight="700" fill="#70a7ff">58.9 s</text>
+  </g>
+  <g font-size="30" text-anchor="end" transform="translate(0 788)">
+    <text x="76" text-anchor="start" font-weight="650">Docker Desktop</text>
+    <text x="642">107.0 s</text>
+    <text x="936">101.8 s</text>
+    <text x="1230">103.0 s</text>
+    <text x="1524" font-weight="700" fill="#9daabf">103.0 s</text>
+  </g>
+  <g font-size="23" fill="#acb6c6">
+    <text x="76" y="905">Wisp took 42.8% less time at the median. The runs were recorded in separate sessions and are shown in collection order.</text>
+    <text x="76" y="943">One PC · Three runs each · Wisp on 20 Dec 2026 · Docker Desktop on 12 Dec 2026 · Different engine versions</text>
+    <text x="76" y="979" font-size="20">Source · wisp-stack.org/benchmarks.html#desktop</text>
+  </g>
+</svg>
