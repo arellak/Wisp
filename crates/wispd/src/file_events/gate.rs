@@ -185,6 +185,15 @@ impl BindGate {
         self.lock().known.resolve(container).map(str::to_owned)
     }
 
+    pub fn known_without_drives(&self, container: &str) -> bool {
+        let state = self.lock();
+        state
+            .known
+            .resolve(container)
+            .and_then(|id| state.known.by_id(id))
+            .is_some_and(<[String]>::is_empty)
+    }
+
     /// For the create hint, which only sees request bodies.
     pub fn create_rewriter(&self, host_paths: SharedHostPaths) -> CreateHint {
         CreateHint {

@@ -1,15 +1,19 @@
 use std::{
     collections::HashMap,
     io,
+    pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    task::{Context, Poll},
+    time::Duration,
 };
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
-    sync::{Semaphore, mpsc},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
+    sync::{Notify, Semaphore, mpsc, oneshot},
+    time::timeout,
 };
 use tracing::debug;
 use wisp_agent_proto::{
@@ -24,7 +28,6 @@ const PIPE_BUFFER: usize = 256 * 1024;
 enum Inbound {
     Data(Vec<u8>),
     Fin,
-    Reset(StreamReset),
 }
 
 /// Why a mux stream ended early; the source of the `ConnectionReset` its reader sees.
@@ -49,6 +52,13 @@ impl StreamReset {
 
 struct Slot {
     inbound: mpsc::UnboundedSender<Inbound>,
+    reset: oneshot::Sender<StreamReset>,
+    credit: Arc<Semaphore>,
+}
+
+struct Channels {
+    inbound: mpsc::UnboundedReceiver<Inbound>,
+    reset: oneshot::Receiver<StreamReset>,
     credit: Arc<Semaphore>,
 }
 
@@ -58,6 +68,7 @@ pub(super) struct Mux {
     streams: Mutex<HashMap<StreamId, Slot>>,
     next_id: AtomicU32,
     closed: AtomicBool,
+    closing: Notify,
 }
 
 impl Mux {
@@ -67,6 +78,7 @@ impl Mux {
             streams: Mutex::new(HashMap::new()),
             next_id: AtomicU32::new(1),
             closed: AtomicBool::new(false),
+            closing: Notify::new(),
         })
     }
 
@@ -99,10 +111,7 @@ impl Mux {
             }
             FrameKind::Rst => {
                 if let Some(slot) = streams.remove(&id) {
-                    slot.credit.close();
-                    let _ = slot
-                        .inbound
-                        .send(Inbound::Reset(StreamReset::from_frame(&frame)));
+                    let _ = slot.reset.send(StreamReset::from_frame(&frame));
                 }
                 None
             }
@@ -124,17 +133,15 @@ impl Mux {
     /// The carrier is gone: every stream ends and new connections fail.
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.closing.notify_waiters();
         for (_, slot) in self.streams().drain() {
-            slot.credit.close();
-            let _ = slot
-                .inbound
-                .send(Inbound::Reset(StreamReset::CarrierClosed));
+            let _ = slot.reset.send(StreamReset::CarrierClosed);
         }
     }
 
-    fn allocate(
-        &self,
-    ) -> Result<(StreamId, mpsc::UnboundedReceiver<Inbound>, Arc<Semaphore>), TransportError> {
+    fn allocate(&self) -> Result<(StreamId, Channels), TransportError> {
+        // Do not insert a stream after close has drained the map.
+        let mut streams = self.streams();
         if self.closed.load(Ordering::SeqCst) {
             return Err(TransportError::Closed);
         }
@@ -145,19 +152,63 @@ impl Mux {
             )));
         }
         let (inbound, inbound_rx) = mpsc::unbounded_channel();
+        let (reset, reset_rx) = oneshot::channel();
         let credit = Arc::new(Semaphore::new(INITIAL_WINDOW as usize));
-        self.streams().insert(
+        streams.insert(
             id,
             Slot {
                 inbound,
+                reset,
                 credit: credit.clone(),
             },
         );
-        Ok((id, inbound_rx, credit))
+        Ok((
+            id,
+            Channels {
+                inbound: inbound_rx,
+                reset: reset_rx,
+                credit,
+            },
+        ))
     }
 
-    fn remove(&self, id: StreamId) {
-        self.streams().remove(&id);
+    fn remove(&self, id: StreamId) -> bool {
+        self.streams().remove(&id).is_some()
+    }
+}
+
+// DuplexStream gives the pump EOF for both shutdown() and drop(). Only dropping
+// the whole client should also cancel an outstanding response (GH-312).
+struct ClientStream {
+    _lifetime: oneshot::Sender<()>,
+    io: DuplexStream,
+}
+
+impl AsyncRead for ClientStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ClientStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 
@@ -178,20 +229,26 @@ impl Transport for StdioMuxTransport {
 
     fn connect(&self) -> ConnectFuture<'_> {
         Box::pin(async move {
-            let (id, inbound, credit) = self.mux.allocate()?;
-            if self
-                .mux
-                .outbox
-                .send(Frame::open(id, Target::Docker))
-                .await
-                .is_err()
-            {
-                self.mux.remove(id);
+            // Register before checking the flag so a concurrent close cannot be lost.
+            let closing = self.mux.closing.notified();
+            if self.mux.closed.load(Ordering::SeqCst) {
                 return Err(TransportError::Closed);
             }
-            let (near, far) = tokio::io::duplex(PIPE_BUFFER);
-            tokio::spawn(pump(self.mux.clone(), id, far, inbound, credit));
-            Ok(Box::new(near) as crate::engine::EngineStream)
+            // No cancellation point between inserting the slot and starting its pump.
+            let permit = tokio::select! {
+                biased;
+                result = self.mux.outbox.reserve() => result.map_err(|_| TransportError::Closed)?,
+                () = closing => return Err(TransportError::Closed),
+            };
+            let (id, channels) = self.mux.allocate()?;
+            permit.send(Frame::open(id, Target::Docker));
+            let (io, far) = tokio::io::duplex(PIPE_BUFFER);
+            let (lifetime, dropped) = oneshot::channel();
+            tokio::spawn(pump(self.mux.clone(), id, far, channels, dropped));
+            Ok(Box::new(ClientStream {
+                _lifetime: lifetime,
+                io,
+            }) as crate::engine::EngineStream)
         })
     }
 }
@@ -200,9 +257,14 @@ async fn pump(
     mux: Arc<Mux>,
     id: StreamId,
     far: DuplexStream,
-    mut inbound: mpsc::UnboundedReceiver<Inbound>,
-    credit: Arc<Semaphore>,
+    channels: Channels,
+    dropped: oneshot::Receiver<()>,
 ) {
+    let Channels {
+        mut inbound,
+        reset,
+        credit,
+    } = channels;
     let outbox = mux.outbox.clone();
     let (mut read, mut write) = tokio::io::split(far);
     let to_agent = async {
@@ -234,22 +296,32 @@ async fn pump(
                     write.shutdown().await?;
                     return io::Result::Ok(());
                 }
-                Inbound::Reset(reason) => {
-                    return Err(io::Error::new(io::ErrorKind::ConnectionReset, reason));
-                }
             }
         }
         Err(io::ErrorKind::ConnectionReset.into())
     };
-    if let Err(e) = tokio::try_join!(to_agent, from_agent) {
+    // FIN must follow queued bytes. Reset and cancellation must interrupt
+    // either direction even while waiting for credit or a blocked client.
+    let result = tokio::select! {
+        biased;
+        reason = reset => Err(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            reason.unwrap_or(StreamReset::CarrierClosed),
+        )),
+        () = outbox.closed() => Err(io::Error::from(io::ErrorKind::ConnectionReset)),
+        _ = dropped => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+        result = async { tokio::try_join!(to_agent, from_agent) } => result,
+    };
+    let active = mux.remove(id);
+    if let Err(e) = result {
         debug!(stream = %id, error = %e, "mux stream aborted");
-        if e.kind() != io::ErrorKind::ConnectionReset {
-            let _ = outbox
-                .send(Frame::rst(id, ResetCode::Aborted, &e.to_string()))
-                .await;
+        if active && e.kind() != io::ErrorKind::ConnectionReset {
+            // Release the slot before waiting for a busy writer. A wedged
+            // carrier must never hold a cancelled connection indefinitely.
+            let reset = Frame::rst(id, ResetCode::Aborted, &e.to_string());
+            let _ = timeout(Duration::from_secs(1), outbox.send(reset)).await;
         }
     }
-    mux.remove(id);
 }
 
 async fn send(outbox: &Outbox, frame: Frame) -> io::Result<()> {
@@ -261,10 +333,6 @@ async fn send(outbox: &Outbox, frame: Frame) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use tokio::time::timeout;
-
     use super::*;
 
     async fn next(rx: &mut mpsc::Receiver<Frame>) -> Frame {
@@ -272,6 +340,92 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    fn assert_pending(connect: &mut ConnectFuture<'_>) {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(connect.as_mut().poll(&mut cx).is_pending());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_blocked_connect_never_leaves_a_slot_or_open_frame() {
+        let (outbox, mut wire) = mpsc::channel(1);
+        outbox.send(Frame::ping(7)).await.unwrap();
+        let mux = Mux::new(outbox);
+        let transport = StdioMuxTransport::new(mux.clone());
+        for _ in 0..8 {
+            assert_pending(&mut transport.connect());
+        }
+        assert_eq!(mux.open_streams(), 0);
+        assert_eq!(next(&mut wire).await.kind, FrameKind::Ping);
+        assert!(wire.try_recv().is_err());
+        let _stream = transport.connect().await.unwrap();
+        let frame = next(&mut wire).await;
+        assert_eq!(frame.kind, FrameKind::Open);
+        assert_eq!(frame.stream, StreamId(1));
+        mux.close();
+    }
+
+    #[tokio::test]
+    async fn closing_a_full_mux_rejects_pending_and_future_connections() {
+        let (outbox, _wire) = mpsc::channel(1);
+        outbox.send(Frame::ping(7)).await.unwrap();
+        let mux = Mux::new(outbox);
+        let transport = StdioMuxTransport::new(mux.clone());
+        let mut waiting = transport.connect();
+        assert_pending(&mut waiting);
+        mux.close();
+        for connect in [waiting, transport.connect()] {
+            assert!(matches!(
+                timeout(Duration::from_secs(1), connect).await,
+                Ok(Err(TransportError::Closed)),
+            ));
+        }
+        assert_eq!(mux.open_streams(), 0);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_client_aborts_a_stream_even_without_credit() {
+        for exhaust_credit in [false, true] {
+            let (outbox, mut wire) = mpsc::channel(8);
+            let mux = Mux::new(outbox);
+            let transport = StdioMuxTransport::new(mux.clone());
+            let mut stream = transport.connect().await.unwrap();
+            let id = next(&mut wire).await.stream;
+            if exhaust_credit {
+                mux.streams()[&id]
+                    .credit
+                    .forget_permits(INITIAL_WINDOW as usize);
+                stream.write_all(b"request").await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            drop(stream);
+            let reset = next(&mut wire).await;
+            assert_eq!(reset.stream, id);
+            assert_eq!(reset.kind, FrameKind::Rst);
+            assert_eq!(reset.reset().unwrap().0, ResetCode::Aborted);
+            assert_eq!(mux.open_streams(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_a_client_releases_the_slot_before_the_writer_catches_up() {
+        let (outbox, mut wire) = mpsc::channel(1);
+        let mux = Mux::new(outbox);
+        let transport = StdioMuxTransport::new(mux.clone());
+        drop(transport.connect().await.unwrap());
+        timeout(Duration::from_secs(1), async {
+            while mux.open_streams() > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let open = next(&mut wire).await;
+        assert_eq!(open.kind, FrameKind::Open);
+        let abort = next(&mut wire).await;
+        assert_eq!(abort.stream, open.stream);
+        assert_eq!(abort.reset().unwrap().0, ResetCode::Aborted);
     }
 
     #[tokio::test]
@@ -351,21 +505,21 @@ mod tests {
     fn resets_keep_the_typed_code() {
         let (outbox, _wire) = mpsc::channel(64);
         let mux = Mux::new(outbox);
-        let (id, mut inbound, _) = mux.allocate().unwrap();
+        let (id, mut channels) = mux.allocate().unwrap();
         mux.deliver(Frame::rst(id, ResetCode::ConnectFailed, "no docker.sock"));
-        match inbound.try_recv() {
-            Ok(Inbound::Reset(StreamReset::Agent { code, reason })) => {
+        match channels.reset.try_recv() {
+            Ok(StreamReset::Agent { code, reason }) => {
                 assert_eq!(code, ResetCode::ConnectFailed);
                 assert_eq!(reason, "no docker.sock");
             }
             _ => panic!("expected a typed reset"),
         }
 
-        let (_, mut inbound, _) = mux.allocate().unwrap();
+        let (_, mut channels) = mux.allocate().unwrap();
         mux.close();
         assert!(matches!(
-            inbound.try_recv(),
-            Ok(Inbound::Reset(StreamReset::CarrierClosed)),
+            channels.reset.try_recv(),
+            Ok(StreamReset::CarrierClosed),
         ));
 
         let error = io::Error::new(
@@ -384,6 +538,55 @@ mod tests {
                 ..
             }),
         ));
+    }
+
+    #[tokio::test]
+    async fn a_reset_cancels_a_blocked_write_even_with_both_endpoints_alive() {
+        for close_carrier in [false, true] {
+            let (outbox, mut wire) = mpsc::channel(64);
+            let mux = Mux::new(outbox);
+            let (id, channels) = mux.allocate().unwrap();
+            let (_client, far) = tokio::io::duplex(PIPE_BUFFER);
+            let (_lifetime, dropped) = oneshot::channel();
+            let task = tokio::spawn(pump(mux.clone(), id, far, channels, dropped));
+            for _ in 0..=PIPE_BUFFER / MAX_DATA_LEN {
+                mux.deliver(Frame::data(id, vec![1; MAX_DATA_LEN]));
+            }
+            for _ in 0..PIPE_BUFFER / MAX_DATA_LEN {
+                assert_eq!(next(&mut wire).await.kind, FrameKind::Window);
+            }
+            if close_carrier {
+                mux.close();
+            } else {
+                mux.deliver(Frame::rst(id, ResetCode::Aborted, "gone"));
+            }
+            timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(mux.open_streams(), 0);
+            assert!(wire.is_empty(), "a reset never answers another reset");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_half_closed_stream_releases_its_pump_when_the_writer_exits() {
+        let (outbox, wire) = mpsc::channel(1);
+        let mux = Mux::new(outbox);
+        let (id, channels) = mux.allocate().unwrap();
+        let (mut client, far) = tokio::io::duplex(128);
+        let (_lifetime, dropped) = oneshot::channel();
+        let task = tokio::spawn(pump(mux.clone(), id, far, channels, dropped));
+        mux.deliver(Frame::fin(id));
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        // The client has received FIN but may never close its own write end.
+        mux.close();
+        drop(wire);
+        timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(client.write_all(b"x").await.is_err());
     }
 
     #[tokio::test]

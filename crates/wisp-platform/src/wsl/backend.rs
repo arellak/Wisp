@@ -74,6 +74,15 @@ impl WslBackendConfig {
         self.launch_args_with(Self::egress_setting)
     }
 
+    /// The standard Alpine image also supports the release probe. Keep the
+    /// separate launch for alternate agents and other test images.
+    pub(super) fn can_park(&self) -> bool {
+        self.distro.is_fast()
+            || (!self.distro.is_test()
+                && self.agent_program == AGENT_PROGRAM
+                && self.agent_args == ["serve"])
+    }
+
     fn egress_setting() -> Option<String> {
         std::env::var("WISP_FAST_EGRESS").ok()
     }
@@ -305,7 +314,7 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
     }
 
     async fn park(&self) -> Result<Option<ParkedLaunch<'_, C::Link, WslAnchor>>, HostError> {
-        if !self.config.distro.is_fast() {
+        if !self.config.can_park() {
             return Ok(None);
         }
         park::launch(&self.config, &self.connector).await.map(Some)
@@ -408,7 +417,8 @@ impl<C: AgentConnector> Backend for WslBackend<C> {
             release.into_bytes(),
         )
         .await?;
-        cli::terminate(distro).await?;
+        // The supervisor reads back /etc/wisp-release and terminates this
+        // guest once. Terminating it here would boot it again just to verify.
         Ok(())
     }
 

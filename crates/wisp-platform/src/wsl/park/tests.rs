@@ -17,6 +17,19 @@ fn fast_config() -> WslBackendConfig {
 }
 
 #[test]
+fn standard_start_reuses_the_release_probe_without_fast_arguments() {
+    let mut config = fast_config();
+    config.distro = DistroName::default();
+    config.agent_program = crate::wsl::AGENT_PROGRAM.to_owned();
+    config.agent_args = vec!["serve".into()];
+    assert!(config.can_park());
+    let args = gate_args(&config);
+    assert_eq!(&args[3..], &[crate::wsl::AGENT_PROGRAM, "serve"]);
+    config.agent_program = "/custom/agent".into();
+    assert!(!config.can_park());
+}
+
+#[test]
 fn launch_arguments_are_not_shell_source_and_restarts_keep_the_namespace() {
     let mut config = fast_config();
     let expected = ["-n", "/tmp/a b; $(x)", "serve", "--fast-network"];

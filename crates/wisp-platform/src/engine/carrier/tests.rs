@@ -5,13 +5,44 @@ use tokio::{
     time::timeout,
 };
 use wisp_agent_proto::{
-    AgentErrorCode, ComponentHealth, ComponentState, Exit, ExitReason, GuestNetwork, Limits,
-    Outcome, ProtocolVersion, StreamId, Versions,
+    AgentErrorCode, ComponentHealth, Exit, ExitReason, GuestNetwork, Limits, Outcome,
+    ProtocolVersion, StreamId, Versions,
 };
 
 use super::*;
 
 const LIMIT: Duration = Duration::from_secs(5);
+
+#[test]
+fn forced_stop_diagnostics_keep_only_a_validated_short_container_id() {
+    use wisp_agent_proto::LogSource;
+
+    let mut line = LogLine {
+        source: LogSource::Dockerd,
+        level: LogLevel::Info,
+        message: "Container failed to exit within 10s of signal 15 - using the force".into(),
+        fields: [
+            ("container".into(), "abcdef01".repeat(8)),
+            ("args".into(), "private arguments".into()),
+        ]
+        .into(),
+    };
+    assert_eq!(stop_container_id(&line), Some("abcdef01abcd"));
+    line.fields
+        .insert("container".into(), "abcdef01abcd".into());
+    assert_eq!(stop_container_id(&line), Some("abcdef01abcd"));
+    line.source = LogSource::Containerd;
+    assert_eq!(stop_container_id(&line), None);
+    line.source = LogSource::Dockerd;
+    for bad in ["not a hex id", "abc", "abcdef01abcd private arguments"] {
+        line.fields.insert("container".into(), bad.into());
+        assert_eq!(stop_container_id(&line), None);
+    }
+    line.fields
+        .insert("container".into(), "abcdef01abcd".into());
+    line.message = "ordinary request".into();
+    assert_eq!(stop_container_id(&line), None);
+}
 
 #[test]
 fn buildkit_health_errors_identify_the_session_without_logging_private_fields() {
@@ -178,7 +209,7 @@ fn stdio_settings() -> AgentSettings {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
     let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
     let HostMessage::Config(config) = agent.message().await else {
@@ -275,9 +306,223 @@ async fn configures_waits_for_ready_relays_a_stream_and_shuts_down() {
             error: None,
         }))
         .await;
-    let (link, result) = timeout(LIMIT, shutdown).await.unwrap().unwrap();
+    // Keep both the agent's stdout and an old transport open. Neither owns
+    // the lifetime of wispd's writer once the agent has acknowledged exit.
+    let (link, result) = timeout(WRITER_GRACE / 2, shutdown).await.unwrap().unwrap();
     result.unwrap();
     assert!(link.transport().is_none());
+    assert!(matches!(
+        transport.connect().await,
+        Err(TransportError::Closed),
+    ));
+    assert!(timeout(LIMIT, agent.inbox.recv()).await.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_health_arriving_before_a_stale_ready_prevents_start() {
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    agent.message().await;
+    let mut health = running_health();
+    health.dockerd.state = ComponentState::Failed;
+    agent
+        .send(&AgentMessage::Event(Event::Health(health)))
+        .await;
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+            timings: None,
+        }))
+        .await;
+    let error = link.wait_ready(Instant::now() + LIMIT).await.unwrap_err();
+    assert!(error.to_string().contains("dockerd"), "{error}");
+    assert!(link.transport().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_terminal_component_failures_end_supervision() {
+    for name in ["dockerd", "containerd"] {
+        let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+        agent.message().await;
+        agent
+            .send(&AgentMessage::Ready(Ready {
+                vsock_port: None,
+                health: running_health(),
+                timings: None,
+            }))
+            .await;
+        link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+        let mut health = running_health();
+        for state in [
+            ComponentState::Restarting,
+            ComponentState::Running,
+            ComponentState::Failed,
+        ] {
+            let component = if name == "dockerd" {
+                &mut health.dockerd
+            } else {
+                &mut health.containerd
+            };
+            component.state = state;
+            component.last_exit = Some("exit status 137".into());
+            agent
+                .send(&AgentMessage::Event(Event::Health(health.clone())))
+                .await;
+            let failure = timeout(LIMIT, link.failure()).await;
+            if state == ComponentState::Failed {
+                let message = failure.unwrap().to_string();
+                assert!(message.contains(name), "{message}");
+                assert!(message.contains("exit status 137"), "{message}");
+            } else {
+                assert!(failure.is_err(), "unexpected failure: {failure:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_writer_ends_the_carrier_even_with_a_live_reader() {
+    let (mut link, mut agent) = start(stdio_settings(), hello(1)).await;
+    agent.message().await;
+    agent
+        .send(&AgentMessage::Ready(Ready {
+            vsock_port: None,
+            health: running_health(),
+            timings: None,
+        }))
+        .await;
+    link.wait_ready(Instant::now() + LIMIT).await.unwrap();
+    link.running.as_ref().unwrap().writer.abort();
+    assert!(matches!(
+        timeout(LIMIT, link.failure()).await.unwrap(),
+        AgentError::Closed,
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_outbox_cannot_block_failure_reports() {
+    let (outbox, mut wire) = mpsc::channel(1);
+    outbox.send(Frame::ping(7)).await.unwrap();
+    let mux = Mux::new(outbox.clone());
+    let (tx, inbox) = mpsc::channel(1);
+    let (calls, calls_rx) = mpsc::channel(1);
+    let (exit, _) = watch::channel(false);
+    let (fail, failed) = oneshot::channel();
+    let task = tokio::spawn(dispatch(inbox, outbox, mux, calls_rx, exit, fail, None));
+    let (reply, answer) = oneshot::channel();
+    calls
+        .send(Call {
+            request: Request::Health,
+            reply,
+        })
+        .await
+        .unwrap();
+    // The dispatcher has accepted the request, but cannot yet send it.
+    let _permit = calls.reserve().await.unwrap();
+    let mut health = running_health();
+    health.containerd.state = ComponentState::Failed;
+    let event = AgentMessage::Event(Event::Health(health));
+    tx.send(Ok(Frame::control(&event).unwrap())).await.unwrap();
+    let error = timeout(LIMIT, failed).await.unwrap().unwrap();
+    assert!(error.to_string().contains("containerd"), "{error}");
+    assert_eq!(wire.recv().await.unwrap().nonce().unwrap(), 7);
+    let request = timeout(LIMIT, wire.recv()).await.unwrap().unwrap();
+    let HostMessage::Request { id, .. } = request.decode_control().unwrap() else {
+        panic!("expected the queued request");
+    };
+    let response = AgentMessage::Response {
+        id,
+        outcome: Outcome::Result(Reply::Health(running_health())),
+    };
+    tx.send(Ok(Frame::control(&response).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(answer.await.unwrap(), Ok(Reply::Health(_))));
+    drop(tx);
+    task.await.unwrap();
+}
+
+#[test]
+fn cancelled_polls_release_reply_senders_without_disrupting_shutdown() {
+    let (outbox, mut wire) = mpsc::channel(1);
+    let mut pending = PendingReplies::new();
+    let exited = watch::Sender::new(false);
+    let (reply, mut health) = oneshot::channel();
+    Call {
+        request: Request::Health,
+        reply,
+    }
+    .send(1, outbox.try_reserve().unwrap(), &mut pending);
+    wire.try_recv().unwrap();
+    for id in 2..100 {
+        let (reply, answer) = oneshot::channel();
+        Call {
+            request: Request::Stats,
+            reply,
+        }
+        .send(id, outbox.try_reserve().unwrap(), &mut pending);
+        wire.try_recv().unwrap();
+        drop(answer);
+        assert_eq!(pending.len(), 2, "only Health and this poll remain");
+    }
+
+    let (reply, mut shutdown) = oneshot::channel();
+    let request = Request::Shutdown {
+        timeout: Duration::from_secs(20),
+    };
+    Call {
+        request: request.clone(),
+        reply,
+    }
+    .send(100, outbox.try_reserve().unwrap(), &mut pending);
+    assert_eq!(
+        wire.try_recv()
+            .unwrap()
+            .decode_control::<HostMessage>()
+            .unwrap(),
+        HostMessage::Request { id: 100, request },
+    );
+    assert_eq!(pending.len(), 2);
+    let mut respond = |id, reply| {
+        let frame = Frame::control(&AgentMessage::Response {
+            id,
+            outcome: Outcome::Result(reply),
+        })
+        .unwrap();
+        assert!(on_control(frame, &outbox, &mut pending, &exited, None).is_none());
+    };
+    respond(99, Reply::Ok);
+    assert!(matches!(
+        shutdown.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty),
+    ));
+    respond(100, Reply::Ok);
+    respond(1, Reply::Health(running_health()));
+    assert!(matches!(shutdown.try_recv(), Ok(Ok(Reply::Ok))));
+    assert!(matches!(health.try_recv(), Ok(Ok(Reply::Health(_)))));
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn an_accepted_mutation_is_sent_even_if_its_caller_has_left() {
+    let (outbox, mut wire) = mpsc::channel(1);
+    let mut pending = PendingReplies::new();
+    let (reply, answer) = oneshot::channel();
+    drop(answer);
+    let request = Request::ApplyLimits(Limits::default());
+    Call {
+        request: request.clone(),
+        reply,
+    }
+    .send(7, outbox.try_reserve().unwrap(), &mut pending);
+    assert_eq!(
+        wire.try_recv()
+            .unwrap()
+            .decode_control::<HostMessage>()
+            .unwrap(),
+        HostMessage::Request { id: 7, request },
+    );
+    assert!(pending.is_empty());
 }
 
 #[tokio::test]
@@ -459,6 +704,10 @@ async fn a_dead_carrier_closes_streams_and_shutdown_succeeds() {
     let transport = link.transport().unwrap();
     let mut stream = transport.connect().await.unwrap();
     drop(agent);
+    assert!(matches!(
+        timeout(LIMIT, link.failure()).await.unwrap(),
+        AgentError::Closed,
+    ));
     let mut buf = Vec::new();
     timeout(LIMIT, stream.read_to_end(&mut buf))
         .await

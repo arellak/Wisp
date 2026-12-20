@@ -16,6 +16,8 @@ mod offline;
 mod ports;
 #[path = "relay_wsl/runtime.rs"]
 mod runtime;
+#[path = "relay_wsl/watch_pressure.rs"]
+mod watch_pressure;
 
 use std::{
     io,
@@ -1074,18 +1076,28 @@ async fn docker_cli_wisp_runtime_from_msi() {
     relay_scenario(Fixture::PackagedRuntime(bin)).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires WSL 2, the offline rootfs and a distro or WISP_TEST_MSI_BIN"]
+async fn compose_stop_under_windows_watch_pressure() {
+    let bin = std::env::var_os("WISP_TEST_MSI_BIN").map(PathBuf::from);
+    assert!(bin.as_ref().is_none_or(|path| path.is_absolute()));
+    assert!(bin.is_some() || std::env::var_os(TARBALL_ENV).is_some());
+    relay_scenario(Fixture::WatchPressure(bin)).await;
+}
+
 enum Fixture {
     Relay,
     Runtime,
     Fast,
     PackagedRuntime(PathBuf),
+    WatchPressure(Option<PathBuf>),
 }
 
 async fn relay_scenario(fixture: Fixture) {
     let runtime_only = !matches!(fixture, Fixture::Relay);
     let fast = matches!(fixture, Fixture::Fast);
     let bin = match &fixture {
-        Fixture::PackagedRuntime(bin) => Some(bin),
+        Fixture::PackagedRuntime(bin) | Fixture::WatchPressure(Some(bin)) => Some(bin),
         _ => None,
     };
     // Keep the daemon, distro, CLI and plugins from the same package.
@@ -1292,7 +1304,9 @@ async fn relay_scenario(fixture: Fixture) {
                 OFFLINE_GATEWAY,
             );
         });
-        if fast {
+        if matches!(fixture, Fixture::WatchPressure(_)) {
+            watch_pressure::run(&client, &docker, home.path()).await;
+        } else if fast {
             runtime::fast_tasks(&client, &docker, &guard.distro).await;
         } else if runtime_only {
             runtime::run(&client, &docker, &guard.distro, &pipe).await;

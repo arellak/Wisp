@@ -10,7 +10,7 @@ use std::{
 };
 
 use tokio::{
-    sync::{Mutex, oneshot, watch},
+    sync::{Mutex, RwLock, oneshot, watch},
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
 };
@@ -53,6 +53,7 @@ pub trait Backend: Send + Sync + 'static {
     fn remove_installation(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
     /// Replaces the system files with the bundled image and keeps the engine data.
+    /// Leave the guest up for the supervisor's release readback and final halt.
     fn upgrade(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
     fn launch(
@@ -104,6 +105,15 @@ pub enum Installed {
     Unverified,
 }
 
+enum StartPlan {
+    Ready,
+    CheckInstallation,
+    Upgrade {
+        current: Option<Release>,
+        bundled: Release,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     pub handshake: Duration,
@@ -132,24 +142,33 @@ struct Connected {
 type SharedTransport = Arc<watch::Sender<Connected>>;
 
 struct RunningEngine {
-    stop: oneshot::Sender<StopReply>,
+    stop: Option<oneshot::Sender<StopReply>>,
     task: JoinHandle<()>,
 }
 
 impl RunningEngine {
     fn is_alive(&self) -> bool {
-        !self.task.is_finished()
+        self.stop.as_ref().is_some_and(|stop| !stop.is_closed()) && !self.task.is_finished()
     }
 
-    async fn stop(self) -> Result<(), AgentError> {
-        let (reply, result) = oneshot::channel();
-        let outcome = match self.stop.send(reply) {
-            Ok(()) => result.await.unwrap_or(Ok(())),
-            Err(_) => Ok(()),
-        };
-        if let Err(e) = self.task.await {
+    async fn join(&mut self) {
+        if let Err(e) = (&mut self.task).await {
             warn!(error = %e, "the engine monitor task failed");
         }
+    }
+
+    async fn stop(&mut self) -> Result<(), AgentError> {
+        let (reply, result) = oneshot::channel();
+        let sent = self
+            .stop
+            .take()
+            .is_some_and(|stop| stop.send(reply).is_ok());
+        let outcome = if sent {
+            result.await.unwrap_or(Ok(()))
+        } else {
+            Ok(())
+        };
+        self.join().await;
         outcome
     }
 }
@@ -190,6 +209,8 @@ pub struct Supervisor<B: Backend> {
     state: Arc<watch::Sender<EngineState>>,
     transport: SharedTransport,
     engine: Mutex<Option<RunningEngine>>,
+    // Take this before the operation lock. Only lazy launches take a read permit.
+    lazy_starts: Arc<RwLock<()>>,
     preflight_passed: AtomicBool,
     /// The installed image matched the bundle at the last start. Only wispd installs or
     /// upgrades it, so later starts skip the check and its `wsl.exe` round trips (#36).
@@ -206,6 +227,7 @@ impl<B: Backend> Supervisor<B> {
             state: Arc::new(watch::Sender::new(EngineState::Stopped)),
             transport: Arc::new(watch::Sender::new(Connected::default())),
             engine: Mutex::new(None),
+            lazy_starts: Arc::new(RwLock::new(())),
             preflight_passed: AtomicBool::new(false),
             verified: AtomicBool::new(false),
             guest_dirty: AtomicBool::new(false),
@@ -254,6 +276,14 @@ impl<B: Backend> Supervisor<B> {
         if current.as_ref() == Some(&bundled) {
             return Ok(Installed::Current(bundled));
         }
+        self.upgrade(current, bundled).await
+    }
+
+    async fn upgrade(
+        &self,
+        current: Option<Release>,
+        bundled: Release,
+    ) -> Result<Installed, HostError> {
         info!(
             from = current.as_ref().map(ToString::to_string),
             to = %bundled,
@@ -261,7 +291,11 @@ impl<B: Backend> Supervisor<B> {
         );
         self.guest_dirty.store(true, Ordering::Relaxed);
         self.backend.upgrade().await?;
-        match self.backend.installed_release().await? {
+        // Verify while the upgrade guest is warm. Even a failed readback
+        // must leave it stopped before any subsequent launch.
+        let after = self.backend.installed_release().await;
+        self.halt().await?;
+        match after? {
             Some(after) if after == bundled => Ok(Installed::Upgraded {
                 from: current,
                 to: bundled,
@@ -286,10 +320,10 @@ impl<B: Backend> Supervisor<B> {
         };
         let probe = async {
             if self.verified.load(Ordering::Relaxed) {
-                return Ok(true);
+                return Ok(StartPlan::Ready);
             }
             if !self.backend.is_installed().await? {
-                return Ok(false);
+                return Ok(StartPlan::CheckInstallation);
             }
             let installed = async {
                 // A failed previous launch needs a halt before any new anchor can be reused.
@@ -303,18 +337,31 @@ impl<B: Backend> Supervisor<B> {
                 self.backend.installed_release().await
             };
             let (bundled, current) = tokio::join!(self.backend.bundled_release(), installed);
-            Ok::<_, HostError>(matches!((bundled?, current?), (Some(a), Some(b)) if a == b))
+            let (bundled, current) = (bundled?, current?);
+            Ok::<_, HostError>(match bundled {
+                Some(bundled) if current.as_ref() == Some(&bundled) => StartPlan::Ready,
+                Some(bundled) => StartPlan::Upgrade { current, bundled },
+                None => StartPlan::CheckInstallation,
+            })
         };
         let (preflight, probe) = tokio::join!(preflight, probe);
-        if (preflight.is_err() || !matches!(&probe, Ok(true)))
+        if (preflight.is_err() || !matches!(&probe, Ok(StartPlan::Ready)))
             && let Some(mut pending) = parked.take()
         {
             pending.anchor.kill().await;
         }
         preflight?;
         self.preflight_passed.store(true, Ordering::Relaxed);
-        if !probe? {
-            self.ensure_installed().await?;
+        match probe? {
+            StartPlan::Ready => {}
+            // Recheck the registered distro's ownership before writing, without
+            // booting a second guest shell to read the same old release (GH-312).
+            StartPlan::Upgrade { current, bundled } if self.backend.is_installed().await? => {
+                self.upgrade(current, bundled).await?;
+            }
+            StartPlan::CheckInstallation | StartPlan::Upgrade { .. } => {
+                self.ensure_installed().await?;
+            }
         }
         self.verified.store(true, Ordering::Relaxed);
         Ok(parked)
@@ -365,12 +412,20 @@ impl<B: Backend> Supervisor<B> {
             stop_requests,
             self.timeouts.shutdown,
         ));
-        Ok(RunningEngine { stop, task })
+        Ok(RunningEngine {
+            stop: Some(stop),
+            task,
+        })
     }
 
     async fn start_locked(&self, engine: &mut Option<RunningEngine>) -> Result<Started, HostError> {
-        if engine.as_ref().is_some_and(RunningEngine::is_alive) {
-            return Ok(Started::AlreadyRunning);
+        if let Some(running) = engine.as_mut() {
+            if running.is_alive() {
+                return Ok(Started::AlreadyRunning);
+            }
+            // A terminal component failure is visible before teardown completes.
+            // Keep the handle in place in case this start is cancelled while waiting.
+            running.join().await;
         }
         *engine = None;
         self.set(EngineState::Starting);
@@ -393,8 +448,7 @@ impl<B: Backend> Supervisor<B> {
 
     async fn stop_locked(&self, engine: &mut Option<RunningEngine>) -> Result<(), HostError> {
         self.transport.send_replace(Connected::default());
-        let running = engine.take().filter(RunningEngine::is_alive);
-        if running.is_none() && !self.guest_dirty.load(Ordering::Relaxed) {
+        if engine.is_none() && !self.guest_dirty.load(Ordering::Relaxed) {
             if matches!(self.state(), EngineState::Failed { .. }) {
                 self.set(EngineState::Stopped);
             }
@@ -402,10 +456,12 @@ impl<B: Backend> Supervisor<B> {
         }
         self.set(EngineState::Stopping);
         let unfinished = self.unfinished("stop");
-        let shutdown = match running {
+        // A cancelled caller must leave the shutdown task for the next operation to join.
+        let shutdown = match engine.as_mut() {
             Some(running) => running.stop().await,
             None => Ok(()),
         };
+        *engine = None;
         let halted = self.halt().await;
         unfinished.finish();
         if let Err(e) = halted {
@@ -446,20 +502,42 @@ async fn supervise<L: AgentLink, A: Anchor>(
     mut launched: Launched<L, A>,
     state: Arc<watch::Sender<EngineState>>,
     transport: SharedTransport,
-    stop_requests: oneshot::Receiver<StopReply>,
+    mut stop_requests: oneshot::Receiver<StopReply>,
     shutdown_timeout: Duration,
 ) {
+    let failed = |error: HostError| {
+        transport.send_replace(Connected::default());
+        // Stop may already have published Stopping before its request arrives.
+        state.send_if_modified(|current| {
+            if *current != EngineState::Running {
+                return false;
+            }
+            *current = error.to_state();
+            true
+        });
+    };
     tokio::select! {
-        exit = launched.anchor.exited() => {
-            transport.send_replace(Connected::default());
-            let error = HostError::AnchorExited(exit);
-            warn!(error = %error, "engine stopped unexpectedly");
-            state.send_replace(error.to_state());
-        }
-        Ok(reply) = stop_requests => {
+        biased;
+        Ok(reply) = &mut stop_requests => {
             transport.send_replace(Connected::default());
             let result = shut_down(&mut launched, shutdown_timeout).await;
             let _ = reply.send(result);
+        }
+        exit = launched.anchor.exited() => {
+            stop_requests.close();
+            let error = HostError::AnchorExited(exit);
+            warn!(error = %error, "engine stopped unexpectedly");
+            failed(error);
+        }
+        failure = launched.link.failure() => {
+            // GH-312: the agent stays up when a daemon exhausts its restart budget.
+            // A concurrent Start must join this cleanup before reusing the guest.
+            stop_requests.close();
+            warn!(error = %failure, "the running engine failed");
+            failed(HostError::Agent(failure));
+            if let Err(error) = shut_down(&mut launched, shutdown_timeout).await {
+                warn!(%error, "could not shut down the failed engine cleanly");
+            }
         }
     }
 }
@@ -506,7 +584,10 @@ impl<B: Backend> EngineHost for Supervisor<B> {
         let Ok(engine) = self.engine.try_lock() else {
             return self.state();
         };
-        if engine.as_ref().is_some_and(RunningEngine::is_alive) {
+        if engine
+            .as_ref()
+            .is_some_and(|running| !running.task.is_finished())
+        {
             return self.state();
         }
         let next = match self.backend.is_installed().await {
@@ -527,12 +608,21 @@ impl<B: Backend> EngineHost for Supervisor<B> {
         self.start_reporting().await.map(drop)
     }
 
+    fn lazy_start_permit(&self) -> Option<impl Send + 'static> {
+        self.lazy_starts.clone().try_read_owned().ok()
+    }
+
     async fn stop(&self) -> Result<(), HostError> {
+        let _exclusive = self.lazy_starts.write().await;
         let mut engine = self.engine.lock().await;
         self.stop_locked(&mut engine).await
     }
 
     async fn erase(&self, reinstall: bool) -> Result<(), HostError> {
+        let _exclusive = self
+            .lazy_starts
+            .try_write()
+            .map_err(|_| HostError::EngineBusy)?;
         let mut engine = self.engine.try_lock().map_err(|_| HostError::EngineBusy)?;
         self.backend.preflight().await?;
         if !self.backend.is_installed().await? {
@@ -611,12 +701,14 @@ mod tests {
         installed: bool,
         bundled: Option<Release>,
         in_guest: Option<Release>,
+        release_reads: usize,
         upgrade_applies: bool,
         checks: Duration,
         boot: Duration,
         launch: Step,
         handshake: Step,
         ready: Step,
+        fail_after_ready: bool,
         shutdown: Step,
         exit_on_shutdown: bool,
         calls: Vec<&'static str>,
@@ -633,12 +725,14 @@ mod tests {
                 installed: true,
                 bundled: Some(release("0.1.0")),
                 in_guest: Some(release("0.1.0")),
+                release_reads: 0,
                 upgrade_applies: true,
                 checks: Duration::ZERO,
                 boot: Duration::ZERO,
                 launch: Step::Ok,
                 handshake: Step::Ok,
                 ready: Step::Ok,
+                fail_after_ready: false,
                 shutdown: Step::Ok,
                 exit_on_shutdown: true,
                 calls: Vec::new(),
@@ -696,6 +790,23 @@ mod tests {
             step.run().await
         }
 
+        async fn failure(&mut self) -> AgentError {
+            let failed = std::mem::take(&mut self.0.script().fail_after_ready);
+            if failed {
+                AgentError::Failed("dockerd exhausted its restarts".into())
+            } else {
+                std::future::pending().await
+            }
+        }
+
+        fn transport(&self) -> Option<Arc<dyn Transport>> {
+            Some(Arc::new(self.0.clone()))
+        }
+
+        fn control(&self) -> Option<Arc<dyn AgentControl>> {
+            Some(Arc::new(self.0.clone()))
+        }
+
         async fn shutdown(&mut self, _timeout: Duration) -> Result<(), AgentError> {
             self.0.call("shutdown");
             let (step, exit) = {
@@ -707,6 +818,22 @@ mod tests {
                 self.0.crash(0);
             }
             result
+        }
+    }
+
+    impl Transport for Fake {
+        fn kind(&self) -> crate::engine::TransportKind {
+            crate::engine::TransportKind::StdioMux
+        }
+
+        fn connect(&self) -> crate::engine::ConnectFuture<'_> {
+            unreachable!()
+        }
+    }
+
+    impl AgentControl for Fake {
+        fn request(&self, _: wisp_agent_proto::Request) -> crate::engine::RequestFuture<'_> {
+            unreachable!()
         }
     }
 
@@ -769,8 +896,12 @@ mod tests {
         }
 
         async fn installed_release(&self) -> Result<Option<Release>, HostError> {
+            self.script().release_reads += 1;
             let boot = self.script().boot;
             tokio::time::sleep(boot).await;
+            if self.calls().last() == Some(&"upgrade") {
+                self.call("readback");
+            }
             Ok(self.script().in_guest.clone())
         }
 
@@ -940,6 +1071,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn upgrades_use_one_probe_and_one_independent_readback() {
+        for park in [false, true] {
+            for in_guest in [None, Some(release("0.0.9"))] {
+                for applies in [false, true] {
+                    let fake = Fake::with(|s| {
+                        s.park = park;
+                        s.in_guest = in_guest.clone();
+                        s.boot = Duration::from_secs(1);
+                        s.upgrade_applies = applies;
+                    });
+                    let host = supervisor(&fake);
+                    let result = host.start().await;
+                    assert_eq!(fake.script().release_reads, 2);
+                    assert!(!fake.calls().contains(&"resume"));
+                    assert!(fake.calls().ends_with(if applies {
+                        &["readback", "halt", "launch", "handshake", "ready"]
+                    } else {
+                        &["readback", "halt"]
+                    }));
+                    if applies {
+                        result.unwrap();
+                        host.stop().await.unwrap();
+                    } else {
+                        assert!(matches!(result, Err(HostError::UpgradeMismatch { .. })));
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_different_build_at_the_same_version_is_dropped_before_upgrading() {
         let fake = Fake::with(|s| {
             s.park = true;
@@ -954,6 +1116,7 @@ mod tests {
                 "park",
                 "kill",
                 "upgrade",
+                "readback",
                 "halt",
                 "launch",
                 "handshake",
@@ -987,7 +1150,10 @@ mod tests {
             host.start().await,
             Err(HostError::UpgradeMismatch { .. }),
         ));
-        assert_eq!(fake.calls(), ["preflight", "park", "kill", "upgrade"]);
+        assert_eq!(
+            fake.calls(),
+            ["preflight", "park", "kill", "upgrade", "readback", "halt"],
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1081,7 +1247,8 @@ mod tests {
                 to: release("0.1.0"),
             },
         );
-        assert_eq!(fake.calls(), ["upgrade"]);
+        assert_eq!(fake.calls(), ["upgrade", "readback", "halt"]);
+        assert!(!supervisor.guest_dirty.load(Ordering::Relaxed));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1245,6 +1412,61 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_terminal_report_during_stop_cannot_overwrite_stopping() {
+        let fake = Fake::with(|s| s.fail_after_ready = true);
+        let launched = fake.launch().await.unwrap();
+        let state = Arc::new(watch::Sender::new(EngineState::Stopping));
+        let transport = Arc::new(watch::Sender::new(Connected::default()));
+        // Stop has published Stopping and has not yet sent the monitor request.
+        let (_stop, requests) = oneshot::channel();
+        supervise(
+            launched,
+            state.clone(),
+            transport,
+            requests,
+            Timeouts::default().shutdown,
+        )
+        .await;
+        assert_eq!(*state.borrow(), EngineState::Stopping);
+        assert_eq!(fake.calls(), ["launch", "shutdown"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_failure_revokes_both_paths_and_reaps_the_old_guest_before_restart() {
+        let fake = Fake::with(|s| {
+            s.fail_after_ready = true;
+            s.exit_on_shutdown = false;
+        });
+        let host = supervisor(&fake);
+        host.start().await.unwrap();
+        assert!(host.transport().is_some() && host.control().is_some());
+        settle().await;
+        assert!(matches!(
+            host.state(),
+            EngineState::Failed {
+                code: ErrorCode::EngineFailed,
+                message,
+            } if message.contains("dockerd"),
+        ));
+        assert!(host.transport().is_none() && host.control().is_none());
+        assert!(fake.calls().ends_with(&["ready", "shutdown"]));
+        // The old anchor has not exited. A new Start must wait for cleanup.
+        assert_eq!(host.start_reporting().await.unwrap(), Started::Launched);
+        assert!(fake.calls().ends_with(&[
+            "shutdown",
+            "kill",
+            "halt",
+            "launch",
+            "handshake",
+            "ready",
+        ]));
+        assert_eq!(host.state(), EngineState::Running);
+        assert!(host.transport().is_some() && host.control().is_some());
+        fake.script().exit_on_shutdown = true;
+        host.stop().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_start_fails_and_stop_halts_the_guest() {
         let fake = Fake::with(|s| s.launch = Step::Hang);
         let supervisor = Arc::new(supervisor(&fake));
@@ -1282,6 +1504,58 @@ mod tests {
         supervisor.stop().await.unwrap();
         assert_eq!(supervisor.state(), EngineState::Stopped);
         assert_eq!(fake.calls().last(), Some(&"halt"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn explicit_stop_fences_lazy_launch_and_reopens_on_cancellation() {
+        let fake = Fake::with(|s| s.exit_on_shutdown = false);
+        let host = Arc::new(supervisor(&fake));
+        host.start().await.unwrap();
+        // A shared launch task can be scheduled but not yet polled.
+        let accepted = host.lazy_start_permit().unwrap();
+        let stopping = tokio::spawn({
+            let host = host.clone();
+            async move { host.stop().await }
+        });
+        settle().await;
+        assert!(host.lazy_start_permit().is_none());
+        assert_eq!(host.state(), EngineState::Running);
+        drop(accepted);
+        settle().await;
+        assert_eq!(host.state(), EngineState::Stopping);
+        assert!(host.lazy_start_permit().is_none());
+        stopping.abort();
+        assert!(stopping.await.unwrap_err().is_cancelled());
+        assert!(host.lazy_start_permit().is_some());
+        host.stop().await.unwrap();
+        assert_eq!(host.state(), EngineState::Stopped);
+        assert!(host.lazy_start_permit().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_stop_is_reaped_before_the_next_start() {
+        let fake = Fake::with(|s| s.exit_on_shutdown = false);
+        let host = Arc::new(supervisor(&fake));
+        host.start().await.unwrap();
+        let stop = tokio::spawn({
+            let host = host.clone();
+            async move { host.stop().await }
+        });
+        settle().await;
+        assert_eq!(host.state(), EngineState::Stopping);
+        stop.abort();
+        assert!(stop.await.unwrap_err().is_cancelled());
+        assert_eq!(host.start_reporting().await.unwrap(), Started::Launched);
+        assert!(fake.calls().ends_with(&[
+            "shutdown",
+            "kill",
+            "halt",
+            "launch",
+            "handshake",
+            "ready",
+        ]));
+        fake.script().exit_on_shutdown = true;
+        host.stop().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1443,6 +1717,10 @@ mod tests {
             }
         });
         settle().await;
+        assert!(
+            supervisor.lazy_start_permit().is_some(),
+            "disk maintenance queues clients",
+        );
         let start = tokio::spawn({
             let supervisor = supervisor.clone();
             async move { supervisor.start().await }

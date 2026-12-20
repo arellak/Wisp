@@ -47,6 +47,12 @@ pub trait AgentLink: Send + 'static {
         deadline: Instant,
     ) -> impl Future<Output = Result<(), AgentError>> + Send;
 
+    /// A terminal failure after readiness, even if the anchor is alive.
+    /// A transient component restart must leave this pending.
+    fn failure(&mut self) -> impl Future<Output = AgentError> + Send {
+        std::future::pending()
+    }
+
     fn shutdown(
         &mut self,
         timeout: Duration,

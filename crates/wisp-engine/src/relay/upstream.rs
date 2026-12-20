@@ -40,6 +40,8 @@ pub struct StartPolicy {
 pub enum UpstreamError {
     #[error("Wisp engine is stopped. Run `wisp start`.")]
     Stopped,
+    #[error("Wisp engine is stopping. Retry after shutdown completes.")]
+    Stopping,
     #[error("Wisp engine did not start: {0}")]
     StartFailed(#[source] Arc<HostError>),
     #[error("the Wisp engine start was aborted; see the wispd log")]
@@ -57,15 +59,18 @@ impl UpstreamError {
     pub fn status(&self) -> u16 {
         match self {
             Self::Transport(_) => 502,
-            Self::Stopped | Self::StartFailed(_) | Self::StartAborted | Self::StartTimeout(_) => {
-                503
-            }
+            Self::Stopped
+            | Self::Stopping
+            | Self::StartFailed(_)
+            | Self::StartAborted
+            | Self::StartTimeout(_) => 503,
         }
     }
 }
 
 type PolicySource = Arc<dyn Fn() -> StartPolicy + Send + Sync>;
 type StartOutcome = Option<Result<(), Arc<HostError>>>;
+type StartAttempt = (watch::Receiver<StartOutcome>, Option<Instant>);
 
 /// Connects through the engine's current transport, starting the engine on demand.
 pub struct EngineUpstream<H> {
@@ -99,7 +104,7 @@ impl<H: EngineHost> EngineUpstream<H> {
 
     /// Joins the start in progress or begins one, then also returns when it began. The start
     /// runs in its own task, so a client that gives up does not cancel it for the others.
-    fn join_start(&self, cause: &StartCause) -> (watch::Receiver<StartOutcome>, Option<Instant>) {
+    fn join_start(&self, cause: &StartCause, permit: impl Send + 'static) -> StartAttempt {
         let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(running) = start.as_ref().filter(|done| done.borrow().is_none()) {
             return (running.clone(), None);
@@ -119,6 +124,7 @@ impl<H: EngineHost> EngineUpstream<H> {
         let engine = self.engine.clone();
         let slow_start = self.slow_start.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             // Time the shared start once, even if the first client disconnects.
             let start = engine.start();
             tokio::pin!(start);
@@ -139,12 +145,23 @@ impl<H: EngineHost> EngineUpstream<H> {
     }
 
     /// Returns when the start began if this call began it.
-    async fn start(
-        &self,
-        deadline: Duration,
-        cause: &StartCause,
-    ) -> Result<Option<Instant>, UpstreamError> {
-        let (mut done, began) = self.join_start(cause);
+    async fn start(&self, cause: &StartCause) -> Result<Option<Instant>, UpstreamError> {
+        // GH-311: reserve before reading config or spawning. The launch
+        // task might first be polled after an explicit stop has returned.
+        let permit = self
+            .engine
+            .lazy_start_permit()
+            .ok_or(UpstreamError::Stopping)?;
+        let policy = (self.policy)();
+        if !policy.lazy_start {
+            return Err(UpstreamError::Stopped);
+        }
+        let deadline = if self.engine.state() == EngineState::NotInstalled {
+            policy.start_timeout + policy.install_allowance
+        } else {
+            policy.start_timeout
+        };
+        let (mut done, began) = self.join_start(cause, permit);
         match tokio::time::timeout(deadline, done.wait_for(Option::is_some)).await {
             Ok(Ok(outcome)) => match outcome.as_ref() {
                 Some(Ok(())) => Ok(began),
@@ -200,16 +217,7 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
         if let Some(transport) = self.engine.transport() {
             return Ok(transport.connect().await?);
         }
-        let policy = (self.policy)();
-        if !policy.lazy_start {
-            return Err(UpstreamError::Stopped);
-        }
-        let deadline = if self.engine.state() == EngineState::NotInstalled {
-            policy.start_timeout + policy.install_allowance
-        } else {
-            policy.start_timeout
-        };
-        let began = self.start(deadline, cause).await?;
+        let began = self.start(cause).await?;
         let transport = self
             .engine
             .transport()
@@ -228,6 +236,8 @@ impl<H: EngineHost> Upstream for EngineUpstream<H> {
         if self.engine.transport().is_some() {
             Availability::Running
         } else if (self.policy)().lazy_start {
+            // Passive observers and cached pings stay passive throughout
+            // a stop. Only actual demand goes through the start permit.
             Availability::OnDemand
         } else {
             Availability::Unavailable
@@ -432,14 +442,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_request_during_explicit_stop_cannot_queue_a_restart() {
+        let engine = SlowEngine::new(Outcome::Fast);
+        let upstream = EngineUpstream::new(engine.clone(), || policy(true));
+        engine.state.send_replace(EngineState::Stopping);
+        assert_eq!(upstream.availability(), Availability::OnDemand);
+        let error = upstream.connect().await.err().unwrap();
+        assert_eq!(error.status(), 503);
+        assert!(matches!(error, UpstreamError::Stopping));
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 0);
+        engine.state.send_replace(EngineState::Stopped);
+        assert_eq!(upstream.availability(), Availability::OnDemand);
+        upstream.connect().await.unwrap();
+        assert_eq!(engine.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn one_slow_notice_spans_the_shared_start_even_if_the_first_client_leaves() {
         let engine = SlowEngine::new(Outcome::Up);
         let upstream = EngineUpstream::new(engine.clone(), || policy(true));
         let mut slow = upstream.slow_start();
-        drop(upstream.join_start(&cause()));
+        drop(upstream.join_start(&cause(), engine.lazy_start_permit().unwrap()));
         tokio::time::sleep(Duration::from_millis(900)).await;
         assert!(!slow.has_changed().unwrap());
-        let (mut done, began) = upstream.join_start(&cause());
+        let (mut done, began) = upstream.join_start(&cause(), engine.lazy_start_permit().unwrap());
         assert!(began.is_none());
         tokio::time::timeout(Duration::from_millis(200), slow.changed())
             .await

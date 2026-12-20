@@ -43,6 +43,13 @@ pub trait EngineHost: Send + Sync + 'static {
 
     fn start(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
+    /// Reserve a lazy start before dispatching it to a shared task. Hold the
+    /// permit through start so an explicit stop cannot be overtaken by a
+    /// delayed request. Maintenance operations may still queue starts.
+    fn lazy_start_permit(&self) -> Option<impl Send + 'static> {
+        (self.state() != EngineState::Stopping).then_some(())
+    }
+
     fn stop(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 
     /// Called only after explicit confirmation to discard the engine disk.

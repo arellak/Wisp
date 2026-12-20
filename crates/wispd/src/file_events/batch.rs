@@ -13,6 +13,8 @@ pub const SKIPPED: &[&str] = &["node_modules", ".git"];
 pub const MAX_PATHS: usize = 512;
 /// The agent's touch makes Windows report the path again; that echo arrives well within this.
 const ECHO_TTL: Duration = Duration::from_secs(5);
+/// Keep two bounded generations so a burst cannot evict the last batch all at once.
+const MAX_ECHOES: usize = MAX_PATHS * 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
@@ -46,24 +48,45 @@ pub type Roots = BTreeMap<PathBuf, String>;
 pub struct Batch {
     roots: Roots,
     pending: BTreeSet<String>,
+    directories: bool,
+    rescan_next: usize,
+    rescan_remaining: usize,
+    in_flight: Vec<String>,
     seen: HashMap<PathBuf, (FileState, Instant)>,
+    older: HashMap<PathBuf, (FileState, Instant)>,
 }
 
 impl Batch {
     pub fn set_roots(&mut self, roots: Roots) {
         self.pending
             .retain(|guest| roots.values().any(|root| is_under(guest, root)));
+        if self.pending.is_empty() {
+            self.directories = false;
+        }
         self.seen.clear();
+        self.older.clear();
         self.roots = roots;
+        self.rescan_next = 0;
+        if self.rescan_remaining > 0 {
+            self.rescan();
+        }
+        // A superseding registration can cancel the guest's pending touches.
+        // Requeue those edits without passing them through echo suppression.
+        for path in std::mem::take(&mut self.in_flight) {
+            if self.roots.values().any(|root| is_under(&path, root)) {
+                self.enqueue(path);
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+        self.pending.is_empty() && self.rescan_remaining == 0
     }
 
     /// Every source again, after Windows dropped notifications.
     pub fn rescan(&mut self) {
-        self.pending.extend(self.roots.values().cloned());
+        // Keep the cursor so repeated overflows cannot starve the last source.
+        self.rescan_remaining = self.roots.len();
     }
 
     pub fn add(
@@ -95,35 +118,94 @@ impl Batch {
         now: Instant,
         state: &impl Fn(&Path) -> FileState,
     ) {
+        if self.directories {
+            self.enqueue(guest);
+            return;
+        }
         let current = state(path);
-        if let Some((last, at)) = self.seen.get(path)
+        if let Some((last, at)) = self.seen.get(path).or_else(|| self.older.get(path))
             && *last == current
             && now.duration_since(*at) < ECHO_TTL
         {
             return;
         }
+        if self.seen.len() >= MAX_ECHOES {
+            std::mem::swap(&mut self.seen, &mut self.older);
+            self.seen.clear();
+        }
         self.seen.insert(path.to_owned(), (current, now));
-        self.pending.insert(guest);
+        self.enqueue(guest);
+    }
+
+    fn enqueue(&mut self, guest: String) {
+        let path = if self.directories {
+            self.parent(guest)
+        } else {
+            guest
+        };
+        self.pending.insert(path);
+        if self.pending.len() > MAX_PATHS && !self.directories {
+            // A registration can hold off flushing for minutes (GH-311).
+            self.directories = true;
+            self.pending = std::mem::take(&mut self.pending)
+                .into_iter()
+                .map(|path| self.parent(path))
+                .collect();
+        }
+        if self.pending.len() > MAX_PATHS {
+            self.pending.clear();
+            self.rescan();
+        }
+    }
+
+    fn parent(&self, mut path: String) -> String {
+        if let Some((parent, _)) = path.rsplit_once('/')
+            && self.roots.values().any(|root| is_under(parent, root))
+        {
+            path.truncate(parent.len());
+        }
+        path
     }
 
     pub fn take(&mut self, now: Instant) -> Vec<String> {
         self.seen
             .retain(|_, (_, at)| now.duration_since(*at) < ECHO_TTL);
-        let mut paths = std::mem::take(&mut self.pending);
-        if paths.len() > MAX_PATHS {
-            paths = paths
-                .iter()
-                .map(|p| {
-                    let parent = p.rsplit_once('/').map_or(p.as_str(), |(dir, _)| dir);
-                    if self.roots.values().any(|root| is_under(parent, root)) {
-                        parent.to_owned()
-                    } else {
-                        p.clone()
-                    }
-                })
-                .collect();
+        self.older
+            .retain(|_, (_, at)| now.duration_since(*at) < ECHO_TTL);
+        let mut paths = BTreeSet::new();
+        if self.rescan_remaining > 0 {
+            // A stream of rescans must still leave room for ordinary saves.
+            let reserved = self.pending.len().min(MAX_PATHS / 2);
+            let count = self.rescan_remaining.min(MAX_PATHS - reserved);
+            for root in self
+                .roots
+                .values()
+                .cycle()
+                .skip(self.rescan_next)
+                .take(count)
+            {
+                self.pending.remove(root);
+                paths.insert(root.clone());
+            }
+            self.rescan_remaining -= count;
+            self.rescan_next = (self.rescan_next + count) % self.roots.len();
         }
-        paths.into_iter().take(MAX_PATHS).collect()
+        if self.pending.len() <= MAX_PATHS - paths.len() {
+            paths.append(&mut self.pending);
+            self.directories = false;
+        } else {
+            while paths.len() < MAX_PATHS
+                && let Some(path) = self.pending.pop_first()
+            {
+                paths.insert(path);
+            }
+        }
+        self.in_flight = paths.into_iter().collect();
+        self.in_flight.clone()
+    }
+
+    pub fn complete(&mut self) {
+        self.in_flight.clear();
     }
 
     fn guest_path(&self, path: &Path) -> Option<(bool, String)> {
@@ -196,6 +278,28 @@ mod tests {
 
     fn at(secs: u64) -> Option<SystemTime> {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    #[test]
+    fn replacing_roots_replays_only_unconfirmed_changes_under_surviving_sources() {
+        let mut batch = batch();
+        let now = Instant::now();
+        let sources = Roots::from([
+            (win("C:/src/app"), "/mnt/c/src/app".into()),
+            (win("D:/obsolete"), "/mnt/d/obsolete".into()),
+        ]);
+        batch.set_roots(sources.clone());
+        for path in ["C:/src/app/edit.js", "D:/obsolete/gone.js"] {
+            batch.add(Change::Content, &win(path), now, |_| {
+                FileState::File(None, 1)
+            });
+        }
+        assert_eq!(batch.take(now).len(), 2);
+        batch.set_roots(Roots::from([(win("C:/src/app"), "/mnt/c/src/app".into())]));
+        assert_eq!(batch.take(now), ["/mnt/c/src/app/edit.js"]);
+        batch.complete();
+        batch.set_roots(sources);
+        assert!(batch.is_empty());
     }
 
     #[test]
@@ -282,6 +386,134 @@ mod tests {
                 "/mnt/c/src/app/d2"
             ],
         );
+    }
+
+    #[test]
+    fn a_stalled_registration_bounds_changes_and_still_delivers_the_next_save() {
+        let mut batch = batch();
+        let now = Instant::now();
+        for i in 0..MAX_PATHS * 16 {
+            batch.add(
+                Change::Name,
+                &win(&format!("C:/src/app/db/item-{i}")),
+                now,
+                |_| FileState::File(None, 1),
+            );
+            assert!(batch.pending.len() <= MAX_PATHS);
+            assert!(batch.seen.len() <= MAX_ECHOES);
+            assert!(batch.older.len() <= MAX_ECHOES);
+        }
+        assert_eq!(batch.take(now), ["/mnt/c/src/app", "/mnt/c/src/app/db"]);
+        batch.complete();
+        let save = win("C:/src/app/db/new");
+        batch.add(Change::Content, &save, now, |_| FileState::File(at(1), 1));
+        assert_eq!(batch.take(now), ["/mnt/c/src/app/db/new"]);
+        batch.complete();
+        batch.add(Change::Content, &save, now, |_| FileState::File(at(1), 1));
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn rotating_echo_history_keeps_recent_touches_and_expires_both_generations() {
+        let mut batch = batch();
+        let now = Instant::now();
+        for i in 0..=MAX_ECHOES * 2 {
+            batch.add(
+                Change::Content,
+                &win(&format!("C:/src/app/{i}")),
+                now,
+                |_| FileState::File(at(1), 1),
+            );
+            if (i + 1).is_multiple_of(MAX_PATHS) {
+                assert_eq!(batch.take(now).len(), MAX_PATHS);
+                batch.complete();
+            }
+        }
+        assert_eq!(batch.take(now).len(), 1);
+        batch.complete();
+        assert_eq!(batch.seen.len(), 1);
+        assert_eq!(batch.older.len(), MAX_ECHOES);
+        let previous = win(&format!("C:/src/app/{}", MAX_ECHOES * 2 - 1));
+        batch.add(Change::Content, &previous, now, |_| {
+            FileState::File(at(1), 1)
+        });
+        assert!(batch.is_empty());
+        batch.add(Change::Content, &previous, now, |_| {
+            FileState::File(at(2), 1)
+        });
+        assert_eq!(batch.take(now + ECHO_TTL).len(), 1);
+        assert!(batch.seen.is_empty());
+        assert!(batch.older.is_empty());
+    }
+
+    #[test]
+    fn too_many_directories_rescan_only_current_roots() {
+        let mut batch = batch();
+        let now = Instant::now();
+        batch.set_roots(Roots::from([
+            (win("C:/src/app"), "/mnt/c/src/app".into()),
+            (win("D:/old"), "/mnt/d/old".into()),
+        ]));
+        for i in 0..=MAX_PATHS {
+            batch.add(
+                Change::Content,
+                &win(&format!("C:/src/app/dir-{i}/file")),
+                now,
+                |_| FileState::File(None, 1),
+            );
+        }
+        batch.set_roots(Roots::from([(win("C:/src/app"), "/mnt/c/src/app".into())]));
+        assert_eq!(batch.take(now), ["/mnt/c/src/app"]);
+        batch.complete();
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn a_rescan_visits_every_source_even_under_repeated_overflow() {
+        let mut batch = batch();
+        let now = Instant::now();
+        let roots: Roots = (0..=MAX_PATHS)
+            .map(|i| (win(&format!("C:/dir{i}")), format!("/mnt/c/dir{i}")))
+            .collect();
+        let expected = roots.values().cloned().collect::<BTreeSet<_>>();
+        batch.set_roots(roots);
+        batch.rescan();
+        let first = batch.take(now);
+        assert_eq!(first.len(), MAX_PATHS);
+        batch.complete();
+        assert!(!batch.is_empty());
+        batch.rescan();
+        batch.rescan();
+        let second = batch.take(now);
+        assert_eq!(second.len(), MAX_PATHS);
+        assert_eq!(
+            first.into_iter().chain(second).collect::<BTreeSet<_>>(),
+            expected,
+        );
+        batch.complete();
+        assert_eq!(batch.take(now).len(), 1);
+        batch.complete();
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn a_normal_save_is_not_starved_by_a_large_rescan() {
+        let mut batch = batch();
+        let now = Instant::now();
+        batch.set_roots(
+            (0..=MAX_PATHS)
+                .map(|i| (win(&format!("C:/dir{i}")), format!("/mnt/c/dir{i}")))
+                .collect(),
+        );
+        batch.rescan();
+        batch.add(Change::Content, &win("C:/dir0/a.js"), now, |_| {
+            FileState::File(None, 1)
+        });
+        let first = batch.take(now);
+        assert_eq!(first.len(), MAX_PATHS);
+        assert!(first.iter().any(|path| path == "/mnt/c/dir0/a.js"));
+        batch.complete();
+        assert_eq!(batch.take(now).len(), 2);
     }
 
     #[test]

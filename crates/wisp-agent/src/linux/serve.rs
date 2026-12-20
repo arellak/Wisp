@@ -5,7 +5,7 @@ use std::{
     fs, io,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 
@@ -43,7 +43,7 @@ use crate::{
     log::Logger,
     meminfo,
     metrics::MetricsReader,
-    mounts::Pins,
+    mounts::worker::MountWorker,
     netinfo,
     streams::{Connector, Streams},
     supervisor::{Command, Gate, ReadyTimes, RestartPolicy, Supervisor, SupervisorEvent},
@@ -202,21 +202,26 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
         "shutting down ({reason:?}, dockerd timeout {timeout:?})",
     ));
     agent.shutdown(timeout).await;
-    while let Ok(line) = logs.try_recv() {
-        agent.send(&AgentMessage::Event(Event::Log(line))).await;
-    }
-    let dropped = logger.take_dropped();
-    if dropped > 0 {
-        eprintln!("wisp-agent: warn: dropped {dropped} log lines");
-    }
-    agent
-        .send(&AgentMessage::Exiting(Exit {
-            reason,
-            error: None,
-        }))
-        .await;
-    drop(agent);
-    carrier::close(outbox, writer_task, FLUSH_GRACE).await?;
+    carrier::close_after(outbox, writer_task, FLUSH_GRACE, async move {
+        if let Some(frame) = agent.deferred_ack.take() {
+            let _ = agent.outbox.send(frame).await;
+        }
+        agent.send_health().await;
+        while let Ok(line) = logs.try_recv() {
+            agent.send(&AgentMessage::Event(Event::Log(line))).await;
+        }
+        let dropped = logger.take_dropped();
+        if dropped > 0 {
+            eprintln!("wisp-agent: warn: dropped {dropped} log lines");
+        }
+        agent
+            .send(&AgentMessage::Exiting(Exit {
+                reason,
+                error: None,
+            }))
+            .await;
+    })
+    .await?;
     Ok(reason)
 }
 
@@ -309,9 +314,10 @@ struct Agent {
     health: Option<watch::Receiver<Health>>,
     events: Option<mpsc::Receiver<SupervisorEvent>>,
     send_failed: bool,
+    deferred_ack: Option<Frame>,
     configured_at: Option<Instant>,
     prepared_at: Option<Instant>,
-    pins: Arc<Mutex<Pins<DriveFs>>>,
+    mounts: Option<MountWorker>,
 }
 
 impl Agent {
@@ -339,9 +345,10 @@ impl Agent {
             health: None,
             events: None,
             send_failed: false,
+            deferred_ack: None,
             configured_at: None,
             prepared_at: None,
-            pins: Arc::new(Mutex::new(Pins::new(DriveFs))),
+            mounts: None,
         }
     }
 
@@ -388,7 +395,16 @@ impl Agent {
                 id,
                 request: Request::Shutdown { timeout },
             } => {
-                self.respond(id, Ok(Reply::Ok)).await;
+                let ack = AgentMessage::Response {
+                    id,
+                    outcome: wisp_agent_proto::Outcome::Result(Reply::Ok),
+                };
+                match self.outbox.try_control(&ack) {
+                    Ok(frame) => self.deferred_ack = frame,
+                    Err(e) => self
+                        .logger
+                        .warn(format!("cannot acknowledge shutdown: {e}")),
+                }
                 Some(timeout)
             }
             HostMessage::Request {
@@ -430,7 +446,7 @@ impl Agent {
                 id,
                 request: request @ (Request::WatchMounts(_) | Request::FileEvents(_)),
             } => {
-                self.spawn_mounts(id, request);
+                self.spawn_mounts(id, request).await;
                 None
             }
             HostMessage::Request { id, request } => {
@@ -471,49 +487,40 @@ impl Agent {
         });
     }
 
-    /// Walking a large source over 9P takes a while; the control loop must not wait for it.
-    /// The lock keeps requests in the order wispd sent them.
-    fn spawn_mounts(&self, id: RequestId, request: Request) {
+    /// Submit in carrier order before spawning the lightweight reply task.
+    async fn spawn_mounts(&mut self, id: RequestId, request: Request) {
+        let sources = match &request {
+            Request::WatchMounts(m) => m.sources.len(),
+            _ => 0,
+        };
+        let worker = self
+            .mounts
+            .get_or_insert_with(|| MountWorker::start(DriveFs::new()));
+        let done = match worker.submit(request) {
+            Ok(done) => done,
+            Err(e) => {
+                self.respond(id, Err(e)).await;
+                return;
+            }
+        };
         let outbox = self.outbox.clone();
         let logger = self.logger.clone();
-        let pins = Arc::clone(&self.pins);
         tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                let mut pins = pins.lock().unwrap_or_else(PoisonError::into_inner);
-                match request {
-                    Request::WatchMounts(mounts) => {
-                        let count = mounts.sources.len();
-                        let report = pins.watch(mounts.sources);
-                        Some((Reply::Mounts(report), count))
-                    }
-                    Request::FileEvents(changed) => {
-                        Some((Reply::FileEvents(pins.changed(changed.paths)), 0))
-                    }
-                    _ => None,
+            let outcome = done.await.unwrap_or_else(|_| {
+                Err(AgentError::new(AgentErrorCode::Internal, "file event worker exited"))
+            }).map(|(reply, reached_limit)| {
+                if let Reply::Mounts(report) = &reply {
+                    logger.info(format!(
+                        "file events: {sources} bind sources, {} directories pinned{}",
+                        report.pinned,
+                        if report.truncated { " (limit reached)" } else { "" },
+                    ));
                 }
-            })
-            .await;
-            let outcome = match result {
-                Ok(Some((reply, sources))) => {
-                    if let Reply::Mounts(report) = &reply {
-                        logger.info(format!(
-                            "file events: {sources} bind sources, {} directories pinned{}",
-                            report.pinned,
-                            if report.truncated {
-                                " (limit reached)"
-                            } else {
-                                ""
-                            },
-                        ));
-                    }
-                    Ok(reply)
+                if reached_limit {
+                    logger.warn("file events: directory or descriptor limit reached, coverage is partial");
                 }
-                Ok(None) => Err(AgentError::new(
-                    AgentErrorCode::Internal,
-                    "not a mount request",
-                )),
-                Err(e) => Err(AgentError::new(AgentErrorCode::Internal, e.to_string())),
-            };
+                reply
+            });
             let message = AgentMessage::Response {
                 id,
                 outcome: outcome.into(),
@@ -885,6 +892,7 @@ impl Agent {
     }
 
     async fn shutdown(&mut self, timeout: Duration) {
+        self.mounts = None;
         self.streams.abort_all();
         let Some(mut engine) = self.engine.take() else {
             return;
@@ -912,7 +920,6 @@ impl Agent {
                 }
             }
             let _ = task.await;
-            self.send_health().await;
         }
         if let Some(helper) = self.egress.take()
             && let Err(error) = helper.stop().await
