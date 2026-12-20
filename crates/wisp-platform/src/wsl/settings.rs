@@ -3,7 +3,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const SETTINGS: &[(&str, &str)] = &[
@@ -235,10 +235,64 @@ fn raw_matches(text: &str, start: usize, old: &str) -> bool {
     text.get(start..).is_some_and(|s| s.starts_with(old))
 }
 
-pub fn apply(Confirmed(edit): Confirmed) -> io::Result<Option<PathBuf>> {
-    if read(&edit.path)? != edit.original {
-        return Err(invalid(".wslconfig changed since preview, review again"));
+pub fn apply(change: Confirmed) -> io::Result<Option<PathBuf>> {
+    apply_with_pause(change, std::thread::sleep)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("could not {operation} ({source})")]
+struct EditError {
+    operation: String,
+    source: io::Error,
+}
+
+fn context(operation: impl Into<String>) -> impl FnOnce(io::Error) -> io::Error {
+    move |source| {
+        io::Error::new(
+            source.kind(),
+            EditError {
+                operation: operation.into(),
+                source,
+            },
+        )
     }
+}
+
+fn apply_with_pause(
+    Confirmed(edit): Confirmed,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<Option<PathBuf>> {
+    // A Windows reader can permit reads but block a rename. Share one wait
+    // budget across both snapshot checks and every replacement attempt.
+    let mut delays = [10, 20, 40, 80, 160].into_iter();
+    let mut retry = |error: &io::Error| {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        if cfg!(windows)
+            && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+            && let Some(ms) = delays.next()
+        {
+            pause(Duration::from_millis(ms));
+            return true;
+        }
+        false
+    };
+    let mut verify_and_replace = |staged: Option<&Path>| loop {
+        let current = match read(&edit.path) {
+            Err(error) if retry(&error) => continue,
+            result => result.map_err(context("read .wslconfig"))?,
+        };
+        if current != edit.original {
+            return Err(invalid(".wslconfig changed since preview, review again"));
+        }
+        let Some(staged) = staged else {
+            return Ok(());
+        };
+        match fs::rename(staged, &edit.path) {
+            Err(error) if retry(&error) => continue,
+            result => return result.map_err(context("replace .wslconfig")),
+        }
+    };
+    verify_and_replace(None)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -249,34 +303,72 @@ pub fn apply(Confirmed(edit): Confirmed) -> io::Result<Option<PathBuf>> {
     };
     let backup = if let Some(original) = &edit.original {
         let path = sibling("backup");
-        write_new(&path, original)?;
+        write_new(&path, original).map_err(context("write .wslconfig backup"))?;
         Some(path)
     } else {
         None
     };
     let temp = sibling("tmp");
-    write_new(&temp, &edit.updated)?;
+    write_new(&temp, &edit.updated).map_err(context("stage .wslconfig"))?;
     let result = if edit.original.is_none() {
-        fs::hard_link(&temp, &edit.path)
-    } else if read(&edit.path).is_ok_and(|now| now == edit.original) {
-        fs::rename(&temp, &edit.path)
+        fs::hard_link(&temp, &edit.path).map_err(context("create .wslconfig"))
     } else {
-        Err(invalid(".wslconfig changed during the edit"))
+        verify_and_replace(Some(&temp))
     };
     if result.is_err() || edit.original.is_none() {
-        let _ = fs::remove_file(temp);
+        remove_staged(&temp, result)?;
     }
-    result.map(|()| backup)
+    Ok(backup)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{source}. Could not remove {name} ({cleanup})")]
+struct CleanupError {
+    source: io::Error,
+    name: String,
+    cleanup: io::Error,
+}
+
+fn remove_staged(path: &Path, result: io::Result<()>) -> io::Result<()> {
+    let Err(cleanup) = fs::remove_file(path) else {
+        return result;
+    };
+    if cleanup.kind() == io::ErrorKind::NotFound {
+        return result;
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Err(match result {
+        Err(source) => io::Error::new(
+            source.kind(),
+            CleanupError {
+                source,
+                name,
+                cleanup,
+            },
+        ),
+        // A successful create-only hard link already published the new settings.
+        Ok(()) => context(format!("remove {name} after saving .wslconfig"))(cleanup),
+    })
 }
 
 fn write_new(path: &Path, text: &str) -> io::Result<()> {
     let mut file = fs::File::create_new(path)?;
-    file.write_all(text.as_bytes())
+    if let Err(error) = file
+        .write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
-        .inspect_err(|_| {
-            let _ = fs::remove_file(path);
-        })
+    {
+        drop(file);
+        return remove_staged(path, Err(error));
+    }
+    Ok(())
 }
+
+#[cfg(test)]
+mod sharing_tests;
 
 #[cfg(test)]
 mod tests {
