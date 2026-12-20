@@ -56,6 +56,7 @@ pub struct Cgroups {
     root: PathBuf,
     origin: Option<String>,
     enabled_at_root: Vec<&'static str>,
+    runtime_controllers: Vec<&'static str>,
     compact_memory: PathBuf,
 }
 
@@ -64,6 +65,20 @@ impl Cgroups {
     /// into `/wisp/engine`. Kills whatever a previous agent left running in `/wisp`.
     /// `origin` is the agent's cgroup from `/proc/self/cgroup`, restored on teardown.
     pub fn setup(root: &Path, pid: u32, origin: Option<String>) -> Result<Self, CgroupError> {
+        Self::setup_inner(root, pid, origin, false)
+    }
+
+    /// Only after validating the fast distro's delegated cgroup namespace.
+    pub fn setup_fast(root: &Path, pid: u32, origin: Option<String>) -> Result<Self, CgroupError> {
+        Self::setup_inner(root, pid, origin, true)
+    }
+
+    fn setup_inner(
+        root: &Path,
+        pid: u32,
+        origin: Option<String>,
+        fast: bool,
+    ) -> Result<Self, CgroupError> {
         let available = read_to_string(&root.join("cgroup.controllers"))?;
         let available = parse_controllers(&available);
         let missing: Vec<String> = CONTROLLERS
@@ -84,10 +99,17 @@ impl Cgroups {
             .into_iter()
             .filter(|c| !enabled.contains(c))
             .collect();
+        // crun 1.31 may enable these additional controllers along the path
+        // to an OCI leaf. Remember only those this distro did not already use.
+        let runtime_controllers = ["cpuset", "hugetlb", "misc"]
+            .into_iter()
+            .filter(|c| fast && available.contains(c) && !enabled.contains(c))
+            .collect();
         let cgroups = Self {
             root: root.to_path_buf(),
             origin,
             enabled_at_root,
+            runtime_controllers,
             compact_memory: PathBuf::from(COMPACT_MEMORY),
         };
         if !cgroups.enabled_at_root.is_empty() {
@@ -228,10 +250,24 @@ impl Cgroups {
         if let Err(e) = remove_tree(&self.root.join(WISP)) {
             errors.push(e);
         }
-        if !self.enabled_at_root.is_empty()
+        let mut restore = self.enabled_at_root;
+        if !self.runtime_controllers.is_empty() {
+            match read_to_string(&self.root.join("cgroup.subtree_control")) {
+                Ok(text) => {
+                    let current = parse_controllers(&text);
+                    restore.extend(
+                        self.runtime_controllers
+                            .into_iter()
+                            .filter(|c| current.contains(c)),
+                    );
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if !restore.is_empty()
             && let Err(e) = write(
                 &self.root.join("cgroup.subtree_control"),
-                &controller_list('-', &self.enabled_at_root),
+                &controller_list('-', &restore),
             )
         {
             errors.push(e);
@@ -387,6 +423,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_newly_activated_crun_controller_is_restored_in_the_fast_distro() {
+        let root = fake_root();
+        let control = root.path().join("cgroup.subtree_control");
+        fs::write(&control, "cpu memory io pids cpuset\n").unwrap();
+        let groups = Cgroups::setup_fast(root.path(), 42, None).unwrap();
+        assert_eq!(groups.runtime_controllers, ["hugetlb"]);
+        fs::write(&control, "cpu memory io pids cpuset hugetlb rdma\n").unwrap();
+        // The fake root is an ordinary directory and does not have cgroupfs
+        // removal semantics. Only inspect the restoration write.
+        let _errors = groups.teardown(42);
+        assert_eq!(fs::read_to_string(control).unwrap(), "-hugetlb");
+    }
+
+    #[test]
     fn setup_refuses_without_controllers() {
         let root = fake_root();
         fs::write(root.path().join("cgroup.controllers"), "cpu pids\n").unwrap();
@@ -514,7 +564,7 @@ mod tests {
         assert_eq!(memory.oom_kill, 1);
         assert_eq!(
             memory.local_oom, None,
-            "kernels before 5.2 have no local events"
+            "kernels before 5.2 have no local events",
         );
         fs::write(
             wisp.join("memory.events.local"),

@@ -1,0 +1,54 @@
+{
+  "order_fields": [
+    "label",
+    "edition",
+    "blocks",
+    "rounds",
+    "warm_reopens",
+    "resource_seconds",
+    "seed",
+    "firewall_default_nftables"
+  ],
+  "primary": [
+    ["matrix-11-stock-r2","stock","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,1],
+    ["matrix-12-shim","shim","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,1],
+    ["matrix-13-resident-r2","resident","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,1],
+    ["matrix-14-fast","fast","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,1],
+    ["matrix-21-shim","shim","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,2],
+    ["matrix-22-fast","fast","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,2],
+    ["matrix-23-stock","stock","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,2],
+    ["matrix-24-resident","resident","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,2],
+    ["matrix-31-fast","fast","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,3],
+    ["matrix-32-resident","resident","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,3],
+    ["matrix-33-shim","shim","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,3],
+    ["matrix-34-stock","stock","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,3],
+    ["matrix-41-resident","resident","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,4],
+    ["matrix-42-stock","stock","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,4],
+    ["matrix-43-fast","fast","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,4],
+    ["matrix-44-shim","shim","core,parallel,services,api,network,compose,ioextra,http,transfer,builds,layers",6,6,1,4]
+  ],
+  "workflow": [
+    ["workflow-11-resident","resident","workflow",10,0,1,1],
+    ["workflow-12-fast","fast","workflow",10,0,1,1],
+    ["workflow-13-stock","stock","workflow",10,0,1,1],
+    ["workflow-14-shim","shim","workflow",10,0,1,1],
+    ["workflow-21-shim","shim","workflow",10,0,1,2],
+    ["workflow-22-stock","stock","workflow",10,0,1,2],
+    ["workflow-23-fast","fast","workflow",10,0,1,2],
+    ["workflow-24-resident","resident","workflow",10,0,1,2]
+  ],
+  "task": [
+    ["task-1","resident","tasks,peers,cycle",12,0,1,1],
+    ["task-2","resident","tasks,peers,cycle",12,0,1,2]
+  ],
+  "memory": [
+    ["memory-11-shim","shim","resources,persistence",1,0,10,1],
+    ["memory-12-resident","resident","resources,persistence",1,0,10,1],
+    ["memory-13-stock","stock","resources,persistence",1,0,10,1],
+    ["memory-14-fast","fast","resources,persistence",1,0,10,1]
+  ],
+  "repeat": [
+    ["repeat-11-stock","stock","repeat",100,0,1,1],
+    ["repeat-12-fast","fast","repeat",100,0,1,1]
+  ]
+}

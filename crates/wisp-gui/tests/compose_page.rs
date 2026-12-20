@@ -55,8 +55,13 @@ fn member(
     }
 }
 
-fn table_luminance(frame: &Frame) -> u32 {
-    frame.mean_luminance(260, 300, 600, 200)
+fn assert_run_dialog(page: &Frame, dialog: &Frame) {
+    // The global dialog dims the sidebar. Its 760px card covers the table center.
+    let sidebar = |frame: &Frame| frame.mean_luminance(25, 150, 110, 440);
+    let backdrop = sidebar(dialog);
+    assert!(sidebar(page) > backdrop + 100, "the sidebar should dim");
+    let card = dialog.mean_luminance(260, 300, 600, 200);
+    assert!(card > backdrop + 100, "the run dialog should be visible");
 }
 
 fn lines(text: &str) -> Vec<wisp_gui::state::logs::LogEntry> {
@@ -189,7 +194,7 @@ fn compose_projects_actions_and_detail() {
     );
     assert_eq!(state.get_run_lines().row_count(), 2);
     let dialog = shot("compose-run");
-    assert!(table_luminance(&dialog) < table_luminance(&list));
+    assert_run_dialog(&list, &dialog);
     store::apply(
         &app,
         &context,
@@ -294,6 +299,7 @@ fn compose_projects_actions_and_detail() {
     );
     assert!(state.get_detail().log_note.is_empty());
     shot("compose-detail-empty");
+    state.invoke_close_run();
 
     store::apply(
         &app,
@@ -317,6 +323,83 @@ fn compose_projects_actions_and_detail() {
         "{sent:?}",
     );
     assert!(!state.get_detail().open);
+    app.invoke_close_container();
+    recorded.take();
+    assert!(app.get_containers().row_data(0).unwrap().group);
+    app.invoke_resource_clicked(ResourceKind::Containers, 1, false, false);
+    assert!(app.get_container_selection().can_stop);
+    let containers = render(&window);
+    state.invoke_project_action("shop".into(), ui::ComposeOp::Stop, false);
+    let run = state.get_run();
+    assert!(matches!(
+        recorded.take().as_slice(),
+        [Request::Compose(ComposeCommand::Run {
+            op: ComposeOp::Stop,
+            ..
+        })],
+    ));
+    assert_eq!(app.get_page(), Page::Containers);
+    assert_run_dialog(&containers, &render(&window));
+    state.invoke_close_run();
+    let blocked = app.get_container_selection();
+    assert_eq!(blocked.count, 1);
+    assert!(!blocked.can_stop && !blocked.can_remove && !blocked.can_restart);
+    app.invoke_container_action(ui::ContainerOp::Stop);
+    assert!(state.get_run().visible, "a stale click restores progress");
+    assert!(recorded.take().is_empty());
+    state.invoke_close_run();
+    app.invoke_open_container_row(1, ui::DetailTab::First);
+    assert!(app.get_container_detail().busy);
+    recorded.take();
+    app.invoke_remove_detail_container(false);
+    assert!(recorded.take().is_empty());
+    assert!(app.get_container_detail().open && state.get_run().visible);
+    state.invoke_close_run();
+    app.invoke_close_container();
+    recorded.take();
+    let other = member(4, "other", "app", &files, &workdir, true);
+    let other_id = other.id.clone();
+    store::apply(
+        &app,
+        &context,
+        Update::Resources(vec![Change::Containers {
+            scope: wisp_gui::state::resources::Scope::Ids(vec![other_id.clone()]),
+            items: vec![other],
+        }]),
+    );
+    app.invoke_resource_key(ResourceKind::Containers, ui::ListKey::SelectAll, false);
+    assert_eq!(app.get_container_selection().count, 2);
+    assert!(app.get_container_selection().can_stop);
+    app.invoke_container_action(ui::ContainerOp::Stop);
+    assert!(matches!(
+        recorded.take().as_slice(),
+        [Request::Containers { targets, .. }] if targets.len() == 1 && targets[0].id == other_id,
+    ));
+    assert!(!app.get_container_selection().can_stop);
+    state.invoke_project_action("shop".into(), ui::ComposeOp::Stop, false);
+    app.global::<ui::DashboardData>()
+        .invoke_stop_project("shop".into());
+    assert!(
+        recorded.take().is_empty(),
+        "a second click cannot replace the stop",
+    );
+    assert_eq!(state.get_run().id, run.id);
+    state.invoke_show_run();
+    store::apply(
+        &app,
+        &context,
+        Update::Compose(ComposeUpdate::RunEnded {
+            run: u64::try_from(run.id).unwrap(),
+            result: Err("project stop failed".to_owned()),
+        }),
+    );
+    assert_eq!(state.get_run().message, "project stop failed");
+    assert!(
+        app.get_container_selection().can_stop,
+        "failed Stop releases the project",
+    );
+    assert_run_dialog(&containers, &render(&window));
+    state.invoke_close_run();
     app.set_page(Page::Compose);
     recorded.take();
     state.set_creating(true);

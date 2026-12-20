@@ -1,0 +1,30 @@
+{
+  "windows": "Microsoft Windows 11 Pro",
+  "build": "26300.10248",
+  "cpu": "AMD Ryzen 5 3600 6-Core Processor",
+  "physical_cores": 6,
+  "logical_cores": 12,
+  "installed_gib": 31.93,
+  "ps": "7.6.11",
+  "python": "Python 3.12.2",
+  "wsl": [
+    "WSL version: 3.0.5.0",
+    "Kernel version: 6.18.58.1-1"
+  ],
+  "volumes": [
+    {
+      "Number": 1,
+      "FriendlyName": "Samsung SSD 970 EVO 500GB",
+      "BusType": "NVMe",
+      "DriveLetter": "C"
+    },
+    {
+      "Number": 2,
+      "FriendlyName": "SSK SSK Storage",
+      "BusType": "USB",
+      "DriveLetter": "G"
+    }
+  ],
+  "fixture": "Alpine Linux 3.25.0 x86_64 minirootfs",
+  "fixture_sha256": "2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568"
+}

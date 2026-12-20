@@ -28,7 +28,7 @@ use crate::{
 };
 use activity::{ActivityModel, container_event};
 use counts::Counts;
-use metrics::{MetricsModel, POINTS, disk_summary};
+use metrics::{MetricsHistory, MetricsModel, POINTS, disk_summary};
 
 const DOCKER: &str = "Docker";
 const AGENT: &str = "Agent";
@@ -122,21 +122,29 @@ fn activity(app: &AppWindow, f: impl FnOnce(&ActivityModel)) {
     }
 }
 
-pub fn apply_metrics(app: &AppWindow, update: MetricsUpdate) {
+fn update_metrics(app: &AppWindow, change: impl FnOnce(&mut MetricsHistory)) {
     let data = app.global::<DashboardData>();
     let busy = data.get_disk().busy;
     metrics(app, |model| {
         let (disk, footer) = model.update(|history| {
-            match update {
-                MetricsUpdate::History(samples) => history.replace(samples),
-                MetricsUpdate::Sample(sample) => {
-                    history.push(*sample);
-                }
-            }
+            change(history);
             (history.disk(busy), history.footer())
         });
         data.set_disk(disk);
         data.set_footer(footer);
+    });
+}
+
+pub fn apply_metrics(app: &AppWindow, update: MetricsUpdate) {
+    update_metrics(app, |history| match update {
+        MetricsUpdate::History(samples) => history.replace(samples),
+        MetricsUpdate::Unavailable => history.clear_live(),
+        MetricsUpdate::Sample(sample) => {
+            // Engine state and metrics arrive over separate subscriptions.
+            if sample.engine.is_none() || app.get_engine().phase == EnginePhase::Running {
+                history.push(*sample);
+            }
+        }
     });
     activity(app, |model| model.refresh(unix_now()));
 }
@@ -198,6 +206,9 @@ pub fn engine_event(before: &EngineStatus, after: &EngineStatus) -> Option<(Stri
 }
 
 pub fn note_engine(app: &AppWindow, before: &EngineStatus, after: &EngineStatus) {
+    if before.phase == EnginePhase::Running && after.phase != EnginePhase::Running {
+        update_metrics(app, MetricsHistory::clear_live);
+    }
     if let Some((text, tone)) = engine_event(before, after) {
         activity(app, |model| model.push(unix_now(), text, tone));
     }

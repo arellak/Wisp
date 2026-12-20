@@ -6,6 +6,8 @@ use tokio::{
     process::{Child, Command},
 };
 use tracing::debug;
+#[cfg(windows)]
+use wisp_platform::wsl::{KillOnCloseJob, spawn_in_job};
 
 use super::cli::CommandLine;
 use crate::state::logs::LogSource;
@@ -21,7 +23,7 @@ pub enum ProcessEvent {
     Exited(Result<i32, String>),
 }
 
-/// The events of one child process. Dropping the stream kills the process.
+/// Dropping the stream kills the process and, on Windows, its CLI plugin children.
 pub type ProcessStream = Pin<Box<dyn Stream<Item = ProcessEvent>>>;
 
 /// Starts command lines; [`TokioRunner`] spawns real processes, tests use a fake.
@@ -54,13 +56,16 @@ fn reader<R: AsyncRead + Unpin + 'static>(
 
 /// Output of both pipes until they close, then the exit code; the child is killed when the
 /// stream is dropped first.
-fn events(mut child: Child) -> ProcessStream {
+fn events(mut child: Child, #[cfg(windows)] job: KillOnCloseJob) -> ProcessStream {
     let output = stream::select(
         reader(LogSource::Stdout, child.stdout.take()),
         reader(LogSource::Stderr, child.stderr.take()),
     );
     let exit = stream::once(async move {
         let status = child.wait().await;
+        // Keep the job in the stream even while stdout/stderr are still draining.
+        #[cfg(windows)]
+        drop(job);
         ProcessEvent::Exited(match status {
             Ok(status) => Ok(status.code().unwrap_or(-1)),
             Err(error) => Err(error.to_string()),
@@ -82,7 +87,13 @@ impl ProcessRunner for TokioRunner {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
+        {
+            // docker.exe compose starts a separate plugin. Assign the process
+            // before it runs so cancelling a command cannot leave that child behind.
+            let (child, job) = spawn_in_job(&mut command, CREATE_NO_WINDOW)?;
+            Ok(events(child, job))
+        }
+        #[cfg(not(windows))]
         Ok(events(command.spawn()?))
     }
 }

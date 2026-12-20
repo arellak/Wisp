@@ -15,6 +15,10 @@ pub enum ApiError {
     Docker(#[from] bollard::errors::Error),
     #[error("the Docker events stream ended")]
     StreamEnded,
+    #[error(
+        "Docker stopped responding. The request may still complete. Check the container state before retrying."
+    )]
+    ShutdownUnconfirmed,
     #[error("The destination volume already exists or changed. Choose a new name.")]
     VolumeConflict,
     #[error(

@@ -1,10 +1,13 @@
-use std::{path::Path, process::Stdio};
+use std::{
+    path::Path,
+    process::{ChildStdin, Stdio},
+};
 
 use anyhow::{Context, bail};
 
 use super::{
     check_interrupted, normalize,
-    stage::{self, BuildInfo, Inputs, STAGE_DIR},
+    stage::{self, Inputs, STAGE_DIR},
     step,
     versions::Versions,
 };
@@ -14,22 +17,24 @@ use crate::{
 };
 
 /// Runs the backend-neutral recipe (stage::write_inputs + distro/setup.sh) in a throwaway
-/// WSL distro and exports the result, normalized. The distro is unregistered when `distro`
-/// drops.
+/// WSL distro and exports the result, normalized. Dropping the returned guest unregisters it.
 pub fn build(
     name: &str,
     work: &Path,
     versions: &Versions,
     inputs: &Inputs,
     export_to: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<TempDistro> {
     step(&format!("import {name}"));
     let distro = TempDistro::import(name, &work.join("disk"), &inputs.minirootfs)?;
     check_interrupted()?;
 
     step(&format!("upload inputs to {name}:{STAGE_DIR}"));
     let info = stage::build_info();
-    upload(distro.name(), versions, inputs, &info)?;
+    let unpack = format!("rm -rf {STAGE_DIR} && mkdir -p {STAGE_DIR} && tar -xf - -C {STAGE_DIR}");
+    upload(distro.name(), &unpack, |stdin| {
+        stage::write_inputs(stdin, versions, inputs, &info)
+    })?;
     check_interrupted()?;
 
     step(&format!("run distro/setup.sh in {name}"));
@@ -62,25 +67,24 @@ pub fn build(
             report.dropped.join(", ")
         },
     );
-    check_interrupted()
+    check_interrupted()?;
+    Ok(distro)
 }
 
 /// Streams the inputs over stdin instead of reading them through /mnt/<drive>, which
 /// depends on WSL drive automounting and drive-letter paths.
-fn upload(
+pub(super) fn upload(
     distro: &str,
-    versions: &Versions,
-    inputs: &Inputs,
-    info: &BuildInfo,
+    unpack: &str,
+    write: impl FnOnce(ChildStdin) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let unpack = format!("rm -rf {STAGE_DIR} && mkdir -p {STAGE_DIR} && tar -xf - -C {STAGE_DIR}");
-    let mut cmd = wsl::exec(distro, User::Root, "/bin/sh", &["-c", unpack.as_str()])?;
+    let mut cmd = wsl::exec(distro, User::Root, "/bin/sh", &["-c", unpack])?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .spawn()
         .context("failed to start wsl.exe")?;
     let stdin = child.stdin.take().context("wsl.exe stdin is not piped")?;
-    let written = stage::write_inputs(stdin, versions, inputs, info);
+    let written = write(stdin);
     let status = child.wait().context("wsl.exe did not exit")?;
     if !status.success() {
         bail!("unpacking the build inputs in {distro} failed ({status})");

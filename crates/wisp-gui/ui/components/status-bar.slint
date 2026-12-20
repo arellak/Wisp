@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { EngineStatus } from "../types.slint";
+import { EnginePhase, EngineStatus } from "../types.slint";
 import { DashboardData } from "../globals/dashboard.slint";
 import { Icon, Icons } from "icon.slint";
 
@@ -107,6 +107,7 @@ component Reading inherits HorizontalLayout {
 export component StatusBar inherits Rectangle {
     in property <EngineStatus> engine;
     in property <string> version;
+    property <bool> live: root.engine.phase == EnginePhase.running && DashboardData.footer.known;
     callback start-engine();
     callback stop-engine();
     callback restart-engine();
@@ -139,17 +140,17 @@ export component StatusBar inherits Rectangle {
                 root.restart-engine();
             }
         }
-        if DashboardData.footer.known: Reading {
+        if root.live: Reading {
             icon: Icons.memory;
-            label: "RAM";
+            label: "Engine RAM";
             value: DashboardData.footer.memory;
         }
-        if DashboardData.footer.known: Reading {
+        if root.live: Reading {
             icon: Icons.cpu;
             label: "CPU";
             value: DashboardData.footer.cpu;
         }
-        if DashboardData.footer.known: Reading {
+        if root.live: Reading {
             icon: Icons.disk;
             label: "Disk";
             value: DashboardData.footer.disk;

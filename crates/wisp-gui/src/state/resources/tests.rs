@@ -3,7 +3,7 @@ use slint::Model;
 use super::*;
 use crate::{
     services::docker::events::{DockerEvent, EventType, Plan, plan},
-    state::resources::{ComposeLabels, ContainerState, Filter, Snapshot, Transition, Volume},
+    state::resources::{ComposeLabels, ContainerState, Filter, Snapshot, Volume},
     ui::StatusTone,
 };
 
@@ -278,6 +278,60 @@ fn oom_killed_containers_say_so_until_they_run_again() {
 }
 
 #[test]
+fn intermediate_states_do_not_unlock_a_restart_or_paused_stop() {
+    use crate::{services::docker::ContainerOp, state::actions};
+
+    for (op, initial, intermediate, finished) in [
+        (
+            ContainerOp::Restart,
+            ContainerState::Running,
+            ContainerState::Exited,
+            ContainerState::Running,
+        ),
+        (
+            ContainerOp::Stop,
+            ContainerState::Paused,
+            ContainerState::Running,
+            ContainerState::Exited,
+        ),
+    ] {
+        for event in [true, false] {
+            let resources = Resources::default();
+            let view = resources.view();
+            view.apply_all([
+                Change::Reset(Box::new(Snapshot {
+                    containers: vec![container("1", "web", initial)],
+                    ..Snapshot::default()
+                })),
+                Change::Transition {
+                    ids: vec!["1".to_owned()],
+                    generation: 1,
+                    op: Some(op),
+                },
+            ]);
+            let change = |state| {
+                if event {
+                    Change::ContainerState {
+                        id: "1".to_owned(),
+                        state,
+                    }
+                } else {
+                    Change::Containers {
+                        scope: Scope::All,
+                        items: vec![container("1", "web", state)],
+                    }
+                }
+            };
+            view.apply_all([change(intermediate)]);
+            assert!(actions::targets(op, &resources.containers.items()).is_empty());
+            assert!(resources.containers.row_data(0).unwrap().busy);
+            view.apply_all([change(finished)]);
+            assert!(!resources.containers.row_data(0).unwrap().busy);
+        }
+    }
+}
+
+#[test]
 fn a_requested_stop_shows_until_the_container_has_stopped() {
     use crate::{services::docker::ContainerOp, state::actions};
 
@@ -291,7 +345,8 @@ fn a_requested_stop_shows_until_the_container_has_stopped() {
     let stopping = |resources: &Resources| {
         view.apply_all([Change::Transition {
             ids: vec!["1".to_owned()],
-            transition: Some(Transition::of(ContainerOp::Stop)),
+            generation: 1,
+            op: Some(ContainerOp::Stop),
         }]);
         resources.containers.row_data(0).unwrap()
     };
@@ -319,6 +374,23 @@ fn a_requested_stop_shows_until_the_container_has_stopped() {
         state: ContainerState::Exited,
     }]);
     assert_eq!(resources.containers.row_data(0).unwrap().state, "Exited");
+    view.apply_all([
+        Change::Transition {
+            ids: vec!["1".to_owned()],
+            generation: 2,
+            op: Some(ContainerOp::Start),
+        },
+        Change::Transition {
+            ids: vec!["1".to_owned()],
+            generation: 1,
+            op: None,
+        },
+    ]);
+    assert_eq!(
+        resources.containers.row_data(0).unwrap().state,
+        "Starting…",
+        "a late stop response cannot clear a later start",
+    );
 
     view.apply_all([Change::Containers {
         scope: Scope::All,
@@ -327,7 +399,8 @@ fn a_requested_stop_shows_until_the_container_has_stopped() {
     stopping(&resources);
     view.apply_all([Change::Transition {
         ids: vec!["1".to_owned()],
-        transition: None,
+        generation: 1,
+        op: None,
     }]);
     let row = resources.containers.row_data(0).unwrap();
     assert_eq!(row.state, "Running", "a failed stop clears the transition");

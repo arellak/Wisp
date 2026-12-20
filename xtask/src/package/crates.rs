@@ -62,12 +62,20 @@ pub fn metadata(target: Option<&str>) -> anyhow::Result<Metadata> {
     serde_json::from_str(&text).context("cannot parse cargo metadata")
 }
 
+fn guest_programs(with_fast: bool) -> Vec<&'static str> {
+    let mut guest = vec!["wisp-agent"];
+    if with_fast {
+        guest.push("wisp-fast-nft");
+    }
+    guest
+}
+
 /// The registry crates the shipped binaries link, with the license files each crate ships.
-pub fn shipped_crates(arch: crate::arch::Arch) -> anyhow::Result<Vec<Crate>> {
+pub fn shipped_crates(arch: crate::arch::Arch, with_fast: bool) -> anyhow::Result<Vec<Crate>> {
     let mut found: BTreeMap<(String, String), Crate> = BTreeMap::new();
     let mut by_target: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     by_target.insert(arch.windows(), super::PACKAGES.to_vec());
-    by_target.insert(arch.linux(), vec!["wisp-agent"]);
+    by_target.insert(arch.linux(), guest_programs(with_fast));
     for (target, roots) in by_target {
         let metadata = metadata(Some(target))?;
         for package in runtime_dependencies(&metadata, &roots)? {
@@ -216,6 +224,12 @@ fn read_text(dir: &Path, path: &Path) -> anyhow::Result<NamedText> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn include_the_firewall_helpers_dependencies_only_when_shipped() {
+        assert_eq!(guest_programs(false), ["wisp-agent"]);
+        assert_eq!(guest_programs(true), ["wisp-agent", "wisp-fast-nft"]);
+    }
 
     fn metadata_json() -> String {
         serde_json::json!({

@@ -9,7 +9,7 @@ use std::{
 
 use tokio::{
     sync::watch,
-    time::{Instant, sleep},
+    time::{Instant, MissedTickBehavior, interval_at, sleep, timeout},
 };
 use tracing::{debug, info, trace, warn};
 use wisp_agent_proto::{Limits, ReclaimMode, Reply as AgentReply, Request, Stats};
@@ -29,6 +29,7 @@ use crate::reclaim::{ReclaimScheduler, Snapshot, Trigger};
 /// Runs while the engine runs, also without IPC subscribers: it drives the `oom` event, the
 /// tray's memory and the reclaim (see "The engine poll" in docs/ipc.md, GH-96).
 const STATS_POLL: Duration = Duration::from_secs(10);
+const STATS_TIMEOUT: Duration = Duration::from_secs(5);
 /// WSL hands freed pages back to Windows within 2–6 s (ADR-012).
 const WORKING_SET_DELAY: Duration = Duration::from_secs(10);
 
@@ -100,7 +101,7 @@ impl ResourceState {
         self.lock().vm_memory
     }
 
-    /// `None` while the engine is not running.
+    /// No reading before the first successful poll, after a failed poll or between runs.
     pub fn engine_memory(&self) -> watch::Receiver<Option<EngineMemory>> {
         self.memory.subscribe()
     }
@@ -195,6 +196,22 @@ impl OomWatch {
     }
 }
 
+// The snapshot carries the engine cap even when a descendant hit a lower
+// limit. Including that value on every warning misidentifies the cause.
+fn oom_warning(event: OomEvent) -> (&'static str, Option<u64>) {
+    match event.scope {
+        OomScope::Engine => (
+            "the kernel killed processes at the engine limit (resources.memory_max)",
+            event.memory_max,
+        ),
+        OomScope::Container => (
+            "the kernel killed processes at a container's own memory limit",
+            None,
+        ),
+        OomScope::Unknown => ("the kernel killed processes due to memory pressure", None),
+    }
+}
+
 pub struct ResourceMonitor<H> {
     engine: Arc<H>,
     config: watch::Receiver<Config>,
@@ -238,36 +255,38 @@ impl<H: EngineHost> ResourceMonitor<H> {
             {
                 return;
             }
-            if let Some(control) = self.engine.control() {
-                self.watch_running(control.as_ref(), &mut states).await;
-            }
+            let Some(control) = self.engine.control() else {
+                if states.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            // A whole restart can collapse into a single Running notification (GH-313).
+            // Drop even a pending request and reacquire the control on every transition.
+            let changed = tokio::select! {
+                biased;
+                changed = states.changed() => changed.is_ok(),
+                () = self.watch_running(control.as_ref()) => false,
+            };
             self.state.set_engine_memory(None);
-            if states.changed().await.is_err() {
+            if !changed {
                 return;
             }
         }
     }
 
-    async fn watch_running(
-        &mut self,
-        control: &dyn AgentControl,
-        states: &mut watch::Receiver<EngineState>,
-    ) {
+    async fn watch_running(&mut self, control: &dyn AgentControl) {
         self.state.set_vm_memory(control.vm_memory());
         let mut resources = self.config.borrow_and_update().resources.clone();
         let mut applied = None;
         self.apply(control, &resources, &mut applied).await;
         let mut oom = OomWatch::default();
         let mut scheduler = ReclaimScheduler::new(Instant::now());
+        let mut ticker = interval_at(Instant::now() + STATS_POLL, STATS_POLL);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                () = sleep(STATS_POLL) => {}
-                changed = states.changed() => {
-                    if changed.is_err() || *states.borrow() != EngineState::Running {
-                        return;
-                    }
-                    continue;
-                }
+                _ = ticker.tick() => {}
                 changed = self.config.changed() => {
                     if changed.is_err() {
                         return;
@@ -281,7 +300,11 @@ impl<H: EngineHost> ResourceMonitor<H> {
                 }
             }
             let started = Instant::now();
-            let polled = request_stats(control).await;
+            let Ok(polled) = timeout(STATS_TIMEOUT, request_stats(control)).await else {
+                self.state.set_engine_memory(None);
+                warn!("wisp-agent did not answer the engine stats poll in time");
+                continue;
+            };
             trace!(
                 elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "engine poll",
@@ -297,12 +320,13 @@ impl<H: EngineHost> ResourceMonitor<H> {
                         }));
                     }
                     if let Some(event) = oom.observe(&stats) {
+                        let (message, memory_max) = oom_warning(event);
                         warn!(
                             kills = event.kills,
                             total = event.total,
-                            memory_max = event.memory_max,
-                            "the kernel killed processes in the engine for going over \
-                             resources.memory_max",
+                            scope = ?event.scope,
+                            memory_max,
+                            "{message}",
                         );
                         self.events.publish(Event::Oom(event));
                     }
@@ -316,7 +340,10 @@ impl<H: EngineHost> ResourceMonitor<H> {
                         self.reclaim(control, trigger).await;
                     }
                 }
-                Err(e) => warn!(error = %e, "cannot read the engine's stats"),
+                Err(e) => {
+                    self.state.set_engine_memory(None);
+                    warn!(error = %e, "cannot read the engine's stats");
+                }
             }
         }
     }
@@ -395,6 +422,8 @@ impl<H: EngineHost> ResourceMonitor<H> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use wisp_agent_proto::{CpuStats, MemoryStats, ReclaimReport};
     use wisp_engine::relay::RequestKind;
     use wisp_ipc::Topic;
@@ -410,6 +439,7 @@ pub(crate) mod tests {
     pub struct FakeControl {
         pub requests: Mutex<Vec<Request>>,
         pub stats: Mutex<Stats>,
+        hold_stats: AtomicBool,
     }
 
     impl Default for FakeControl {
@@ -417,6 +447,7 @@ pub(crate) mod tests {
             Self {
                 requests: Mutex::default(),
                 stats: Mutex::new(stats(0)),
+                hold_stats: AtomicBool::new(false),
             }
         }
     }
@@ -431,6 +462,9 @@ pub(crate) mod tests {
         fn request(&self, request: Request) -> RequestFuture<'_> {
             Box::pin(async move {
                 self.requests.lock().unwrap().push(request.clone());
+                if request == Request::Stats && self.hold_stats.load(Ordering::SeqCst) {
+                    return std::future::pending().await;
+                }
                 let mut stats = self.stats.lock().unwrap();
                 Ok(match request {
                     Request::Stats => AgentReply::Stats(stats.clone()),
@@ -459,6 +493,7 @@ pub(crate) mod tests {
     pub struct FakeEngine {
         pub state: watch::Sender<EngineState>,
         pub control: Arc<FakeControl>,
+        replacement: Mutex<Option<Arc<FakeControl>>>,
     }
 
     impl FakeEngine {
@@ -466,6 +501,7 @@ pub(crate) mod tests {
             Arc::new(Self {
                 state: watch::Sender::new(EngineState::Running),
                 control: Arc::default(),
+                replacement: Mutex::default(),
             })
         }
     }
@@ -498,8 +534,10 @@ pub(crate) mod tests {
         }
 
         fn control(&self) -> Option<Arc<dyn AgentControl>> {
-            (*self.state.borrow() == EngineState::Running)
-                .then(|| self.control.clone() as Arc<dyn AgentControl>)
+            let replacement = self.replacement.lock().unwrap();
+            (*self.state.borrow() == EngineState::Running).then(|| {
+                replacement.as_ref().unwrap_or(&self.control).clone() as Arc<dyn AgentControl>
+            })
         }
     }
 
@@ -588,6 +626,70 @@ pub(crate) mod tests {
         engine.start().await.unwrap();
         sleep(Duration::from_secs(1)).await;
         assert_eq!(limits_sent(&engine.control).len(), 2);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_coalesced_restart_drops_a_pending_poll_and_reapplies_the_limits() {
+        let engine = FakeEngine::running();
+        let state = Arc::new(ResourceState::default());
+        let memory = state.engine_memory();
+        let config = watch::Sender::new(Config::default());
+        let task = tokio::spawn(
+            ResourceMonitor::new(
+                engine.clone(),
+                config.subscribe(),
+                state,
+                EventBus::new(),
+                Arc::default(),
+            )
+            .run(),
+        );
+        sleep(STATS_POLL + Duration::from_secs(1)).await;
+        assert_eq!(memory.borrow().unwrap().current, GIB);
+        engine.control.hold_stats.store(true, Ordering::SeqCst);
+        sleep(STATS_POLL).await;
+        assert_eq!(engine.control.sent().last(), Some(&Request::Stats));
+        let replacement = Arc::new(FakeControl::default());
+        replacement.stats.lock().unwrap().memory.current = 2 * GIB;
+        engine.state.send_replace(EngineState::Stopping);
+        engine.state.send_replace(EngineState::Stopped);
+        engine.state.send_replace(EngineState::Starting);
+        *engine.replacement.lock().unwrap() = Some(replacement.clone());
+        engine.state.send_replace(EngineState::Running);
+
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(*memory.borrow(), None, "no memory from the old agent");
+        assert_eq!(limits_sent(&replacement).len(), 1);
+        sleep(STATS_POLL).await;
+        assert_eq!(memory.borrow().unwrap().current, 2 * GIB);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_poll_clears_the_tray_until_stats_resume() {
+        let engine = FakeEngine::running();
+        let state = Arc::new(ResourceState::default());
+        let memory = state.engine_memory();
+        let config = watch::Sender::new(Config::default());
+        let task = tokio::spawn(
+            ResourceMonitor::new(
+                engine.clone(),
+                config.subscribe(),
+                state,
+                EventBus::new(),
+                Arc::default(),
+            )
+            .run(),
+        );
+        sleep(STATS_POLL + Duration::from_secs(1)).await;
+        assert!(memory.borrow().is_some());
+        engine.control.hold_stats.store(true, Ordering::SeqCst);
+        sleep(STATS_POLL * 2).await;
+        assert!(memory.borrow().is_none());
+        engine.control.hold_stats.store(false, Ordering::SeqCst);
+        sleep(STATS_POLL * 2).await;
+        assert!(memory.borrow().is_some());
         task.abort();
     }
 
@@ -751,7 +853,7 @@ pub(crate) mod tests {
         assert_eq!(
             watch.observe(&sample(2, Some(2))),
             None,
-            "no kill, no event"
+            "no kill, no event",
         );
         assert_eq!(
             watch.observe(&sample(3, Some(2))).map(|e| e.scope),
@@ -762,6 +864,29 @@ pub(crate) mod tests {
             Some(OomScope::Unknown),
             "an agent without local events",
         );
+    }
+
+    #[test]
+    fn only_engine_oom_warnings_log_the_engine_cap() {
+        let warning = |scope| {
+            oom_warning(OomEvent {
+                kills: 1,
+                total: 1,
+                memory_max: Some(2 * GIB),
+                scope,
+            })
+        };
+        let (engine, cap) = warning(OomScope::Engine);
+        assert!(engine.contains("resources.memory_max"));
+        assert_eq!(cap, Some(2 * GIB));
+        let (container, cap) = warning(OomScope::Container);
+        assert!(container.contains("container"));
+        assert!(!container.contains("resources.memory_max"));
+        assert_eq!(cap, None);
+        let (unknown, cap) = warning(OomScope::Unknown);
+        assert!(!unknown.contains("engine") && !unknown.contains("container"));
+        assert!(!unknown.contains("resources.memory_max"));
+        assert_eq!(cap, None);
     }
 
     #[test]

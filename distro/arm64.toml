@@ -1,3 +1,5 @@
 # Share the version, APK pins, repositories and binary list with versions.toml.
 minirootfs = { url = "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz", sha256 = "d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672" }
 bundle = { url = "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz", sha256 = "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f" }
+crun = { url = "https://github.com/containers/crun/releases/download/1.31/crun-1.31-linux-arm64-disable-systemd", sha256 = "2fd023c8a110edd31a2eb2617a3d7633d2615364938250c89cb13fffd9f0ed38" }
+slirp4netns = { url = "https://github.com/rootless-containers/slirp4netns/releases/download/v1.3.8/slirp4netns-aarch64", sha256 = "10e7e8e39dd0a88b6d867b3167a98b5fb84209ba5262ad4e33ba49a389ae8d05" }

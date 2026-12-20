@@ -222,12 +222,30 @@ pub async fn import(
     install_dir: &Path,
     tarball: &Path,
 ) -> Result<(), WslError> {
+    import_image(distro, install_dir, tarball, false).await
+}
+
+pub(super) async fn import_disk(
+    distro: &DistroName,
+    install_dir: &Path,
+    disk: &super::fast_disk::Template,
+) -> Result<(), WslError> {
+    import_image(distro, install_dir, &disk.path, true).await
+}
+
+async fn import_image(
+    distro: &DistroName,
+    install_dir: &Path,
+    image: &Path,
+    vhd: bool,
+) -> Result<(), WslError> {
     let mut cmd = command();
-    cmd.arg("--import")
-        .arg(distro)
-        .arg(install_dir)
-        .arg(tarball)
-        .args(["--version", "2"]);
+    cmd.arg("--import").arg(distro).arg(install_dir).arg(image);
+    if vhd {
+        // Import a private copy. Import-in-place would share or consume the template.
+        cmd.arg("--vhd");
+    }
+    cmd.args(["--version", "2"]);
     run(WslAction::Import, Some(distro), cmd, SLOW)
         .await
         .map(drop)

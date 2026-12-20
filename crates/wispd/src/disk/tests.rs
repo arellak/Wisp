@@ -240,6 +240,32 @@ fn calls(world: &Shared) -> Vec<&'static str> {
     world.lock().unwrap().calls.clone()
 }
 
+#[tokio::test]
+async fn cancelling_a_disk_sample_keeps_its_blocking_lookup_single_flight() {
+    let (service, world) = service(installed(true), EngineState::Running);
+    let (began, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    world.lock().unwrap().during_measure = Some(Box::new(move || {
+        let _ = began.send(());
+        let _ = wait.blocking_recv();
+    }));
+    let mut first = service.sample();
+    tokio::select! {
+        signal = started => signal.unwrap(),
+        _ = &mut first => panic!("the host disk lookup should still be blocked"),
+    }
+    drop(first);
+    timeout(Duration::from_secs(5), async {
+        assert!(service.sample().await.is_none());
+        assert!(service.report().await.unwrap().vhdx.is_some());
+    })
+    .await
+    .expect("background and manual queries must not wait for the abandoned sample");
+    release.send(()).unwrap();
+    drop(service.sampling.lock().await);
+    assert!(service.sample().await.unwrap().filesystem.is_some());
+}
+
 #[tokio::test(start_paused = true)]
 async fn compacting_a_sparse_disk_trims_the_running_engine() {
     let (service, world) = service(installed(true), EngineState::Running);

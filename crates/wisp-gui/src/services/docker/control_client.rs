@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use bollard::{
     models::{
@@ -12,6 +12,7 @@ use bollard::{
     },
 };
 use futures_util::StreamExt;
+use tokio::time::{sleep, timeout};
 use tracing::debug;
 
 use super::{
@@ -23,17 +24,48 @@ use super::{
     },
 };
 
+/// A long grace period is legitimate while Docker still responds. Monitor the
+/// engine independently and never retry a stop or restart whose result is unknown.
+async fn wait_for_unresponsive_engine(api: &BollardApi) {
+    loop {
+        sleep(Duration::from_secs(30)).await;
+        if !matches!(
+            timeout(Duration::from_secs(5), api.docker.ping()).await,
+            Ok(Ok(_)),
+        ) {
+            return;
+        }
+    }
+}
+
 impl DockerControl for BollardApi {
     async fn container(&self, id: &str, op: ContainerOp) -> Result<(), ApiError> {
         debug!(id, ?op, "Docker API: container action");
         let docker = &self.docker;
         match op {
             ContainerOp::Start => docker.start_container(id, None).await.map(drop)?,
-            ContainerOp::Stop => docker
-                .stop_container(id, None::<StopContainerOptions>)
-                .await
-                .map(drop)?,
-            ContainerOp::Restart => docker.restart_container(id, None).await?,
+            // Docker chooses the configured grace period. A normal read timeout can
+            // expire before it, making a successful stop look like a failure (GH-314).
+            ContainerOp::Stop | ContainerOp::Restart => {
+                let client = self.long_requests();
+                let shutdown = async {
+                    if op == ContainerOp::Stop {
+                        client
+                            .stop_container(id, None::<StopContainerOptions>)
+                            .await
+                            .map(drop)
+                    } else {
+                        client.restart_container(id, None).await
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    result = shutdown => result?,
+                    () = wait_for_unresponsive_engine(self) => {
+                        return Err(ApiError::ShutdownUnconfirmed);
+                    }
+                }
+            }
             ContainerOp::Pause => docker.pause_container(id).await?,
             ContainerOp::Unpause => docker.unpause_container(id).await?,
             ContainerOp::Remove { volumes } => {

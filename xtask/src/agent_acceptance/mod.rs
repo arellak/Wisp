@@ -36,7 +36,7 @@ const MIRROR_AT_START: &str = "https://mirror-start.wisp.invalid";
 const MIRROR_RELOADED: &str = "https://mirror-reload.wisp.invalid";
 const UNKNOWN_KEY: &str = "wisp-acceptance-unknown-option";
 const ENGINE_PROCESSES: &str =
-    "^(containerd|dockerd|containerd-shim.*|runc|docker-proxy|sleep|hello)$";
+    "^(containerd|dockerd|containerd-shim.*|runc|crun|docker-proxy|sleep|hello)$";
 
 #[derive(clap::Args)]
 pub struct AgentAcceptanceArgs {
@@ -482,7 +482,8 @@ fn check_daemon_settings(
         format!("{rejected:?}"),
     );
 
-    let before = sh(distro, "cat /etc/docker/daemon.json")?;
+    let snapshot = "cd /etc/docker && sha256sum daemon.json .daemon.json.checked && ls -1A";
+    let before = sh(distro, snapshot)?;
     let unknown = agent.request(
         Request::ApplyDaemon(Box::new(unknown_key(mirror_settings(MIRROR_RELOADED)))),
         REQUEST_TIMEOUT,
@@ -498,26 +499,33 @@ fn check_daemon_settings(
         .extra
         .insert("max-download-attempts".to_owned(), json!(-1));
     let invalid = agent.request(Request::ApplyDaemon(Box::new(attempts)), REQUEST_TIMEOUT)?;
-    let after = sh(distro, "cat /etc/docker/daemon.json")?;
-    let candidates = sh(distro, "ls -A /etc/docker")?;
+    let after = sh(distro, snapshot)?;
+    let unchanged = before.status.success()
+        && after.status.success()
+        && daemon_files_unchanged(&stdout(&before), &stdout(&after));
     let mirrors = registry_mirrors(distro)?;
     report.check(
         "dockerd --validate rejects a reloadable value",
         matches!(&invalid, Err(e) if e.code == AgentErrorCode::InvalidArgument
             && e.message.contains("max download attempts"))
-            && stdout(&before) == stdout(&after)
-            && stdout(&candidates).trim() == "daemon.json"
+            && unchanged
             && mirrors.contains("mirror-reload.wisp.invalid"),
         format!(
-            "{invalid:?}; daemon.json unchanged: {}; /etc/docker: {}; mirrors {mirrors}",
-            stdout(&before) == stdout(&after),
-            stdout(&candidates)
-                .split_whitespace()
+            "{invalid:?}, config and cache unchanged {unchanged}, /etc/docker files [{}], mirrors {mirrors}",
+            stdout(&after)
+                .lines()
+                .skip(2)
                 .collect::<Vec<_>>()
                 .join(" "),
         ),
     );
     Ok(())
+}
+
+fn daemon_files_unchanged(before: &str, after: &str) -> bool {
+    let mut files: Vec<_> = after.lines().skip(2).collect();
+    files.sort_unstable();
+    before == after && files == [".daemon.json.checked", "daemon.json"]
 }
 
 fn check_mux_stream(agent: &mut AgentSession, report: &mut Report) -> anyhow::Result<()> {
@@ -725,4 +733,26 @@ fn random_token() -> Token {
         chunk.copy_from_slice(&random_u64().to_le_bytes());
     }
     Token::from_bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_preserves_the_config_and_validation_cache_without_leaving_a_candidate() {
+        let valid =
+            "abc  daemon.json\ndef  .daemon.json.checked\n.daemon.json.checked\ndaemon.json\n";
+        assert!(daemon_files_unchanged(valid, valid));
+        for key in ["abc", "def"] {
+            assert!(!daemon_files_unchanged(
+                valid,
+                &valid.replace(key, "changed")
+            ));
+        }
+        let dirty = format!("{valid}.daemon.json.candidate\n");
+        assert!(!daemon_files_unchanged(valid, &dirty));
+        assert!(!daemon_files_unchanged(&dirty, &dirty));
+        assert!(!daemon_files_unchanged("", ""));
+    }
 }

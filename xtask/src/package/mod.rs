@@ -1,5 +1,6 @@
 mod alpine;
 mod crates;
+mod fast;
 mod notices;
 mod rtf;
 mod sbom;
@@ -41,6 +42,9 @@ pub struct PackageArgs {
     /// Use this distro tarball [default: dist/wisp-distro-<version>.tar.gz from build-distro]
     #[arg(long, value_name = "PATH")]
     distro: Option<PathBuf>,
+    /// Also ship the local offline Fast disk build and its PowerShell module (x64 only)
+    #[arg(long)]
+    with_fast: bool,
     /// Package the binaries already in target/release instead of building them
     #[arg(long)]
     no_build: bool,
@@ -62,6 +66,9 @@ pub struct PackageArgs {
 const PACKAGES: [&str; 3] = ["wispd", "wisp-cli", "wisp-gui"];
 
 pub fn run(args: PackageArgs) -> anyhow::Result<()> {
+    if args.with_fast && args.arch != crate::arch::Arch::X64 {
+        bail!("--with-fast requires --arch x64");
+    }
     if !cfg!(windows) {
         bail!("the MSI is built on Windows");
     }
@@ -97,11 +104,21 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
             distro_tarball.display(),
         );
     }
-    step("check the distro architecture and bundled agent");
-    let apk_packages = alpine::packages_in_tarball(&distro_tarball, args.arch)?;
-    fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
+    let stage_dir = work.join("stage");
+    let bin = stage_dir.join(stage::InstallDir::Bin.relative());
+    let mut bundles = vec![stage::distro(distro_tarball)];
+    if args.with_fast {
+        bundles.extend(fast::inputs(&root)?);
+    }
+    stage::stage(&bundles, &stage_dir)?;
 
+    step("check the distro architecture and bundled agent");
+    let contents = alpine::packages_in_tarball(&bin.join(stage::DISTRO_FILE), args.arch)?;
     let target = crates::metadata(None)?.target_directory;
+    if args.with_fast {
+        step("check the staged offline Fast disk, release and guest builds");
+        fast::verify(&bin, &target, &contents)?;
+    }
     let release = match args.arch {
         crate::arch::Arch::X64 => target.join("release"),
         crate::arch::Arch::Arm64 => target.join(args.arch.windows()).join("release"),
@@ -128,17 +145,22 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
 
     step("write THIRD_PARTY_NOTICES.md");
     let notices_path = work.join("THIRD_PARTY_NOTICES.md");
-    let notices = gather_notices(&root, &downloads, apk_packages, version, args.arch)?;
-    fs::write(&notices_path, notices::render(&notices))
+    let notices = gather_notices(
+        &root,
+        &downloads,
+        contents,
+        version,
+        args.arch,
+        args.with_fast,
+    )?;
+    fs::write(&notices_path, notices::render(&notices, args.with_fast))
         .with_context(|| format!("cannot write {}", notices_path.display()))?;
 
     step("stage the install layout");
-    let stage_dir = work.join("stage");
     let entries = stage::plan(&Sources {
         workspace: root.clone(),
         release,
         cli: out_dir.clone(),
-        distro: distro_tarball,
         notices: notices_path,
     });
     for entry in &entries {
@@ -146,7 +168,7 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
             args.arch.check_exe(&entry.source)?;
         }
     }
-    stage::stage(&entries, &stage_dir)?;
+    stage::append(&entries, &stage_dir)?;
     let staged = stage::scan(&stage_dir)?;
 
     step("generate the WiX source");
@@ -216,9 +238,10 @@ pub fn run(args: PackageArgs) -> anyhow::Result<()> {
 fn gather_notices(
     root: &Path,
     downloads: &Path,
-    apk_packages: Vec<notices::ApkPackage>,
+    contents: alpine::Contents,
     version: &str,
     arch: crate::arch::Arch,
+    with_fast: bool,
 ) -> anyhow::Result<Notices> {
     let pins = Pins::load(root)?;
     let third_party = ThirdParty::load(&root.join("installer").join("third-party.toml"))?;
@@ -226,6 +249,7 @@ fn gather_notices(
     let programs = third_party
         .component
         .iter()
+        .filter(|component| component.pin != third_party::Pin::Slirp4netns || contents.has_egress)
         .map(|component| {
             Ok(Program {
                 name: component.name.clone(),
@@ -251,9 +275,9 @@ fn gather_notices(
         wisp_version: version.to_owned(),
         programs,
         alpine_version: distro.alpine.version,
-        apk_packages,
+        apk_packages: contents.packages,
         licenses,
-        crates: crates::shipped_crates(arch)?,
+        crates: crates::shipped_crates(arch, with_fast)?,
     })
 }
 

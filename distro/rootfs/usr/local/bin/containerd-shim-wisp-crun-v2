@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/local/bin/containerd-shim-wisp-v2 --crun "$@"

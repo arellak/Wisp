@@ -7,6 +7,7 @@ pub mod disk;
 pub mod doctor;
 mod edit;
 pub mod engine;
+mod fast;
 pub mod logs;
 mod mcp;
 pub mod migrate;
@@ -29,6 +30,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<u8> {
     wisp_platform::machine_policy::install()?;
     let session = Session::from_cli(&cli)?;
     match cli.command {
+        Command::Fast { args } => return fast::run(&session, args).await,
         Command::Mcp { id, image } => return mcp::run(&session, &id, &image),
         Command::Start => engine::run(&session, EngineAction::Start).await?,
         Command::Stop => engine::run(&session, EngineAction::Stop).await?,

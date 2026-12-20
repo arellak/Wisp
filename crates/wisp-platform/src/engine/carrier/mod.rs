@@ -13,9 +13,9 @@ use tokio::{
 };
 use tracing::{debug, error, info, trace, warn};
 use wisp_agent_proto::{
-    AgentConfig, AgentHello, AgentMessage, EngineSettings, Event, Frame, FrameKind, Health,
-    HostMessage, Limits, LogLevel, LogLine, PROBE_PROOF_VERSION, PROTOCOL_VERSION, ProtocolVersion,
-    Ready, Reply, Request, RequestId, TOKEN_LEN, Token,
+    AgentConfig, AgentHello, AgentMessage, ComponentState, EngineSettings, Event, Frame, FrameKind,
+    Health, HostMessage, Limits, LogLevel, LogLine, PROBE_PROOF_VERSION, PROTOCOL_VERSION,
+    ProtocolVersion, Ready, Reply, Request, RequestId, TOKEN_LEN, Token,
 };
 use wisp_core::{Config, config::EngineTransport, resources::ResourcesConfig};
 
@@ -145,6 +145,7 @@ impl AgentConnector for CarrierConnector {
 struct Started {
     outbox: Outbox,
     writer: JoinHandle<()>,
+    reader: JoinHandle<()>,
     inbox: Inbox,
     hello: AgentHello,
     token: Token,
@@ -206,17 +207,58 @@ struct Running {
     gateway: Option<watch::Receiver<HostGateway>>,
     vm_memory: Option<u64>,
     protocol_version: ProtocolVersion,
-    outbox: Outbox,
+    mux: Arc<Mux>,
     writer: JoinHandle<()>,
+    reader: JoinHandle<()>,
     calls: mpsc::Sender<Call>,
     exited: watch::Receiver<bool>,
+    failure: oneshot::Receiver<AgentError>,
     transport: Arc<dyn Transport>,
-    _dispatcher: JoinHandle<()>,
+    dispatcher: JoinHandle<()>,
 }
+
+impl Running {
+    fn close(&self) {
+        self.mux.close();
+        self.dispatcher.abort();
+        self.reader.abort();
+        self.writer.abort();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Also close the old carrier on anchor exit or a cancelled shutdown.
+        self.close();
+    }
+}
+
+type ReplySender = oneshot::Sender<Result<Reply, AgentError>>;
+type PendingReplies = HashMap<RequestId, ReplySender>;
 
 struct Call {
     request: Request,
-    reply: oneshot::Sender<Result<Reply, AgentError>>,
+    reply: ReplySender,
+}
+
+impl Call {
+    fn send(self, id: RequestId, permit: mpsc::Permit<'_, Frame>, pending: &mut PendingReplies) {
+        let Self { request, reply } = self;
+        // A live guest can leave individual polls unanswered. Forget their
+        // cancelled waiters, but still send every accepted operation (GH-312).
+        pending.retain(|_, waiter| !waiter.is_closed());
+        match Frame::control(&HostMessage::Request { id, request }) {
+            Ok(frame) => {
+                if !reply.is_closed() {
+                    pending.insert(id, reply);
+                }
+                permit.send(frame);
+            }
+            Err(error) => {
+                let _ = reply.send(Err(AgentError::Protocol(error.to_string())));
+            }
+        }
+    }
 }
 
 pub struct CarrierLink {
@@ -306,7 +348,7 @@ impl AgentLink for CarrierLink {
             .take()
             .ok_or_else(|| Self::out_of_order("handshake"))?;
         wire::read_magic(&mut from_agent).await?;
-        let (mut inbox, _reader) = wire::spawn_reader(from_agent);
+        let (mut inbox, reader) = wire::spawn_reader(from_agent);
         let (outbox, writer) = wire::spawn_writer(to_agent);
         let hello = match next_message(&mut inbox).await? {
             AgentMessage::Hello(hello) => hello,
@@ -357,6 +399,7 @@ impl AgentLink for CarrierLink {
         self.started = Some(Started {
             outbox,
             writer,
+            reader,
             inbox,
             hello,
             token,
@@ -372,7 +415,12 @@ impl AgentLink for CarrierLink {
             .ok_or_else(|| Self::out_of_order("wait_ready"))?;
         let ready = loop {
             match next_message(&mut started.inbox).await? {
-                AgentMessage::Ready(ready) => break ready,
+                AgentMessage::Ready(ready) => {
+                    if let Some(error) = terminal_failure(&ready.health) {
+                        return Err(error);
+                    }
+                    break ready;
+                }
                 AgentMessage::StartFailed { error } => return Err(AgentError::Agent(error)),
                 AgentMessage::Exiting(exit) => {
                     return Err(AgentError::Failed(format!(
@@ -380,7 +428,12 @@ impl AgentLink for CarrierLink {
                         exit.reason,
                     )));
                 }
-                AgentMessage::Event(event) => handle_event(&event, started.gateway.as_ref()),
+                AgentMessage::Event(event) => {
+                    // The health watch can race a previously queued Ready.
+                    if let Some(error) = handle_event(&event, started.gateway.as_ref()) {
+                        return Err(error);
+                    }
+                }
                 other => debug!(message = message_name(&other), "ignored during startup"),
             }
         };
@@ -405,16 +458,18 @@ impl AgentLink for CarrierLink {
         info!(transport = %transport.kind(), "Docker API transport selected");
         let (calls, calls_rx) = mpsc::channel(CALLS);
         let (exited_tx, exited) = watch::channel(false);
+        let (fail, failure) = oneshot::channel();
         let gateway = started
             .gateway
             .as_ref()
             .map(|updates| updates.latest.subscribe());
         let dispatcher = tokio::spawn(dispatch(
             started.inbox,
-            started.outbox.clone(),
-            mux,
+            started.outbox,
+            mux.clone(),
             calls_rx,
             exited_tx,
+            fail,
             started.gateway,
         ));
         self.running = Some(Running {
@@ -422,19 +477,29 @@ impl AgentLink for CarrierLink {
             gateway,
             vm_memory: started.hello.mem_total,
             protocol_version: started.hello.protocol_version,
-            outbox: started.outbox,
+            mux,
             writer: started.writer,
+            reader: started.reader,
             calls,
             exited,
+            failure,
             transport,
-            _dispatcher: dispatcher,
+            dispatcher,
         });
         Ok(())
     }
 
+    async fn failure(&mut self) -> AgentError {
+        let Some(running) = self.running.as_mut() else {
+            return Self::out_of_order("failure");
+        };
+        (&mut running.failure).await.unwrap_or(AgentError::Closed)
+    }
+
     async fn shutdown(&mut self, timeout: Duration) -> Result<(), AgentError> {
-        let Some(running) = self.running.take() else {
+        let Some(mut running) = self.running.take() else {
             if let Some(started) = self.started.take() {
+                started.reader.abort();
                 wire::close_writer(started.outbox, started.writer, WRITER_GRACE).await;
             }
             return Ok(());
@@ -464,7 +529,15 @@ impl AgentLink for CarrierLink {
             ))),
             Err(e) => Err(e),
         };
-        wire::close_writer(running.outbox, running.writer, WRITER_GRACE).await;
+        // The agent has exited or the exchange failed. A retained stdio
+        // transport still owns a sender, so waiting for sender EOF would
+        // consume the entire grace period on every stop (GH-312).
+        running.close();
+        let _ = tokio::join!(
+            &mut running.dispatcher,
+            &mut running.reader,
+            &mut running.writer,
+        );
         outcome
     }
 
@@ -545,22 +618,40 @@ async fn dispatch(
     mux: Arc<Mux>,
     mut calls: mpsc::Receiver<Call>,
     exited: watch::Sender<bool>,
+    fail: oneshot::Sender<AgentError>,
     gateway: Option<GatewayUpdates>,
 ) {
-    let mut pending: HashMap<RequestId, oneshot::Sender<Result<Reply, AgentError>>> =
-        HashMap::new();
+    let mut pending = PendingReplies::new();
     let mut next_id: RequestId = 1;
     let mut calls_open = true;
+    let mut fail = Some(fail);
+    let mut queued = None;
+    let closed = outbox.closed();
+    let reserve = outbox.reserve();
+    tokio::pin!(closed, reserve);
     loop {
         tokio::select! {
+            () = &mut closed => break,
             frame = inbox.recv() => match frame {
                 None => break,
                 Some(Err(e)) => {
                     warn!(error = %e, "the agent carrier failed");
+                    if let Some(report) = fail.take() {
+                        let _ = report.send(e);
+                    }
                     break;
                 }
                 Some(Ok(frame)) if frame.stream.is_control() => {
-                    on_control(frame, &outbox, &mut pending, &exited, gateway.as_ref());
+                    let error = on_control(frame, &outbox, &mut pending, &exited, gateway.as_ref());
+                    if let Some(error) = error
+                        && let Some(report) = fail.take()
+                    {
+                        // Keep servicing the carrier for orderly shutdown.
+                        let _ = report.send(error);
+                    }
+                    if *exited.borrow() {
+                        break;
+                    }
                 }
                 Some(Ok(frame)) => {
                     if let Some(answer) = mux.deliver(frame) {
@@ -568,20 +659,21 @@ async fn dispatch(
                     }
                 }
             },
-            call = calls.recv(), if calls_open => match call {
-                Some(Call { request, reply }) => {
-                    let id = next_id;
-                    next_id += 1;
-                    match send_control(&outbox, &HostMessage::Request { id, request }).await {
-                        Ok(()) => {
-                            pending.insert(id, reply);
-                        }
-                        Err(e) => {
-                            let _ = reply.send(Err(e));
-                        }
-                    }
-                }
+            call = calls.recv(), if calls_open && queued.is_none() => match call {
+                Some(call) => queued = Some(call),
                 None => calls_open = false,
+            },
+            // Keep reading while a queued request waits for the writer.
+            // Retain its place in line across inbound frames.
+            permit = &mut reserve, if queued.is_some() => {
+                reserve.set(outbox.reserve());
+                let Some(call) = queued.take() else { continue };
+                let Ok(permit) = permit else {
+                    let _ = call.reply.send(Err(AgentError::Closed));
+                    break;
+                };
+                call.send(next_id, permit, &mut pending);
+                next_id += 1;
             },
         }
     }
@@ -596,25 +688,25 @@ async fn dispatch(
 fn on_control(
     frame: Frame,
     outbox: &Outbox,
-    pending: &mut HashMap<RequestId, oneshot::Sender<Result<Reply, AgentError>>>,
+    pending: &mut PendingReplies,
     exited: &watch::Sender<bool>,
     gateway: Option<&GatewayUpdates>,
-) {
+) -> Option<AgentError> {
     match frame.kind {
         FrameKind::Data => {}
         FrameKind::Ping => {
             if let Ok(nonce) = frame.nonce() {
                 answer_soon(outbox, Frame::pong(nonce));
             }
-            return;
+            return None;
         }
-        _ => return,
+        _ => return None,
     }
     let message = match frame.decode_control::<AgentMessage>() {
         Ok(message) => message,
         Err(e) => {
             warn!(error = %e, "ignored a control message from the agent");
-            return;
+            return None;
         }
     };
     match message {
@@ -627,18 +719,20 @@ fn on_control(
                 let _ = reply.send(result);
             }
         }
-        AgentMessage::Event(event) => handle_event(&event, gateway),
+        AgentMessage::Event(event) => return handle_event(&event, gateway),
         AgentMessage::Exiting(exit) => {
             info!(reason = ?exit.reason, error = exit.error.as_ref().map(ToString::to_string), "wisp-agent is exiting");
             exited.send_replace(true);
         }
         AgentMessage::StartFailed { error } => {
             error!(error = %error, "the engine failed after it was ready");
+            return Some(AgentError::Agent(error));
         }
         AgentMessage::Hello(_) | AgentMessage::Ready(_) => {
             debug!("ignored a repeated startup message");
         }
     }
+    None
 }
 
 /// Small answers must not block the dispatcher, or a full carrier in both directions deadlocks.
@@ -648,7 +742,7 @@ fn answer_soon(outbox: &Outbox, frame: Frame) {
     }
 }
 
-fn handle_event(event: &Event, gateway: Option<&GatewayUpdates>) {
+fn handle_event(event: &Event, gateway: Option<&GatewayUpdates>) -> Option<AgentError> {
     match event {
         Event::Network(snapshot) => {
             if let Some(updates) = gateway {
@@ -656,8 +750,28 @@ fn handle_event(event: &Event, gateway: Option<&GatewayUpdates>) {
             }
         }
         Event::Log(line) => log_line(line),
-        Event::Health(health) => log_health(health),
+        Event::Health(health) => {
+            log_health(health);
+            return terminal_failure(health);
+        }
     }
+    None
+}
+
+fn terminal_failure(health: &Health) -> Option<AgentError> {
+    for (name, component) in [
+        ("containerd", &health.containerd),
+        ("dockerd", &health.dockerd),
+    ] {
+        if component.state == ComponentState::Failed {
+            let detail = component.last_exit.as_deref().unwrap_or("unknown exit");
+            return Some(AgentError::Failed(format!(
+                "{name} stopped after {} restarts: {detail}",
+                component.restarts,
+            )));
+        }
+    }
+    None
 }
 
 fn log_health(health: &Health) {
@@ -706,15 +820,35 @@ fn log_message(line: &LogLine) -> &str {
     }
 }
 
+// Keep the Docker ID useful for a slow stop without forwarding free-form
+// log fields, which can include environment values or command arguments.
+fn stop_container_id(line: &LogLine) -> Option<&str> {
+    if line.source != wisp_agent_proto::LogSource::Dockerd
+        || !line.message.starts_with("Container failed to exit within ")
+    {
+        return None;
+    }
+    let id = line
+        .fields
+        .get("container")
+        .or_else(|| line.fields.get("containerID"))?;
+    if matches!(id.len(), 12 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        id.get(..12)
+    } else {
+        None
+    }
+}
+
 fn log_line(line: &LogLine) {
     let source = line.source.as_str();
     let message = log_message(line);
+    let container = stop_container_id(line);
     match log_level(line) {
-        LogLevel::Error => error!(target: "wisp_agent", source, "{message}"),
-        LogLevel::Warn => warn!(target: "wisp_agent", source, "{message}"),
-        LogLevel::Info => info!(target: "wisp_agent", source, "{message}"),
-        LogLevel::Debug => debug!(target: "wisp_agent", source, "{message}"),
-        LogLevel::Trace => trace!(target: "wisp_agent", source, "{message}"),
+        LogLevel::Error => error!(target: "wisp_agent", source, container, "{message}"),
+        LogLevel::Warn => warn!(target: "wisp_agent", source, container, "{message}"),
+        LogLevel::Info => info!(target: "wisp_agent", source, container, "{message}"),
+        LogLevel::Debug => debug!(target: "wisp_agent", source, container, "{message}"),
+        LogLevel::Trace => trace!(target: "wisp_agent", source, container, "{message}"),
     }
 }
 

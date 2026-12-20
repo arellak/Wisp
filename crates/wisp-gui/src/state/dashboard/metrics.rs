@@ -4,7 +4,7 @@ use slint::{Model, ModelNotify, ModelTracker};
 use wisp_core::{
     ByteSize,
     disk::{DiskReport, DiskWarning},
-    metrics::MetricsSample,
+    metrics::{MetricsSample, RecentDisk},
 };
 
 use crate::ui::{DiskSummary, FooterStats, StatTile};
@@ -38,7 +38,7 @@ impl Point {
 pub struct MetricsHistory {
     points: VecDeque<Point>,
     latest: Option<MetricsSample>,
-    disk: Option<DiskReport>,
+    disk: RecentDisk,
 }
 
 pub fn size(bytes: u64) -> String {
@@ -73,21 +73,31 @@ impl MetricsHistory {
         for sample in samples {
             self.push(sample);
         }
+        // History can predate a disconnect or a new engine. Only subscription
+        // events supply live values, even when the last history point overlaps.
+        self.clear_live();
     }
 
-    /// Ignores a sample that is not newer than the last one: the history and the first
-    /// events of a new subscription can overlap.
+    pub fn clear_live(&mut self) {
+        self.latest = None;
+        self.disk = RecentDisk::default();
+    }
+
+    /// The first live event may also be the last point in the history.
     pub fn push(&mut self, sample: MetricsSample) -> bool {
-        if self.points.back().is_some_and(|last| sample.at <= last.at) {
-            return false;
+        if let Some(last) = self.points.back() {
+            if sample.at < last.at || (sample.at == last.at && self.latest.is_some()) {
+                return false;
+            }
+            if sample.at == last.at {
+                self.points.pop_back();
+            }
         }
         self.points.push_back(Point::of(&sample));
         if self.points.len() > POINTS {
             self.points.pop_front();
         }
-        if let Some(disk) = &sample.disk {
-            self.disk = Some(disk.clone());
-        }
+        self.disk.update(&sample);
         self.latest = Some(sample);
         true
     }
@@ -114,24 +124,34 @@ impl MetricsHistory {
 
     pub fn memory(&self) -> StatTile {
         let engine = self.latest.as_ref().and_then(|sample| sample.engine);
-        let vm = self.latest.as_ref().and_then(|sample| sample.vm);
         let memory = |p: &Point| p.memory.map(|bytes| bytes as f64);
+        let mut title = "Engine memory".to_owned();
         let (value, detail, scale) = match engine {
             Some(engine) => {
                 let limit = engine.memory.max;
-                let bound = match (limit, vm) {
-                    (Some(max), _) => format!("of {} limit", size(max)),
-                    (None, Some(vm)) => format!("no limit, the VM has {}", size(vm.mem_total)),
-                    (None, None) => "no limit".to_owned(),
-                };
-                let detail = format!("{bound}; {} without cache", size(engine.memory.used));
+                match limit {
+                    Some(max) => {
+                        let _ = write!(title, " · {} limit", size(max));
+                    }
+                    None => title.push_str(" · no limit"),
+                }
+                let detail = format!(
+                    "{} anon · {} file\n{} excl. inactive cache",
+                    size(engine.memory.anon),
+                    size(engine.memory.file),
+                    size(engine.memory.used),
+                );
                 let scale = limit.map_or_else(|| self.peak(memory), |max| max as f64);
                 (size(engine.memory.current), detail, scale)
             }
-            None => ("--".to_owned(), "the engine is not running".to_owned(), 1.0),
+            None => (
+                "--".to_owned(),
+                "Engine metrics unavailable".to_owned(),
+                self.peak(memory),
+            ),
         };
         StatTile {
-            title: "Memory".into(),
+            title: title.into(),
             value: value.into(),
             detail: detail.into(),
             line: self.line(scale.max(1.0), memory).into(),
@@ -144,14 +164,14 @@ impl MetricsHistory {
         let current = latest
             .and_then(|sample| sample.engine)
             .and_then(|engine| engine.cpu_percent);
-        let detail = match latest.and_then(|sample| sample.vm) {
-            Some(vm) => format!("100% is one core; the VM has {}", vm.cpus),
-            None => "100% is one core".to_owned(),
+        let scale = match latest.and_then(|sample| sample.vm) {
+            Some(vm) if vm.cpus > 1 => format!("100% = 1 of {} cores", vm.cpus),
+            _ => "100% = one core".to_owned(),
         };
         StatTile {
-            title: "CPU".into(),
+            title: "Engine CPU".into(),
             value: percent(current).into(),
-            detail: detail.into(),
+            detail: format!("{scale}\nIncludes engine services").into(),
             line: self
                 .line(self.peak(|p| p.cpu).max(CPU_FLOOR), |p| p.cpu)
                 .into(),
@@ -163,9 +183,16 @@ impl MetricsHistory {
         let host = self.latest.as_ref().map(|sample| sample.host);
         let vmmem = host.and_then(|host| host.vmmem);
         let wispd = host.and_then(|host| host.wispd);
-        let mut detail = "vmmemWSL, shared with other distros".to_owned();
+        let mut detail = match self.latest.as_ref().and_then(|sample| sample.vm) {
+            Some(vm) => format!("{} shared by all distros", size(vm.mem_total)),
+            None => "Shared with other distros".to_owned(),
+        };
         if let Some(wispd) = wispd {
-            let _ = write!(detail, "; wispd {}", size(wispd.working_set));
+            let _ = write!(
+                detail,
+                "\nwispd uses {} separately",
+                size(wispd.working_set),
+            );
         }
         let vm = |p: &Point| p.vmmem.map(|bytes| bytes as f64);
         StatTile {
@@ -184,14 +211,20 @@ impl MetricsHistory {
         let engine = self.latest.as_ref().and_then(|sample| sample.engine);
         let disk = self
             .disk
-            .as_ref()
+            .report()
             .and_then(|report| report.filesystem.as_ref());
         FooterStats {
             known: engine.is_some(),
             memory: engine
-                .map_or_else(|| "--".to_owned(), |engine| size(engine.memory.current))
+                .map_or_else(
+                    || "--".to_owned(),
+                    |engine| format!("{} incl. cache", size(engine.memory.current)),
+                )
                 .into(),
-            cpu: percent(engine.and_then(|engine| engine.cpu_percent)).into(),
+            cpu: engine
+                .and_then(|engine| engine.cpu_percent)
+                .map_or_else(|| "--".to_owned(), |cpu| format!("{cpu:.2}% of one core"))
+                .into(),
             disk: disk
                 .map_or_else(
                     || "--".to_owned(),
@@ -206,7 +239,7 @@ impl MetricsHistory {
     }
 
     pub fn disk(&self, busy: bool) -> DiskSummary {
-        disk_summary(self.disk.as_ref(), busy)
+        disk_summary(self.disk.report(), busy)
     }
 }
 
@@ -391,14 +424,19 @@ mod tests {
         history.push(sample(1_000, 209, None));
         history.push(sample(3_000, 512, Some(2.71)));
         let [memory, cpu, host] = history.tiles();
+        assert_eq!(memory.title, "Engine memory · 4GiB limit");
         assert_eq!(memory.value, "612MiB");
-        assert_eq!(memory.detail, "of 4GiB limit; 512MiB without cache");
+        assert_eq!(
+            memory.detail,
+            "512MiB anon · 100MiB file\n512MiB excl. inactive cache",
+        );
+        assert_eq!(cpu.title, "Engine CPU");
         assert_eq!(cpu.value, "2.71%");
-        assert_eq!(cpu.detail, "100% is one core; the VM has 16");
+        assert_eq!(cpu.detail, "100% = 1 of 16 cores\nIncludes engine services",);
         assert_eq!(host.value, "1.2GiB");
         assert_eq!(
             host.detail,
-            "vmmemWSL, shared with other distros; wispd 18MiB",
+            "16GiB shared by all distros\nwispd uses 18MiB separately",
         );
         assert_eq!(cpu.line, "M149 45.8");
         assert!(memory.line.starts_with("M148 "), "{}", memory.line);
@@ -413,6 +451,7 @@ mod tests {
                 .collect(),
         );
         assert_eq!(history.len(), POINTS);
+        assert!(history.push(sample(400_000, 100, Some(1.0))));
         assert!(!history.push(sample(400_000, 100, None)), "already there");
         assert!(history.push(sample(402_000, 100, None)));
         assert_eq!(history.len(), POINTS);
@@ -420,7 +459,26 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_engine_has_no_engine_values() {
+    fn idle_engine_memory_retains_active_file_pages_in_the_working_set() {
+        let mut history = MetricsHistory::default();
+        let mut idle = sample(1, 300, Some(0.5));
+        idle.engine.as_mut().unwrap().memory =
+            MemoryUsage::new(400 * MIB, 100 * MIB, None, 130 * MIB, 250 * MIB);
+        assert!(idle.containers.is_empty());
+        history.push(idle);
+        let memory = history.memory();
+        assert_eq!(memory.value, "400MiB");
+        assert_eq!(
+            memory.detail,
+            "130MiB anon · 250MiB file\n300MiB excl. inactive cache",
+        );
+        let footer = history.footer();
+        assert_eq!(footer.memory, "400MiB incl. cache");
+        assert_eq!(footer.cpu, "0.50% of one core");
+    }
+
+    #[test]
+    fn missing_metrics_do_not_indicate_a_stopped_engine() {
         let mut history = MetricsHistory::default();
         history.push(MetricsSample {
             at: 1,
@@ -430,9 +488,27 @@ mod tests {
         });
         let [memory, cpu, _] = history.tiles();
         assert_eq!(memory.value, "--");
-        assert_eq!(memory.detail, "the engine is not running");
+        assert_eq!(memory.detail, "Engine metrics unavailable");
         assert_eq!(cpu.value, "--");
         assert_eq!(memory.line, "");
+        assert!(!history.footer().known);
+    }
+
+    #[test]
+    fn history_only_seeds_the_charts_until_a_live_event_arrives() {
+        let mut history = MetricsHistory::default();
+        let event = sample(1, 300, Some(1.0));
+        history.replace(vec![event.clone()]);
+        assert!(!history.footer().known);
+        assert_eq!(history.memory().value, "--");
+        assert!(!history.memory().line.is_empty());
+        history.push(event);
+        assert!(
+            history.footer().known,
+            "a live event can overlap the history",
+        );
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.memory().value, "400MiB");
     }
 
     #[test]
@@ -463,7 +539,7 @@ mod tests {
             disk: Some(report),
             ..sample(1, 100, None)
         });
-        history.push(sample(2, 100, None));
+        history.push(sample(2, 100, Some(0.0)));
         let disk = history.disk(true);
         assert!(disk.known && disk.busy);
         assert_eq!(disk.value, "3GiB of 1TiB");
@@ -476,6 +552,12 @@ mod tests {
             disk.warning,
         );
         assert!((disk.fraction - 3.0 / 1024.0).abs() < 1e-6);
+        history.push(sample(33_000, 100, Some(0.0)));
+        assert!(
+            !history.disk(false).known,
+            "a missed refresh expires the disk",
+        );
+        assert_eq!(history.footer().disk, "--");
     }
 
     #[test]

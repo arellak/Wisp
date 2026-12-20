@@ -84,6 +84,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/README.
 
 ## Development
 
+The [experimental WSL profile](docs/fast.md) keeps a Windows client running between commands and uses its own distro, data and endpoints. Its built-in Linux agent runs short isolated tasks offline by default. A task can opt into [one private TCP service](docs/fast.md#one-private-tcp-peer). The [persistent Fast disk](docs/fast.md#persistent-fast-disk) is an optional x64 setup. The [installer with Fast](docs/fast.md#start-the-installed-profile) keeps the standard Wisp shortcut. Start Fast from PowerShell.
+
+The [latest comparison](docs/benchmarks/2026-12-16-fast/README.md) measures networking, complete container lifecycles and uncached builds on two persistent Fast versions. Open the [interactive timings](docs/benchmarks/2026-12-16-fast/index.html) locally to explore all 144 workloads. See the [three-version comparison](docs/benchmarks/2026-12-15-three-way/README.md) for stock Wisp and the older Wisp shim, and the [recovery checks](docs/benchmarks/2026-12-15-recheck/README.md) for persistence.
+
 Prerequisites:
 
 - Windows 10 22H2+ or Windows 11 with WSL2 (`wsl --install --no-distribution`)

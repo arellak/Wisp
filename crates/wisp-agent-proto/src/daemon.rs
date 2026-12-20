@@ -499,6 +499,32 @@ fn defaults() -> Map<String, Value> {
     ])
 }
 
+fn check_default_runtime(config: &Map<String, Value>) -> Result<(), DaemonConfigError> {
+    let Some(value) = config.get("default-runtime") else {
+        return Ok(());
+    };
+    let name = value
+        .as_str()
+        .ok_or_else(|| DaemonConfigError::invalid("default-runtime", "expected a runtime name"))?;
+    // GH-309: dockerd --validate skips runtime resolution. Moby also accepts
+    // containerd runtime types directly without a named entry in runtimes.
+    let runtime_type = name.contains('.') && !name.starts_with('.') && !name.contains('/');
+    if matches!(name, "" | "runc")
+        || runtime_type
+        || config
+            .get("runtimes")
+            .is_some_and(|runtimes| runtimes.get(name).is_some())
+    {
+        return Ok(());
+    }
+    Err(DaemonConfigError::invalid(
+        "default-runtime",
+        format!(
+            "runtime {name:?} is not registered. Run `wisp config set docker.daemon.default-runtime runc` or define the runtime in `docker.daemon.runtimes`.",
+        ),
+    ))
+}
+
 /// The complete `daemon.json`, with keys sorted.
 ///
 /// Precedence: Wisp's defaults, then the user's settings (top-level keys replace the default;
@@ -514,6 +540,21 @@ pub fn merge(user: &DaemonSettings) -> Result<Map<String, Value>, DaemonConfigEr
         config.remove(LOG_OPTS);
     }
     config.extend(Map::from(user));
+
+    // Keep an explicit alias from a user's existing daemon.json. The stock
+    // runtime remains the default unless the user selects a different one.
+    let runtimes = config
+        .entry("runtimes")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| DaemonConfigError::invalid("runtimes", "expected an object"))?;
+    runtimes
+        .entry("crun")
+        .or_insert_with(|| json!({"path": "/usr/local/bin/crun"}));
+    runtimes
+        .entry("wisp")
+        .or_insert_with(|| json!({"runtimeType": "io.containerd.wisp.v2"}));
+    check_default_runtime(&config)?;
 
     features.insert(CONTAINERD_SNAPSHOTTER.to_owned(), false);
     exec_opts.push(format!("{CGROUP_DRIVER_OPT}={CGROUP_DRIVER}"));
@@ -983,6 +1024,78 @@ mod tests {
             assert_eq!(user.needs_host_forwarding(), forwarding, "{user:?}");
         }
         assert!(parse(json!({"firewall-backend": "pf"})).is_err());
+    }
+
+    #[test]
+    fn wisp_runtime_is_available_alongside_user_runtimes() {
+        let defaults = merge(&DaemonSettings::default()).unwrap();
+        assert_eq!(
+            defaults["runtimes"]["wisp"],
+            json!({"runtimeType": "io.containerd.wisp.v2"}),
+        );
+        assert!(!defaults.contains_key("default-runtime"));
+        let user = settings(json!({
+            "runtimes": {"other": {"path": "/opt/other"}},
+            "default-runtime": "wisp",
+        }));
+        let config = merge(&user).unwrap();
+        assert_eq!(config["runtimes"]["other"]["path"], "/opt/other");
+        assert_eq!(config["runtimes"]["wisp"], defaults["runtimes"]["wisp"]);
+        assert_eq!(config["default-runtime"], "wisp");
+        let custom = settings(json!({"runtimes": {"wisp": {"path": "/existing"}}}));
+        assert_eq!(
+            merge(&custom).unwrap()["runtimes"]["wisp"],
+            json!({"path": "/existing"}),
+        );
+    }
+
+    #[test]
+    fn crun_is_opt_in_and_does_not_replace_user_aliases() {
+        let defaults = merge(&DaemonSettings::default()).unwrap();
+        assert_eq!(
+            defaults["runtimes"]["crun"],
+            json!({"path": "/usr/local/bin/crun"}),
+        );
+        assert!(!defaults.contains_key("default-runtime"));
+
+        let selected = settings(json!({
+            "default-runtime": "crun",
+            "runtimes": {"other": {"path": "/opt/other"}},
+        }));
+        let selected = merge(&selected).unwrap();
+        assert_eq!(selected["default-runtime"], "crun");
+        assert_eq!(selected["runtimes"]["crun"], defaults["runtimes"]["crun"]);
+        assert_eq!(selected["runtimes"]["other"]["path"], "/opt/other");
+        assert_eq!(selected["runtimes"]["wisp"], defaults["runtimes"]["wisp"]);
+
+        let custom = settings(json!({
+            "runtimes": {"crun": {"path": "/opt/site/crun"}},
+            "default-runtime": "runc",
+        }));
+        let actual = merge(&custom).unwrap();
+        assert_eq!(actual["runtimes"]["crun"]["path"], "/opt/site/crun");
+        assert_eq!(actual["default-runtime"], "runc");
+    }
+
+    #[test]
+    fn default_runtime_must_resolve_in_the_effective_config() {
+        for missing in ["missing-alias", "Wisp", ".shim", "/tmp/runtime.v2"] {
+            let bad = settings(json!({"default-runtime": missing}));
+            let problem = render(&bad).unwrap_err().to_string();
+            assert!(problem.contains("default-runtime"), "{problem}");
+            assert!(problem.contains(missing), "{problem}");
+            assert!(problem.contains("runc"), "{problem}");
+            assert!(classify(&DaemonSettings::default(), &bad).is_err());
+            assert!(classify(&bad, &DaemonSettings::default()).is_ok());
+        }
+        assert!(merge(&settings(json!({"default-runtime": 7}))).is_err());
+        for name in ["", "runc", "wisp", "other", "io.containerd.other.v2"] {
+            let user = settings(json!({
+                "default-runtime": name,
+                "runtimes": {"other": {"path": "/opt/other"}},
+            }));
+            assert_eq!(merge(&user).unwrap()["default-runtime"], name);
+        }
     }
 
     #[test]

@@ -3,7 +3,6 @@ import { StatusTone } from "../theme.slint";
 import { ColumnDef, ComposeOp, ComposeRow, DetailTab, EngineStatus, ListFilter, ListKey, ProcessPhase, ResourceFeed } from "../types.slint";
 import { ComposeCells } from "../components/compose-cells.slint";
 import { ComposeDownDialog } from "../components/compose-down-dialog.slint";
-import { ComposeRunDialog } from "../components/compose-run-dialog.slint";
 import { ComposeToolbar } from "../components/compose-toolbar.slint";
 import { DataTableRow } from "../components/data-table.slint";
 import { Icons } from "../components/icon.slint";
@@ -138,19 +137,6 @@ export component ComposePage inherits Rectangle {
         }
         cancelled => {
             root.confirm-down = false;
-        }
-    }
-    if ComposeState.run.visible: ComposeRunDialog {
-        run: ComposeState.run;
-        lines: ComposeState.run-lines;
-        cancel-run => {
-            ComposeState.cancel-run();
-        }
-        copy-output => {
-            ComposeState.copy-output();
-        }
-        closed => {
-            ComposeState.close-run();
         }
     }
 }

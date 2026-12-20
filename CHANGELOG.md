@@ -2,6 +2,27 @@
 
 Versions follow the rules in AGENTS.md (GH-294).
 
+## 0.3.1 (2026-12-20)
+
+### Fixes
+
+- keep Docker responsive through bind scans and WSL shutdown (#311, #312)
+- track Compose stops and show live engine resource usage (#313, #314)
+
+## 0.3.0 (2026-12-16)
+
+### Features
+
+- image, volume and network details as pages (#299, #300)
+- add the Wisp containerd task runtime (#306)
+- add an isolated WSL Fast profile with a resident Docker client (#310)
+
+### Fixes
+
+- blame an OOM kill on the engine limit only when it ran out (#308)
+- report the actual memory limit in OOM diagnostics (#308)
+- reject unregistered default runtime aliases before saving (#309)
+
 ## 0.2.0 (2026-12-14)
 
 ### Features

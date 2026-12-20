@@ -19,12 +19,18 @@ path = "src/main.rs"
 anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true
+base64 = "0.23"
 clap.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 serde.workspace = true
 serde_ignored.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
 wisp-agent-proto.workspace = true
@@ -42,7 +48,7 @@ wisp-icon.workspace = true
 wisp-icon.workspace = true
 tempfile.workspace = true
 wisp-doctor = { workspace = true, features = ["fixtures"] }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

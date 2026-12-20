@@ -36,6 +36,8 @@ pub enum Pin {
     Buildx,
     CredentialHelpers,
     Moby,
+    Crun,
+    Slirp4netns,
     Wix,
 }
 
@@ -64,6 +66,8 @@ pub struct Pins {
     pub buildx: String,
     pub credential_helpers: String,
     pub moby: String,
+    pub crun: String,
+    pub slirp4netns: String,
     pub wix: String,
 }
 
@@ -78,6 +82,8 @@ impl Pins {
             buildx: cli.buildx.version,
             credential_helpers: cli.credential_helpers.version,
             moby: distro.moby.version,
+            crun: distro.crun.version,
+            slirp4netns: distro.slirp4netns.version,
             wix: installer.wix.version,
         })
     }
@@ -89,6 +95,8 @@ impl Pins {
             Pin::Buildx => &self.buildx,
             Pin::CredentialHelpers => &self.credential_helpers,
             Pin::Moby => &self.moby,
+            Pin::Crun => &self.crun,
+            Pin::Slirp4netns => &self.slirp4netns,
             Pin::Wix => &self.wix,
         }
     }
@@ -102,6 +110,8 @@ impl Pin {
             Self::Buildx => "Docker Buildx",
             Self::CredentialHelpers => "docker-credential-helpers",
             Self::Moby => "the Moby static bundle",
+            Self::Crun => "the crun release",
+            Self::Slirp4netns => "the optional slirp4netns release",
             Self::Wix => "the WiX Toolset",
         }
     }
@@ -146,9 +156,27 @@ impl ThirdParty {
             let version = component.tag_version(pins);
             for text in &component.texts {
                 artifact(&text.url, &text.sha256).validate()?;
+                let matches_tag = match component.pin {
+                    Pin::Crun => text.url.starts_with(&format!(
+                        "https://raw.githubusercontent.com/containers/crun/{version}/",
+                    )),
+                    Pin::Slirp4netns => {
+                        text.url
+                            == format!(
+                                "https://raw.githubusercontent.com/rootless-containers/slirp4netns/v{version}/COPYING",
+                            )
+                            && component.source
+                                == format!(
+                                    "https://github.com/rootless-containers/slirp4netns/archive/refs/tags/v{version}.tar.gz",
+                                )
+                    }
+                    _ => {
+                        text.url.contains(&format!("/v{version}/"))
+                            || text.url.contains(&format!("-v{version}/"))
+                    }
+                };
                 ensure!(
-                    text.url.contains(&format!("/v{version}/"))
-                        || text.url.contains(&format!("-v{version}/")),
+                    matches_tag,
                     "{} is not pinned at {} {version}",
                     text.url,
                     component.name,
@@ -210,6 +238,8 @@ mod tests {
             Pin::Buildx,
             Pin::CredentialHelpers,
             Pin::Moby,
+            Pin::Crun,
+            Pin::Slirp4netns,
             Pin::Wix,
         ] {
             assert!(pinned.contains(&pin), "{pin:?} has no notice");
@@ -225,6 +255,28 @@ mod tests {
             ThirdParty::load(&root.join("installer").join("third-party.toml")).unwrap();
         let err = third_party.validate(&pins).unwrap_err().to_string();
         assert!(err.contains("Docker Compose 9.9.9"), "{err}");
+    }
+
+    #[test]
+    fn crun_notice_follows_its_independent_version() {
+        let root = workspace_root();
+        let mut pins = Pins::load(&root).unwrap();
+        let third_party =
+            ThirdParty::load(&root.join("installer").join("third-party.toml")).unwrap();
+        pins.crun = "9.9.9".to_owned();
+        let err = third_party.validate(&pins).unwrap_err().to_string();
+        assert!(err.contains("crun 9.9.9"), "{err}");
+    }
+
+    #[test]
+    fn egress_notice_follows_its_independent_version() {
+        let root = workspace_root();
+        let mut pins = Pins::load(&root).unwrap();
+        let third_party =
+            ThirdParty::load(&root.join("installer").join("third-party.toml")).unwrap();
+        pins.slirp4netns = "9.9.9".to_owned();
+        let err = third_party.validate(&pins).unwrap_err().to_string();
+        assert!(err.contains("slirp4netns 9.9.9"), "{err}");
     }
 
     #[test]

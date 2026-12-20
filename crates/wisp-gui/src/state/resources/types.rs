@@ -104,35 +104,33 @@ impl ComposeLabels {
 
 /// An action Wisp asked dockerd for and that has not shown in the container's state yet (GH-286).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transition {
-    Starting,
-    Stopping,
-    Restarting,
-    Pausing,
-    Resuming,
-    Removing,
+pub struct Transition {
+    pub generation: i32,
+    pub op: ContainerOp,
 }
 
 impl Transition {
-    pub fn of(op: ContainerOp) -> Self {
-        match op {
-            ContainerOp::Start => Self::Starting,
-            ContainerOp::Stop => Self::Stopping,
-            ContainerOp::Restart => Self::Restarting,
-            ContainerOp::Pause => Self::Pausing,
-            ContainerOp::Unpause => Self::Resuming,
-            ContainerOp::Remove { .. } => Self::Removing,
+    /// Docker may first unpause a container for Stop, or report Exited during
+    /// Restart. Keep the controls locked until the target state or the API reply.
+    pub fn reached(self, state: ContainerState) -> bool {
+        match self.op {
+            ContainerOp::Start | ContainerOp::Restart | ContainerOp::Unpause => {
+                state == ContainerState::Running
+            }
+            ContainerOp::Stop => matches!(state, ContainerState::Exited | ContainerState::Dead),
+            ContainerOp::Pause => state == ContainerState::Paused,
+            ContainerOp::Remove { .. } => false,
         }
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Starting => "Starting…",
-            Self::Stopping => "Stopping…",
-            Self::Restarting => "Restarting…",
-            Self::Pausing => "Pausing…",
-            Self::Resuming => "Resuming…",
-            Self::Removing => "Removing…",
+        match self.op {
+            ContainerOp::Start => "Starting…",
+            ContainerOp::Stop => "Stopping…",
+            ContainerOp::Restart => "Restarting…",
+            ContainerOp::Pause => "Pausing…",
+            ContainerOp::Unpause => "Resuming…",
+            ContainerOp::Remove { .. } => "Removing…",
         }
     }
 }
@@ -310,7 +308,8 @@ pub enum Change {
     /// Marks or clears the containers of an action Wisp asked for (GH-286).
     Transition {
         ids: Vec<String>,
-        transition: Option<Transition>,
+        generation: i32,
+        op: Option<ContainerOp>,
     },
     Containers {
         scope: Scope,

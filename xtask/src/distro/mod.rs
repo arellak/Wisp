@@ -1,13 +1,18 @@
 mod agent;
+mod fast_disk;
+mod fast_nft;
 mod manifest;
 mod normalize;
 mod stage;
 pub mod versions;
 mod wsl_builder;
 
+pub(crate) use agent::check_fast_nft;
 pub(crate) use agent::check_static as check_agent;
 #[cfg(test)]
 pub(crate) use agent::tests::agent_fixture;
+#[cfg(test)]
+pub(crate) use agent::tests::fast_nft_fixture;
 
 use std::{
     fmt, fs,
@@ -27,6 +32,7 @@ use stage::Inputs;
 use versions::Versions;
 
 const MAX_TARBALL_BYTES: u64 = 120 * 1000 * 1000;
+const RUNTIME_BIN: &str = "containerd-shim-wisp-v2";
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -35,12 +41,21 @@ pub struct BuildDistroArgs {
     /// Release architecture. ARM64 outputs default to dist/arm64.
     #[arg(long, value_enum, default_value = "x64")]
     arch: crate::arch::Arch,
-    /// Use a prebuilt static musl wisp-agent for the selected architecture
+    /// Use a prebuilt static musl wisp-agent and the containerd-shim-wisp-v2 next to it
     #[arg(long, value_name = "PATH")]
     agent: Option<PathBuf>,
     /// Output directory [default: <workspace>/dist]
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
+    /// Optimize the guest agent and shim for speed and place the bundle in dist/fast
+    #[arg(long)]
+    fast_profile: bool,
+    /// Also build an ext4 Fast Commit VHDX for the offline x64 Fast profile
+    #[arg(long, requires = "fast_profile", conflicts_with = "fast_egress")]
+    fast_disk: bool,
+    /// Use the fast build with a userspace network helper in dist/fast-egress
+    #[arg(long)]
+    fast_egress: bool,
     /// Fail unless the file list and hashes match the previous build's manifest in the output directory
     #[arg(long)]
     verify_reproducible: bool,
@@ -55,6 +70,9 @@ pub fn default_tarball(arch: crate::arch::Arch) -> anyhow::Result<PathBuf> {
 }
 
 pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
+    if args.fast_disk && args.arch != crate::arch::Arch::X64 {
+        bail!("--fast-disk requires --arch x64");
+    }
     ctrlc::set_handler(|| {
         if !INTERRUPTED.swap(true, Ordering::SeqCst) {
             eprintln!("\ninterrupted, cleaning up the build distro");
@@ -68,21 +86,43 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
     let version = &versions.distro.version;
     let out_dir = match args.out {
         Some(dir) => std::path::absolute(dir)?,
+        None if args.fast_egress => args.arch.dir(root.join("dist")).join("fast-egress"),
+        None if args.fast_profile => args.arch.dir(root.join("dist")).join("fast"),
         None => args.arch.dir(root.join("dist")),
     };
     let cache = args.arch.dir(root.join(".cache"));
     println!(
-        "wisp distro {version}: Alpine {}, Moby {}",
-        versions.alpine.version, versions.moby.version,
+        "wisp distro {version}: Alpine {}, Moby {}, crun {}",
+        versions.alpine.version, versions.moby.version, versions.crun.version,
     );
     warn_about_stale_build_distros();
 
     step("fetch pinned inputs");
     let downloads = cache.join("downloads");
+    let stem = format!("wisp-distro-{version}");
+    let disk = args
+        .fast_disk
+        .then(|| fast_disk::Builder::prepare(&downloads.join("fast-disk"), &out_dir, &stem))
+        .transpose()?;
     let minirootfs = fetch(&versions.alpine.minirootfs, &downloads)?;
     check_interrupted()?;
     let moby_bundle = fetch(&versions.moby.bundle, &downloads)?;
     check_interrupted()?;
+    let crun = fetch(&versions.crun.binary, &downloads)?;
+    agent::check_static(args.arch, &fs::read(&crun)?)
+        .with_context(|| format!("{} cannot be used", crun.display()))?;
+    check_interrupted()?;
+    let slirp4netns = if args.fast_egress {
+        let version = &versions.slirp4netns.version;
+        step(&format!("fetch slirp4netns {version}"));
+        let binary = fetch(&versions.slirp4netns.binary, &downloads)?;
+        agent::check_static(args.arch, &fs::read(&binary)?)
+            .with_context(|| format!("{} cannot be used", binary.display()))?;
+        check_interrupted()?;
+        Some(binary)
+    } else {
+        None
+    };
 
     let agent = match args.agent {
         Some(path) => {
@@ -95,36 +135,55 @@ pub fn run(args: BuildDistroArgs) -> anyhow::Result<()> {
             path
         }
         None => {
-            step("cross-build wisp-agent");
-            agent::cross_build(args.arch)?
+            step("cross-build wisp-agent and containerd-shim-wisp-v2");
+            agent::cross_build(args.arch, args.fast_profile || args.fast_egress)?
         }
     };
+    let runtime = agent.with_file_name(RUNTIME_BIN);
+    let binary = fs::read(&runtime)
+        .with_context(|| format!("cannot read Wisp runtime {}", runtime.display()))?;
+    agent::check_static(args.arch, &binary)
+        .with_context(|| format!("{} cannot be used", runtime.display()))?;
     check_interrupted()?;
+    let fast_nft = if args.fast_profile && !args.fast_egress && args.arch == crate::arch::Arch::X64
+    {
+        step("build the offline Fast nftables helper against the guest's musl");
+        Some(fast_nft::build(&minirootfs, &cache)?)
+    } else {
+        None
+    };
     let inputs = Inputs {
         minirootfs,
         moby_bundle,
+        crun,
+        slirp4netns,
+        fast_nft,
         agent,
+        runtime,
     };
 
     fs::create_dir_all(&out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
-    let stem = format!("wisp-distro-{version}");
     let tarball = Output::new(&out_dir, &stem, "tar.gz");
     let manifest = Output::new(&out_dir, &stem, "manifest.txt");
     tarball.discard_new();
     manifest.discard_new();
 
-    let name = format!("wisp-build-{}", wsl::random_suffix());
+    let name = format!("wisp-test-build-{}", wsl::random_suffix());
     let work = cache.join("build").join(&name);
-    let built = wsl_builder::build(&name, &work, &versions, &inputs, &tarball.new);
+    let built =
+        wsl_builder::build(&name, &work, &versions, &inputs, &tarball.new).and_then(|guest| {
+            // Only a disk build needs the disposable guest after normalization.
+            let disk = disk.map(|builder| (builder, guest));
+            finish(&tarball, &manifest, args.verify_reproducible, disk)
+        });
     if work.exists() {
         fs::remove_dir_all(&work).ok();
     }
-    if let Err(err) = built {
+    if built.is_err() {
         tarball.discard_new();
-        return Err(err);
+        manifest.discard_new();
     }
-
-    finish(&tarball, &manifest, args.verify_reproducible)
+    built
 }
 
 struct Output {
@@ -227,6 +286,7 @@ fn finish(
     tarball: &Output,
     manifest_out: &Output,
     verify_reproducible: bool,
+    disk: Option<(fast_disk::Builder, wsl::TempDistro)>,
 ) -> anyhow::Result<()> {
     step("write manifest");
     let manifest = Manifest::from_tarball(&tarball.new)?;
@@ -282,10 +342,17 @@ fn finish(
     let verdict = judge(size, comparison, verify_reproducible);
     match verdict {
         Verdict::Publish | Verdict::PublishThenFail(_) => {
+            let image = disk
+                .map(|(builder, guest)| builder.build(guest.name(), &tarball.new, &sha256))
+                .transpose()?;
+            check_interrupted()?;
             tarball.publish()?;
             manifest_out.publish()?;
             println!("tarball   {}", tarball.path.display());
             println!("manifest  {}", manifest_out.path.display());
+            if let Some(image) = image {
+                image.publish()?;
+            }
         }
         Verdict::Reject(_) => {
             tarball.reject()?;
@@ -309,7 +376,7 @@ fn warn_about_stale_build_distros() {
     };
     let stale: Vec<String> = names
         .into_iter()
-        .filter(|name| name.starts_with("wisp-build-"))
+        .filter(|name| name.starts_with("wisp-test-build-"))
         .collect();
     if !stale.is_empty() {
         eprintln!(
@@ -334,6 +401,23 @@ fn check_interrupted() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_disk_requires_the_offline_fast_profile() {
+        use clap::Parser;
+        let parse = |args: &[&str]| {
+            crate::Cli::try_parse_from(
+                ["xtask", "build-distro"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--fast-disk"]).is_err());
+        assert!(parse(&["--fast-profile", "--fast-egress", "--fast-disk"]).is_err());
+        assert!(parse(&["--fast-profile", "--fast-disk"]).is_ok());
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--fast-egress"]).is_ok());
+    }
 
     const SMALL: u64 = 60 * 1000 * 1000;
 

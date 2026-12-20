@@ -43,5 +43,13 @@
   "registry-mirrors": [
     "https://mirror.example"
   ],
+  "runtimes": {
+    "crun": {
+      "path": "/usr/local/bin/crun"
+    },
+    "wisp": {
+      "runtimeType": "io.containerd.wisp.v2"
+    }
+  },
   "storage-driver": "overlay2"
 }

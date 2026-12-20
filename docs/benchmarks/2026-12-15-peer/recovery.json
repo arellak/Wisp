@@ -1,0 +1,51 @@
+{
+  "interruption": {
+    "task_inflight": true,
+    "error_observed": true,
+    "automatic_recovery": true,
+    "service_id_retained": true,
+    "volume_verified": true,
+    "stale_denied": true,
+    "recovery_verified": true
+  },
+  "upgrade": {
+    "old_guest": "PAYLOAD_SHA256=dcdc55433918360029c9a3e967b54e53f8d1c5fc9b99e3350799595399da86da",
+    "new_guest": "PAYLOAD_SHA256=b9b4fe3fa0210ab29baabe5f8b9c5e09513e442730a3a74b825e2723630e8f92",
+    "same_distro": true,
+    "same_image": true,
+    "same_service": true,
+    "volume_verified": true,
+    "stale_denied": true,
+    "verified_both_peers": true
+  },
+  "parallel-overlap-100": {
+    "commands": 400,
+    "groups": 100,
+    "isolated": true,
+    "binary": true,
+    "no_early_close": true,
+    "verified": true
+  },
+  "parallel-overlap-600": {
+    "commands": 2400,
+    "groups": 600,
+    "isolated": true,
+    "binary": true,
+    "no_early_close": true,
+    "verified": true
+  },
+  "parallel-release-600": {
+    "commands": 2400,
+    "groups": 600,
+    "isolated": true,
+    "binary": true,
+    "no_early_close": true,
+    "verified": true
+  },
+  "bulk": {
+    "successes": 32,
+    "bytes": 1048580,
+    "sha256": "6b42b98a96914d7cabbb06464806ce7276a975a023ad9f8a9079ea486f2f171f",
+    "refused_after_removal": true
+  }
+}

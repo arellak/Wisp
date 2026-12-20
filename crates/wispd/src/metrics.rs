@@ -10,7 +10,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tokio::{
+    sync::watch::error::RecvError,
+    time::{Instant, MissedTickBehavior, interval, timeout},
+};
 use tracing::{debug, info, trace, warn};
 use wisp_agent_proto::{
     CgroupMemory, CgroupMetrics, METRICS_VERSION, Metrics, Reply as AgentReply, Request,
@@ -35,6 +38,8 @@ pub const DISK_EVERY: u32 = 15;
 /// Five minutes at one sample per tick.
 pub const HISTORY_LEN: usize = 150;
 const AGENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Disk data is optional. The full disk report's timeout is much longer than a tick.
+const DISK_BUDGET: Duration = Duration::from_millis(500);
 
 pub type SampleFuture<'a> = Pin<Box<dyn Future<Output = Option<DiskReport>> + Send + 'a>>;
 
@@ -192,6 +197,13 @@ struct Rates {
     containers: ContainerRates,
 }
 
+impl Rates {
+    fn clear_engine(&mut self) {
+        self.engine = CpuRate::default();
+        self.containers.clear();
+    }
+}
+
 pub struct MetricsMonitor<H, P> {
     engine: Arc<H>,
     events: EventBus,
@@ -227,23 +239,47 @@ impl<H: EngineHost, P: HostProbe> MetricsMonitor<H, P> {
                 subscribers = self.events.subscribers(Topic::Metrics),
                 "metrics collection started",
             );
-            self.collect().await;
+            if self.collect().await.is_err() {
+                return;
+            }
             self.rates = Rates::default();
             info!("metrics collection stopped: no subscriber left");
         }
     }
 
-    async fn collect(&mut self) {
+    async fn collect(&mut self) -> Result<(), RecvError> {
+        let mut states = self.engine.subscribe();
         let mut ticker = interval(TICK);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut tick = 0u32;
         loop {
-            ticker.tick().await;
-            if self.events.subscribers(Topic::Metrics) == 0 {
-                return;
+            // Discard in-flight guest and disk data on a transition, even if a quick
+            // restart is observed as Running again. Host counters remain continuous.
+            let next = tokio::select! {
+                biased;
+                changed = states.changed() => {
+                    changed?;
+                    self.rates.clear_engine();
+                    tick = 0;
+                    continue;
+                }
+                next = async {
+                    ticker.tick().await;
+                    if self.events.subscribers(Topic::Metrics) == 0 {
+                        return None;
+                    }
+                    let started = Instant::now();
+                    let sample = self.sample(tick.is_multiple_of(DISK_EVERY)).await;
+                    Some((started, sample))
+                } => next,
+            };
+            let Some((started, sample)) = next else {
+                return Ok(());
+            };
+            // A transition can also occur while polling the final ready future.
+            if states.has_changed()? {
+                continue;
             }
-            let started = Instant::now();
-            let sample = self.sample(tick.is_multiple_of(DISK_EVERY)).await;
             tick = tick.wrapping_add(1);
             trace!(
                 containers = sample.containers.len(),
@@ -263,7 +299,9 @@ impl<H: EngineHost, P: HostProbe> MetricsMonitor<H, P> {
             host: self.host_usage(),
             ..MetricsSample::default()
         };
-        match self.agent_metrics().await {
+        let (metrics, disk) = tokio::join!(self.agent_metrics(), self.disk_sample(with_disk));
+        sample.disk = disk;
+        match metrics {
             Some(metrics) => {
                 let engine_cpu = self.rates.engine.update_from(
                     metrics.engine.cgroup_id,
@@ -296,15 +334,23 @@ impl<H: EngineHost, P: HostProbe> MetricsMonitor<H, P> {
                     })
                     .collect();
             }
-            None => {
-                self.rates.engine = CpuRate::default();
-                self.rates.containers.clear();
-            }
-        }
-        if with_disk && let Some(disk) = &self.disk {
-            sample.disk = disk.sample().await;
+            None => self.rates.clear_engine(),
         }
         sample
+    }
+
+    async fn disk_sample(&self, with_disk: bool) -> Option<DiskReport> {
+        if !with_disk {
+            return None;
+        }
+        let disk = self.disk.as_ref()?;
+        match timeout(DISK_BUDGET, disk.sample()).await {
+            Ok(report) => report,
+            Err(_) => {
+                debug!("skipping a slow disk sample");
+                None
+            }
+        }
     }
 
     fn host_usage(&mut self) -> HostUsage {
@@ -659,6 +705,84 @@ mod tests {
     }
 
     const V1_2: Option<ProtocolVersion> = Some(ProtocolVersion { major: 1, minor: 2 });
+
+    #[derive(Default)]
+    struct SlowDisk(AtomicUsize);
+
+    impl DiskSampler for SlowDisk {
+        fn sample(&self) -> SampleFuture<'_> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_disk_does_not_hold_up_cpu_and_memory() {
+        let engine = FakeEngine::new(V1_2);
+        let events = EventBus::new();
+        let disk = Arc::new(SlowDisk::default());
+        let mut subscriber = events.subscribe(Topic::Metrics);
+        let monitor = tokio::spawn(
+            MetricsMonitor::new(engine, events, Arc::default(), FakeHost::default())
+                .with_disk(disk.clone())
+                .run(),
+        );
+        let started = Instant::now();
+        for expected_cpu in [None, Some(50.0)] {
+            let event = timeout(TICK, subscriber.recv()).await.unwrap().unwrap();
+            let Event::Metrics(sample) = event else {
+                panic!("a metrics event");
+            };
+            assert!(sample.disk.is_none());
+            assert_eq!(sample.engine.unwrap().cpu_percent, expected_cpu);
+        }
+        assert!(started.elapsed() < TICK + Duration::from_millis(100));
+        assert_eq!(disk.0.load(Ordering::SeqCst), 1, "no retry on every tick");
+        monitor.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_between_ticks_resets_engine_and_container_rates() {
+        let engine = FakeEngine::new(V1_2);
+        let events = EventBus::new();
+        let mut subscriber = events.subscribe(Topic::Metrics);
+        let monitor = tokio::spawn(
+            MetricsMonitor::new(engine.clone(), events, Arc::default(), FakeHost::default()).run(),
+        );
+        subscriber.recv().await.unwrap();
+        engine.stop().await.unwrap();
+        engine.start().await.unwrap();
+        let Event::Metrics(restarted) = subscriber.recv().await.unwrap() else {
+            panic!("a metrics event");
+        };
+        assert_eq!(restarted.engine.unwrap().cpu_percent, None);
+        assert_eq!(restarted.containers[0].cpu_percent, None);
+        assert_eq!(restarted.host.wispd.unwrap().cpu_percent, Some(1.0));
+        monitor.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_a_disk_read_discards_the_in_flight_engine_reading() {
+        let engine = FakeEngine::new(V1_2);
+        let events = EventBus::new();
+        let mut subscriber = events.subscribe(Topic::Metrics);
+        let monitor = tokio::spawn(
+            MetricsMonitor::new(engine.clone(), events, Arc::default(), FakeHost::default())
+                .with_disk(Arc::new(SlowDisk::default()))
+                .run(),
+        );
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(engine.requests(), 1);
+        engine.stop().await.unwrap();
+        let event = timeout(TICK * 2, subscriber.recv()).await.unwrap().unwrap();
+        let Event::Metrics(sample) = event else {
+            panic!("a metrics event");
+        };
+        assert!(sample.engine.is_none() && sample.vm.is_none());
+        assert!(sample.containers.is_empty());
+        assert!(sample.host.wispd.is_some());
+        monitor.abort();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn samples_only_while_someone_subscribes() {

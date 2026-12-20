@@ -52,7 +52,7 @@ Every control message is a JSON object with a `type`.
 | `request` | `id` (u64), `request` |
 
 ```json
-{"type":"config","protocol_version":{"major":1,"minor":4},"token":"5f…","vsock_port":1342177280,
+{"type":"config","protocol_version":{"major":1,"minor":6},"token":"5f…","vsock_port":1342177280,
  "engine":{"daemon":{"registry-mirrors":["https://mirror.example"]},
            "limits":{"memory_max":2147483648,"swap_max":0}}}
 ```
@@ -67,6 +67,7 @@ Every control message is a JSON object with a `type`.
 | name | params | reply |
 |---|---|---|
 | `health` | – | `health` |
+| `fast_task` | [Task request](fast.md#task-protocol) | `fast_task` with `code`, `stdout` and `stderr` (isolated WSL profile only, since 1.5, `run_peer` since 1.6) |
 | `stats` | – | `stats` |
 | `metrics` | – | `metrics`: `/wisp`, every container cgroup and the VM, see below (since 1.2) |
 | `reclaim` | `"light"` or `"full"` | `reclaim` |
@@ -77,6 +78,10 @@ Every control message is a JSON object with a `type`.
 | `watch_mounts` | `{"sources": [guest paths]}` | `mounts`: `{"pinned": u32, "truncated": bool}` (since 1.4, see [file events](#file-events)) |
 | `file_events` | `{"paths": [guest paths]}` | `file_events`: `{"touched", "skipped", "failed", "pinned"}` (since 1.4) |
 | `shutdown` | `{"timeout_ms": u64}` | `ok`, then `exiting` |
+
+The `fast_task` actions `run` and `run_prepared` remain offline. The separate `run_peer` action requires all six fields in [the IPC example](ipc.md#methods). It uses the same canonical image ID and command bounds. `prepared` selects a cache-only lookup when true. `port` is a TCP port from 1 to 65535. `bridge` selects the private bridge and `fresh` requests a newly created network. All three switches are booleans. Unknown fields are rejected.
+
+Each peer job gets its own network and `WISP_PEER=192.0.2.1:PORT`. The only destination is the same port on `127.0.0.1` inside the Fast engine's private network namespace. The request grants no access to the shared VM network, Windows loopback or other task networks.
 
 ### agent → wispd
 
@@ -98,7 +103,7 @@ Every control message is a JSON object with a `type`.
 
 - Component states: `not_started`, `starting`, `running`, `restarting` (waiting for the backoff), `failed` (more than 5 crashes in 60 s), `stopping`, `stopped`. A `health` event is sent on every change.
 - Errors: `{"code": …, "message": …, "issue": n}` with codes `invalid_argument`, `not_ready`, `not_implemented` (`issue` names the issue that implements it), `unsupported`, `io`, `protocol`, `internal`.
-- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.4. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1. Likewise, wispd sends `watch_mounts` and `file_events` only to an agent that reports 1.4.
+- Peers are compatible when the major `protocol_version` is equal. The agent answers a `config` with another major with `start_failed` (`protocol`). The current version is 1.6. A minor version adds features that the newer side uses only when the peer's `hello` or `config` announces them: since 1.1 the agent answers a probe with a proof of the token ([vsock data connections](#vsock-data-connections)), and wispd does not probe an agent that reports 1.0. Since 1.2 the agent answers `metrics`; an older agent ignores unknown requests without an answer, so wispd does not send it to an agent that reports 1.1. Likewise, wispd sends `watch_mounts` and `file_events` only to an agent that reports at least 1.4. The `fast_task` request requires 1.5 or later at each end and the dedicated [fast profile](fast.md). For `run_peer`, wispd requires 1.6 or later in `hello` and the agent requires 1.6 or later in `config`.
 - Closing the agent's stdin (EOF on the carrier) acts like `shutdown` with the default timeout of 30 s. So do SIGTERM and SIGINT.
 
 ## vsock control channel
@@ -156,9 +161,9 @@ On `config`:
 
 ### File events
 
-WSL's drive mount delivers no inotify event for changes made on Windows, and without a metadata cache it builds a new inode for a directory whenever its dentry was dropped, so a watch on a subdirectory misses even changes made in the VM ([research](research/bind-mounts.md)). Both requests run in a task of their own, one at a time in the order they arrived; the answer can come after later requests' answers.
+WSL's drive mount delivers no inotify event for changes made on Windows, and without a metadata cache it builds a new inode for a directory whenever its dentry was dropped, so a watch on a subdirectory misses even changes made in the VM ([research](research/bind-mounts.md)). A single worker handles both request types in arrival order, independently of other traffic. A replacement registration cancels obsolete walks and changes. Superseded work and requests that exceed the bounded queue receive `not_ready`. A reserved slot lets an empty watch set release directories under pressure.
 
-- `watch_mounts` replaces the set of bind sources. Sources must be absolute paths without `.`, `..` or empty components; others are ignored. For each new source the agent opens every directory with `openat2(O_PATH | O_DIRECTORY | O_NOFOLLOW, RESOLVE_NO_SYMLINKS)` and keeps it open, so each directory keeps one inode that later watches and touches share. It skips `node_modules` and `.git` and stops at 20,000 directories in total (`truncated`). Directories no source covers any more are closed; an empty list closes all.
+- `watch_mounts` replaces the set of bind sources. Sources must be absolute paths without `.`, `..` or empty components. The agent holds directories with `openat2(O_PATH | O_DIRECTORY | O_NOFOLLOW, RESOLVE_NO_SYMLINKS)` so later watches and touches share the same inode. It pins the source roots first, then walks breadth first, skipping `node_modules` and `.git`. If a root has too many immediate children to fit, the agent visits the other trees first and uses the remaining budget for shallow pins without scanning those children. It reports `truncated` when a level cannot fit, it hits the 20,000 directory cap or it encounters descriptor pressure. The upper quarter of the soft descriptor limit, or 128 descriptors if greater, stays out of the pin budget. The agent closes directories no source covers and releases all pins on an empty list.
 - `file_events` first opens any directory among the paths that is not open yet, with its subdirectories, then sets each path's mode to its current mode through an `O_PATH` descriptor (`chmod` on `/proc/self/fd/<n>`), which raises `IN_ATTRIB` without changing content or times. Symlinks and special files are skipped, so are paths outside the sources or under `node_modules` or `.git`. A path that no longer exists releases the directories under it.
 
 `metrics` reads, in one pass on the control loop, `memory.current`, `memory.max`, `memory.stat`, `cpu.stat`, `io.stat` and `pids.current` of `/wisp` and of each `/wisp/containers/<64 hex digits>` cgroup, the container's `Name` from `/var/lib/docker/containers/<id>/config.v2.json` (re-read only when the file's mtime changes), the interfaces except `lo` in `/proc/<pid>/net/dev` of the container's first process (none when it shares the agent's network namespace), and `MemTotal`, `MemAvailable`, `/proc/loadavg` and `/sys/devices/system/cpu/online`. `at_usec` is the agent's monotonic clock, so wispd computes CPU rates without the carrier's latency. `cgroup_id` is the inode of the cgroup's directory: a restarted container has a new cgroup and so a new id, which tells wispd not to compute a rate across the restart; wispd ignores it when it is missing. A container that exits while it is read is left out.

@@ -184,7 +184,13 @@ pub async fn watch_into(
     let mut disks = Screen::default();
     while let Some(sample) = stats::next_sample(&mut samples).await {
         let report = read_without_usage(&client).await;
-        show(render_watch(&report, &sample, disks.disk(&sample), painter));
+        let disk = if report.engine == Some(EngineState::Running) || sample.engine.is_none() {
+            disks.disk(&sample)
+        } else {
+            disks = Screen::default();
+            None
+        };
+        show(render_watch(&report, &sample, disk, painter));
     }
     Err(ClientError::Disconnected.into())
 }
@@ -201,7 +207,16 @@ pub fn render_watch(
     };
     let mut out = render(&report, painter);
     let mut table = Table::default();
-    stats::summary_rows(&mut table, sample, disk, painter);
+    if report.engine != Some(EngineState::Running) && sample.engine.is_some() {
+        // The state request is newer than the metrics event.
+        let host_only = MetricsSample {
+            host: sample.host,
+            ..MetricsSample::default()
+        };
+        stats::summary_rows(&mut table, &host_only, None, painter);
+    } else {
+        stats::summary_rows(&mut table, sample, disk, painter);
+    }
     out.push('\n');
     out.push_str(&painter.paint(Tone::Bold, "Resource use"));
     out.push('\n');
@@ -342,6 +357,10 @@ fn usage_line(usage: &EngineStats, painter: Painter) -> String {
         Some(max) => format!("{} of {}", ByteSize(usage.memory_current), ByteSize(max)),
         None => format!("{} (no limit)", ByteSize(usage.memory_current)),
     };
+    text.push_str(&format!(
+        ", incl. {} file pages",
+        ByteSize(usage.memory_file).approx(),
+    ));
     if usage.oom_kills > 0 {
         let kills = match usage.oom_kills {
             1 => "1 process killed".to_owned(),
@@ -423,7 +442,7 @@ mod tests {
             "wispd      running (version 0.1.0, protocol 1.0)\n\
              engine     running\n\
              docker     29.1.3, containerd v2.2.1\n\
-             memory     300MiB of 4GiB\n\
+             memory     300MiB of 4GiB, incl. 100MiB file pages\n\
              CPU time   1.50s used, 0.00s throttled\n\
              transport  stdio (configured auto)\n\
              resources  memory max 4GiB, 2 CPUs, reclaim gentle\n\
@@ -500,7 +519,10 @@ mod tests {
         report.settings = Some(SettingsSummary::from_config(&Config::default()));
         let text = render(&report, Painter::plain());
         assert!(
-            text.contains("memory     300MiB (no limit), 2 processes killed out of memory\n"),
+            text.contains(
+                "memory     300MiB (no limit), incl. 100MiB file pages, \
+                 2 processes killed out of memory\n",
+            ),
             "{text}",
         );
         assert!(
@@ -539,10 +561,25 @@ mod tests {
         assert!(
             text.ends_with(
                 "wisp       0.1.0\n\nResource use\nwispd   20MiB memory, 0.50% CPU\n\
-                 engine  not running\n",
+                 engine  metrics unavailable\n",
             ),
             "{text}",
         );
+    }
+
+    #[test]
+    fn watch_hides_a_late_engine_sample_after_a_stop() {
+        let mut report = running();
+        report.engine = Some(EngineState::Stopped);
+        let sample = MetricsSample {
+            engine: Some(wisp_core::metrics::EngineUsage {
+                cpu_percent: Some(12.5),
+                ..wisp_core::metrics::EngineUsage::default()
+            }),
+            ..MetricsSample::default()
+        };
+        let text = render_watch(&report, &sample, None, Painter::plain());
+        assert!(!text.contains("12.50% CPU"), "{text}");
     }
 
     #[test]

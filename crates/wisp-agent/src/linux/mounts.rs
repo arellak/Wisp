@@ -7,9 +7,31 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
+use rustix::process::{Resource, getrlimit};
+
 use crate::mounts::{PinFs, Touched};
 
-pub struct DriveFs;
+pub struct DriveFs {
+    ceiling: usize,
+}
+
+// GH-311: The agent also owns both sockets of each relayed Docker connection.
+// Check the allocated descriptor, not just the number of pins. Other users
+// of the descriptor table can already occupy much of a small inherited limit.
+fn pin_ceiling(soft: Option<u64>) -> usize {
+    let limit = soft
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(usize::MAX);
+    limit.saturating_sub((limit / 4).max(128))
+}
+
+impl DriveFs {
+    pub fn new() -> Self {
+        Self {
+            ceiling: pin_ceiling(getrlimit(Resource::Nofile).current),
+        }
+    }
+}
 
 fn open_path(path: &str, directory: bool) -> io::Result<OwnedFd> {
     let path = CString::new(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -54,20 +76,48 @@ impl PinFs for DriveFs {
     type Handle = OwnedFd;
 
     fn pin(&self, dir: &str) -> io::Result<OwnedFd> {
-        open_path(dir, true)
+        let fd = open_path(dir, true)?;
+        if usize::try_from(fd.as_raw_fd()).unwrap_or(usize::MAX) >= self.ceiling {
+            return Err(io::Error::from_raw_os_error(libc::EMFILE));
+        }
+        Ok(fd)
     }
 
-    fn subdirs(&self, dir: &str) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for entry in fs::read_dir(dir)? {
+    fn exhausted(&self, error: &io::Error) -> bool {
+        matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+    }
+
+    fn pin_budget(&self) -> usize {
+        self.ceiling.min(crate::mounts::MAX_PINNED)
+    }
+
+    fn subdirs(
+        &self,
+        _: &str,
+        handle: &OwnedFd,
+        cancelled: &dyn Fn() -> bool,
+        visit: &mut dyn FnMut(&str) -> bool,
+    ) -> io::Result<()> {
+        // Avoid resolving a long 9P path a second time and enumerating a
+        // replacement if the directory was moved while it was being pinned.
+        for entry in fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()))? {
+            if cancelled() {
+                break;
+            }
             let entry = entry?;
-            if entry.file_type().is_ok_and(|t| t.is_dir())
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) if self.exhausted(&e) => return Err(e),
+                Err(_) => continue,
+            };
+            if kind.is_dir()
                 && let Some(name) = entry.file_name().to_str()
+                && !visit(name)
             {
-                names.push(name.to_owned());
+                break;
             }
         }
-        Ok(names)
+        Ok(())
     }
 
     fn touch(&self, path: &str) -> io::Result<Touched> {
@@ -86,5 +136,43 @@ impl PinFs for DriveFs {
             return Err(io::Error::last_os_error());
         }
         Ok(kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limited_agent_keeps_descriptors_for_the_relay_and_stats() {
+        assert_eq!(pin_ceiling(Some(10_240)), 7_680);
+        assert_eq!(pin_ceiling(Some(256)), 128);
+        assert_eq!(pin_ceiling(Some(64)), 0);
+        assert!(pin_ceiling(None) > crate::mounts::MAX_PINNED);
+        let fs = DriveFs { ceiling: 0 };
+        assert!(fs.exhausted(&fs.pin("/tmp").unwrap_err()));
+        for error in [libc::EMFILE, libc::ENFILE] {
+            assert!(fs.exhausted(&io::Error::from_raw_os_error(error)));
+        }
+        assert!(!fs.exhausted(&io::ErrorKind::NotFound.into()));
+    }
+
+    #[test]
+    fn enumeration_uses_the_same_directory_that_was_pinned() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        fs::create_dir_all(src.join("original")).unwrap();
+        let fs = DriveFs::new();
+        let path = src.to_str().unwrap();
+        let fd = fs.pin(path).unwrap();
+        fs::rename(&src, temp.path().join("moved")).unwrap();
+        fs::create_dir_all(src.join("replacement")).unwrap();
+        let mut entries = Vec::new();
+        fs.subdirs(path, &fd, &|| false, &mut |name| {
+            entries.push(name.to_owned());
+            true
+        })
+        .unwrap();
+        assert_eq!(entries, ["original"]);
     }
 }

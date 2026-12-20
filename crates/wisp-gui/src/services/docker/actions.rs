@@ -1,8 +1,8 @@
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{cell::Cell, collections::HashSet, future::Future, pin::Pin, time::Duration};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
-    sync::{mpsc::UnboundedReceiver, oneshot, watch},
+    sync::{Semaphore, oneshot, watch},
     time::Instant,
 };
 use tracing::{info, warn};
@@ -16,7 +16,7 @@ use super::{
     objects::{DockerObjects, NetworkDetail, VolumeDetail},
 };
 use crate::{
-    services::{SettingsRequest, Sink, Update, compose::ComposeCommand},
+    services::{SettingsRequest, Sink, Update, compose::ComposeCommand, engine_queue},
     state::{
         pull::{PullFailure, PullPhase, PullProgress, PullView},
         resources::format::{short_id, size},
@@ -32,6 +32,7 @@ pub struct Target {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Containers {
+        generation: i32,
         op: ContainerOp,
         targets: Vec<Target>,
     },
@@ -81,14 +82,17 @@ pub enum ActionUpdate {
     VolumeDetail(String, Result<VolumeDetail, String>),
     NetworkDetail(String, Result<NetworkDetail, String>),
     /// The container request for these IDs has ended, whatever its outcome (GH-286).
-    ContainersSettled(Vec<String>),
+    ContainersSettled {
+        generation: i32,
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ActionOptions {
     /// Pull progress reaches the UI at most this often.
     pub pull_frame: Duration,
-    /// Container actions of one bulk request run this many at a time.
+    /// Maximum concurrent container actions across dashboard, list and detail requests.
     pub parallel: usize,
     /// How long a pull waits for the engine it started.
     pub engine_start: Duration,
@@ -153,7 +157,7 @@ fn publish_pull(sink: &Sink, reference: &str, phase: PullPhase) {
 pub async fn run(
     api: impl DockerControl + DockerObjects,
     options: ActionOptions,
-    mut requests: UnboundedReceiver<Request>,
+    mut requests: engine_queue::Receiver<Request>,
     mut running: watch::Receiver<bool>,
     sink: Sink,
     hooks: Hooks,
@@ -161,6 +165,7 @@ pub async fn run(
     let api = &api;
     let sink = &sink;
     let after_prune = &hooks.after_prune;
+    let slots = Semaphore::new(options.parallel.max(1));
     let mut tasks: FuturesUnordered<Task<'_>> = FuturesUnordered::new();
     let mut cancel_pull: Option<oneshot::Sender<()>> = None;
     let mut pending: Option<PendingPull> = None;
@@ -168,9 +173,18 @@ pub async fn run(
     loop {
         tokio::select! {
             request = requests.recv() => {
-                let Some(request) = request else {
+                let Some(queued) = request else {
                     return;
                 };
+                if matches!(&queued.command, Request::Containers { .. }) && queued.stale() {
+                    settle_unsent(queued.command, sink);
+                    sink(Update::Action(ActionUpdate::Failed {
+                        title: "Container action cancelled".to_owned(),
+                        message: "The engine changed before the request was sent.".to_owned(),
+                    }));
+                    continue;
+                }
+                let request = queued.command;
                 if let Request::EngineFailed(message) = &request {
                     if let Some(waiting) = pending.take() {
                         let mut progress = PullProgress::new(&waiting.reference);
@@ -204,11 +218,7 @@ pub async fn run(
                 }
                 if !*running.borrow() {
                     info!("the engine is not running, not sending a Docker API request");
-                    if let Request::Containers { targets, .. } = &request {
-                        sink(Update::Action(ActionUpdate::ContainersSettled(
-                            targets.iter().map(|target| target.id.clone()).collect(),
-                        )));
-                    }
+                    settle_unsent(request, sink);
                     sink(Update::Action(ActionUpdate::EngineRequired));
                     continue;
                 }
@@ -227,7 +237,9 @@ pub async fn run(
                         cancel_pull = Some(cancel);
                         tasks.push(Box::pin(pull(api, options, reference, cancelled, sink)));
                     }
-                    request => tasks.push(Box::pin(execute(api, options, request, sink, after_prune))),
+                    request => tasks.push(Box::pin(execute(
+                        api, options, request, sink, after_prune, &slots, queued.engine,
+                    ))),
                 }
             }
             changed = running.changed(), if pending.is_some() && watching => {
@@ -256,6 +268,20 @@ pub async fn run(
             }
             Some(()) = tasks.next(), if !tasks.is_empty() => {}
         }
+    }
+}
+
+pub(crate) fn settle_unsent(request: Request, sink: &Sink) {
+    if let Request::Containers {
+        generation,
+        targets,
+        ..
+    } = request
+    {
+        sink(Update::Action(ActionUpdate::ContainersSettled {
+            generation,
+            ids: targets.into_iter().map(|target| target.id).collect(),
+        }));
     }
 }
 
@@ -296,23 +322,84 @@ async fn execute(
     request: Request,
     sink: &Sink,
     after_prune: &AfterPrune,
+    slots: &Semaphore,
+    mut engine: watch::Receiver<bool>,
 ) {
     let update = match request {
-        Request::Containers { op, targets } => {
-            let results: Vec<(&Target, Result<(), ApiError>)> =
-                futures_util::stream::iter(&targets)
-                    .map(|target| async move { (target, api.container(&target.id, op).await) })
-                    .buffer_unordered(options.parallel.max(1))
-                    .collect()
-                    .await;
-            sink(Update::Action(ActionUpdate::ContainersSettled(
-                targets.iter().map(|target| target.id.clone()).collect(),
-            )));
-            let failed: Vec<(&str, ApiError)> = results
-                .into_iter()
-                .filter_map(|(target, result)| result.err().map(|e| (target.name.as_str(), e)))
-                .collect();
-            failure(op.verb(), "container", &failed)
+        Request::Containers {
+            generation,
+            op,
+            targets,
+        } => {
+            let settle = |ids| {
+                sink(Update::Action(ActionUpdate::ContainersSettled {
+                    generation,
+                    ids,
+                }));
+            };
+            let mut remaining: HashSet<_> = targets.iter().map(|t| t.id.as_str()).collect();
+            let mut failed = Vec::new();
+            let interrupted = Cell::new(false);
+            let sent = Cell::new(0usize);
+            let (interrupted, sent) = (&interrupted, &sent);
+            let mut batches = futures_util::stream::iter(&targets)
+                .take_while(|_| std::future::ready(!interrupted.get()))
+                .map(|target| async move {
+                    let _permit = slots.acquire().await.expect("the action pool stays open");
+                    if interrupted.get() {
+                        return None;
+                    }
+                    sent.set(sent.get() + 1);
+                    let result = api.container(&target.id, op).await;
+                    // Stop the batch before releasing this permit. Another target may
+                    // already be waiting for it when the Docker health probe fails.
+                    if matches!(result, Err(ApiError::ShutdownUnconfirmed)) {
+                        interrupted.set(true);
+                    }
+                    Some((target, result))
+                })
+                .buffer_unordered(options.parallel.max(1))
+                .ready_chunks(targets.len().max(1));
+            loop {
+                // A stop or coalesced restart invalidates the batch before another
+                // API call can wake the engine.
+                let batch = tokio::select! {
+                    biased;
+                    _ = engine.changed() => {
+                        settle(remaining.into_iter().map(str::to_owned).collect());
+                        break Some(ActionUpdate::Failed {
+                            title: "Container action interrupted".to_owned(),
+                            message: "The connection to the running engine ended.".to_owned(),
+                        });
+                    }
+                    batch = batches.next() => batch,
+                };
+                let Some(batch) = batch else {
+                    break failure(op.verb(), "container", &failed);
+                };
+                if interrupted.get() {
+                    settle(remaining.into_iter().map(str::to_owned).collect());
+                    let mut message = ApiError::ShutdownUnconfirmed.to_string();
+                    match targets.len() - sent.get() {
+                        0 => {}
+                        1 => message.push_str(" 1 request was not sent."),
+                        n => message.push_str(&format!(" {n} requests were not sent.")),
+                    }
+                    break Some(ActionUpdate::Failed {
+                        title: format!("Could not confirm container {}", op.verb()),
+                        message,
+                    });
+                }
+                let mut ids = Vec::with_capacity(batch.len());
+                for (target, result) in batch.into_iter().flatten() {
+                    remaining.remove(target.id.as_str());
+                    ids.push(target.id.clone());
+                    if let Err(error) = result {
+                        failed.push((target.name.as_str(), error));
+                    }
+                }
+                settle(ids);
+            }
         }
         Request::RemoveImages { references, force } => {
             let mut failed = Vec::new();

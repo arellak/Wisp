@@ -75,6 +75,25 @@ texts = [
 ]
 
 [[component]]
+name = "crun"
+pin = "crun"
+license = "GPL-2.0-or-later AND LGPL-2.1-or-later"
+source = "https://github.com/containers/crun/releases/download/1.31/crun-1.31.tar.gz"
+texts = [
+    { name = "COPYING", url = "https://raw.githubusercontent.com/containers/crun/1.31/COPYING", sha256 = "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643" },
+    { name = "COPYING.libcrun", url = "https://raw.githubusercontent.com/containers/crun/1.31/COPYING.libcrun", sha256 = "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551" },
+]
+
+[[component]]
+name = "slirp4netns"
+pin = "slirp4netns"
+license = "GPL-2.0-or-later"
+source = "https://github.com/rootless-containers/slirp4netns/archive/refs/tags/v1.3.8.tar.gz"
+texts = [
+    { name = "COPYING", url = "https://raw.githubusercontent.com/rootless-containers/slirp4netns/v1.3.8/COPYING", sha256 = "58db3cfabf8ec806bc060e54ab5466a31de4a3ae80fe4a8aa02fb6b1c053c93f" },
+]
+
+[[component]]
 name = "tini (docker-init)"
 pin = "moby"
 version = "0.19.0"

@@ -6,10 +6,12 @@ mod detect;
 mod disk;
 mod distro_name;
 mod error;
+mod fast_disk;
 mod host_paths;
 mod lxss;
 pub mod network;
 mod output;
+mod park;
 mod relocation;
 pub mod settings;
 #[cfg(windows)]
@@ -38,9 +40,10 @@ pub use detect::{
 pub use disk::{WslDisk, falls_back_to_direct};
 pub use distro_name::{DistroName, ForeignDistro};
 pub use error::{WslAction, WslError};
+pub use fast_disk::verify_fast_disk_bundle;
 pub use host_paths::{DEFAULT_DISTRO, InvalidMountRoot, MountRoot, SharedHostPaths, WslHostPaths};
 pub use lxss::{base_path, default_distribution, ensure_managed, same_dir};
 pub use output::{decode_output, error_code, parse_distro_list};
 pub use relocation::{MoveError, disk_dir, install_dir, move_disk};
 #[cfg(windows)]
-pub use win32::{KillOnCloseJob, install_wsl};
+pub use win32::{KillOnCloseJob, install_wsl, spawn_in_job};

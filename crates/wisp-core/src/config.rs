@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use wisp_agent_proto::daemon::{DaemonConfigError, DaemonSettings};
+use wisp_agent_proto::daemon::{self, DaemonConfigError, DaemonSettings};
 
 pub use crate::resources::{ReclaimMode, ResourcesConfig, SizeLimit};
 use crate::{
@@ -348,6 +348,9 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         crate::policy::current().check(self)?;
         self.validate()?;
+        // GH-309: check the effective runtime on write. Loading an old file
+        // must still let the CLI replace an alias missing from this build.
+        daemon::merge(&self.docker.daemon)?;
         let text = self.to_toml()?;
         write_atomic(path, text.as_bytes()).map_err(|source| ConfigError::Io {
             path: path.to_path_buf(),
@@ -568,6 +571,28 @@ mod tests {
         assert_eq!(daemon.extra["mtu"], 1400);
         let text = loaded.config.to_toml().unwrap();
         assert_eq!(Config::parse(&text, &p()).unwrap().config, loaded.config);
+    }
+
+    #[test]
+    fn stale_default_runtime_is_repairable_but_cannot_replace_valid_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let stale = "[docker.daemon]\ndefault-runtime = \"missing-alias\"\ndebug = true\n";
+        fs::write(&path, stale).unwrap();
+        let mut config = Config::load(&path).unwrap().config;
+        let bad = config.clone();
+        config
+            .docker
+            .daemon
+            .extra
+            .insert("default-runtime".into(), serde_json::json!("runc"));
+        config.save(&path).unwrap();
+        let good = fs::read(&path).unwrap();
+        let error = bad.save(&path).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ConfigInvalid);
+        assert!(error.to_string().contains("missing-alias"));
+        assert_eq!(fs::read(&path).unwrap(), good);
+        assert_eq!(Config::load(&path).unwrap().config, config);
     }
 
     #[test]

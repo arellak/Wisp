@@ -1,0 +1,11 @@
+profile,group,stage,namespace_handles,agent_fds,agent_rss_kib,links
+diskpeer5,readahead,initial,0,31,2896,docker0 lo veth6b73ab9
+diskpeer5,readahead,full,3,34,2916,docker0 lo veth6b73ab9
+diskpeer5,readahead,after-serial,3,36,2948,docker0 lo veth6b73ab9
+diskpeer5,readahead,after-parallel,3,36,3064,docker0 lo veth6b73ab9
+diskpeer5,readahead,drained,0,27,2980,docker0 lo veth6b73ab9
+diskpeer6,readahead,initial,0,31,2896,docker0 lo veth77d8876
+diskpeer6,readahead,full,3,34,2916,docker0 lo veth77d8876
+diskpeer6,readahead,after-serial,3,36,2952,docker0 lo veth77d8876
+diskpeer6,readahead,after-parallel,3,36,3064,docker0 lo veth77d8876
+diskpeer6,readahead,drained,0,27,3004,docker0 lo veth77d8876

@@ -1,0 +1,43 @@
+{
+  "after": {
+    "agent": "a58903b374929550d376e459981bab459c4350bd738d3b55fbcf26af5a6130b2",
+    "crun": "44d493d4b00914ea2f153631ad825c7653aacfa09c373c50dfe08c61258ede9d",
+    "distro": "0.3.0",
+    "dockerd": "3e33385cb4709f2c4aae5e7b200c76199ed011667a7022b36afcd89f9f3c9562",
+    "files": {
+      "Wisp.Fast.psm1": "9dd6771247d261cdd25de1f3917c5d9ce479fc23c9692e61a10e96eb27e98487",
+      "docker-buildx.exe": "4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387",
+      "docker-compose.exe": "7a0e8c884521adfb5dbf7c6250f89172cd7f5cb68ce284c401cc3fe1a116f988",
+      "docker.exe": "d030583674a72834f08ada170e71cf42339ee5528b93fda65ad939f8b546a50c",
+      "wisp-distro.tar.gz": "ea021cf8eb60e296292804d1b78c1bea6ba70454486867f67e5b89c83bf668bb",
+      "wisp-distro.vhdx": "5c4b4c422b1b042823c60bd8d26aa00c1c24f221c97d129c9164b60609e6952f",
+      "wisp.exe": "9478826f0f4f1c2ac27a508f66c6b3265b6646ace85374f3ccbc345d39940c58",
+      "wispd.exe": "e09795997957cddac2a6925a8a621e3d4d235c5c6bf8eecab0297c94b97c78d2"
+    },
+    "nft": "e7f1976fa50ff6391c4844edefa4660e0d727015d15d1a93fa01a074ac8eb5e6",
+    "runtime": "wisp-crun",
+    "shim": "47e149916c2f0241724b228cfaed941c0e594d4717c82321a5bea610672d9038",
+    "source": "development working tree, identified by SHA-256",
+    "source_base": "23a020aa0549710624d8746867f0f56d38c39420"
+  },
+  "before": {
+    "agent": "c38ac1c94febfc9d0b90ea5f7fb78498a3934f9da90bbc6fa1a81312a4d637e1",
+    "crun": "44d493d4b00914ea2f153631ad825c7653aacfa09c373c50dfe08c61258ede9d",
+    "distro": "0.3.0",
+    "dockerd": "3e33385cb4709f2c4aae5e7b200c76199ed011667a7022b36afcd89f9f3c9562",
+    "files": {
+      "Wisp.Fast.psm1": "b891403722be2ef5d37bdd8d7ea5ead972ccbf177126f428cec101f4e04defa1",
+      "docker-buildx.exe": "4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387",
+      "docker-compose.exe": "7a0e8c884521adfb5dbf7c6250f89172cd7f5cb68ce284c401cc3fe1a116f988",
+      "docker.exe": "d030583674a72834f08ada170e71cf42339ee5528b93fda65ad939f8b546a50c",
+      "wisp-distro.tar.gz": "1c517bdc423c8080866882e408b0cee996b1848900f8982b9886d553104910e3",
+      "wisp-distro.vhdx": "7524add4feac9deb883ea5cb09e3698d22f88e3d86c05f731de2a76eb76f67ec",
+      "wisp.exe": "6e47dfaa725692e25ced597506e972484c12f99f98f5db816bbdbe1f1c54f3ef",
+      "wispd.exe": "3206864ec3c945bb99753b6fbbd78c6c3c7810a896eb2bd6bc719a6f01cbf9db"
+    },
+    "runtime": "wisp-crun",
+    "shim": "cbf0f3cf9e0144225455c52056c7b317f6d05596da341bfb6081ec087ff2c674",
+    "source": "development working tree, identified by SHA-256",
+    "source_base": "23a020aa0549710624d8746867f0f56d38c39420"
+  }
+}

@@ -50,6 +50,12 @@ If you want the engine to stay stopped, disconnect the IDE's Docker connection o
 
 With `engine.lazy_start = false`, a request to a stopped engine fails with "Wisp engine is stopped. Run `wisp start`."
 
+### Why can Stop take several seconds?
+
+Docker gives each service time to shut down cleanly. The [default for Linux containers](https://docs.docker.com/reference/cli/docker/container/stop/) is ten seconds unless the service or client specifies a different timeout. A Compose project may stop services in several steps. The Containers page shows Compose progress while it waits. If a stop reports an unconfirmed outcome, check the container state after the engine responds again before retrying.
+
+An explicit engine stop rejects requests that would immediately restart Wisp. A fresh request after shutdown can still start it when `engine.lazy_start` is enabled.
+
 ### When does the engine stop by itself?
 
 After `engine.idle_timeout` (default `5m`) during which all of these hold:
@@ -94,15 +100,19 @@ Only Wisp's own cache is reclaimed. `vmmemWSL` in Task Manager holds all running
 
 ### What do the dashboard numbers mean?
 
-The three tiles on the dashboard show the last five minutes, one sample every 2 seconds:
+While the engine runs, the dashboard charts up to five minutes of readings at two-second intervals.
 
 | Tile | Value | Detail line |
 |---|---|---|
-| Memory | the engine's memory, including Linux page cache (the cgroup's `memory.current`) | the engine's limit (`resources.memory_max`) or the VM's total, and the use without cache |
-| CPU | the engine's CPU use; 100% is one core | how many cores the WSL VM has |
-| WSL VM on Windows | the working set of `vmmemWSL` | `vmmemWSL` is shared with your other running distros; wispd's own memory |
+| Engine memory | Total for the engine and its containers, including Linux page cache (`memory.current`) | The limit, anonymous memory (`anon`), file pages (`file`) and the total excluding inactive file cache |
+| Engine CPU | CPU time used by engine services and containers | 100% is one logical core. Two fully busy cores show as 200%. |
+| WSL VM on Windows | The working set of `vmmemWSL` | VM memory shared by WSL distros and the separate Windows memory use of `wispd` |
 
-The engine tiles show `--` while the engine is stopped. That is the normal idle state: only wispd keeps running.
+With no running containers, Docker, containerd and Wisp's Linux agent can still use memory and CPU. Linux may keep recently accessed files in RAM after a container stops. `anon` covers memory such as process heaps and stacks. `file` includes cached files and memory-backed files such as tmpfs. The total also includes other charges such as kernel memory. These figures overlap with the total.
+
+The smaller figure excludes only inactive file cache, as in `docker stats`. Active file pages can still count toward it. The status bar, tray and `wisp stats` all show the engine total including cache.
+
+The status bar shows the engine state separately. A `--` reading means the metric is unavailable or still needs a second sample, as happens for CPU after a restart. The dashboard hides the live engine tiles once the engine stops.
 
 The count tiles (containers, Compose projects, images, volumes) open their pages.
 
@@ -283,6 +293,7 @@ If hot reload still misses changes:
 - **Restart the dev server** after turning the bridge on. Dev servers that start later need nothing: Wisp holds the start of a container with Windows bind mounts until their directories are watched (at most 2 s).
 - The switch is under Settings > Docker > Windows bind mounts in the app, or `wisp config set mounts.file_events auto`.
 - Changes under `node_modules` and `.git` are not bridged.
+- On very large trees look for `truncated=true` in the daemon log. Wisp reserves file descriptors for engine traffic. Narrowing a bind mount to the source directory can restore full event coverage. Turning the bridge off with `wisp config set mounts.file_events off` preserves access to the files.
 - Turn on polling in the container's environment, which also works with `mounts.file_events = "off"`:
   - `CHOKIDAR_USEPOLLING=true` for chokidar (webpack-dev-server, many Node tools);
   - `WATCHPACK_POLLING=true` for watchpack (webpack 5).

@@ -33,6 +33,21 @@ pub use wisp_core::EngineState;
 /// The Docker API pipe `\\.\pipe\wisp_engine` (ADR-006).
 pub const DEFAULT_DOCKER_PIPE: &str = "wisp_engine";
 
+/// Keep the opt-in task service away from the regular control and Docker pipes.
+pub fn isolated_task_profile(
+    distro: &str,
+    endpoint: Option<&str>,
+    pipe: &str,
+    custom_home: bool,
+) -> bool {
+    custom_home
+        && distro
+            .strip_prefix("wisp-test-fast-")
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        && endpoint.is_some_and(|name| name == format!("{distro}-control"))
+        && pipe == format!("{distro}-docker")
+}
+
 /// The pipe the WSL bridge dials for clients in other distros (GH-225). The relay checks their
 /// requests for paths the engine cannot see.
 pub fn wsl_docker_pipe(name: &str) -> String {

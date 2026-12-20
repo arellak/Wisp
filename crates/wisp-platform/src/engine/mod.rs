@@ -16,7 +16,9 @@ pub use agent::{
 };
 pub use carrier::{AgentSettings, CarrierConnector, CarrierLink, StdioMuxTransport};
 pub use release::Release;
-pub use supervisor::{Anchor, AnchorExit, Backend, Installed, Launched, Supervisor, Timeouts};
+pub use supervisor::{
+    Anchor, AnchorExit, Backend, Installed, Launched, ParkedLaunch, Supervisor, Timeouts,
+};
 pub use transport::{
     ConnectFuture, EngineIo, EngineStream, Transport, TransportError, TransportKind,
 };
@@ -40,6 +42,13 @@ pub trait EngineHost: Send + Sync + 'static {
     fn refresh(&self) -> impl Future<Output = EngineState> + Send;
 
     fn start(&self) -> impl Future<Output = Result<(), HostError>> + Send;
+
+    /// Reserve a lazy start before dispatching it to a shared task. Hold the
+    /// permit through start so an explicit stop cannot be overtaken by a
+    /// delayed request. Maintenance operations may still queue starts.
+    fn lazy_start_permit(&self) -> Option<impl Send + 'static> {
+        (self.state() != EngineState::Stopping).then_some(())
+    }
 
     fn stop(&self) -> impl Future<Output = Result<(), HostError>> + Send;
 

@@ -268,6 +268,31 @@ impl Harness {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_coalesced_restart_replaces_the_event_stream_and_snapshot() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let h = Harness::start(&local, true);
+            h.api
+                .set_containers(vec![container("old", ContainerState::Running)]);
+            sleep(Duration::from_millis(10)).await;
+            h.sync();
+            assert_eq!(h.states(), [("old".to_owned(), ContainerState::Running)]);
+            h.api.take_calls();
+            h.api
+                .set_containers(vec![container("new", ContainerState::Running)]);
+            h.running.send_replace(true);
+            sleep(Duration::from_millis(10)).await;
+            let (statuses, _) = h.sync();
+            assert_eq!(statuses, [FeedStatus::Loading, FeedStatus::Live]);
+            assert_eq!(h.states(), [("new".to_owned(), ContainerState::Running)]);
+            assert_eq!(h.api.open_streams(), 1);
+            assert_eq!(h.api.calls().iter().filter(|s| *s == "events").count(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stopped_engine_gets_no_docker_api_calls() {
     let local = LocalSet::new();
     local

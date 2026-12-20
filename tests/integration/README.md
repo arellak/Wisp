@@ -85,6 +85,16 @@ scenario variables unset.
   or reachability of the Windows HTTP server.
   The full integration suite still requires
   a networked test host and ignores the offline override.
+- For Compose shutdown under file watch pressure, use the same Alpine rootfs
+  and CLI as the relay test. Run
+  `cargo test -p wispd --test relay_wsl compose_stop_under_windows_watch_pressure -- --exact --ignored --nocapture`.
+  To exercise a packaged build, set `WISP_TEST_MSI_BIN` to its extracted
+  `bin` directory. The test uses that directory's daemon, guest and Docker tools.
+  Two services handle SIGTERM and share five Windows binds with over 20,000
+  directories. Stop runs six seconds after Compose returns. To check for
+  delayed descriptor exhaustion, set `WISP_TEST_WATCH_HOLD_SECONDS` to a
+  value from 6 to 180. Compare the reported timings separately from the
+  coverage assertion, which requires the agent's partial watch warning.
 - For the GUI, include the terminal tools below in the root filesystem.
   Leave `WISP_TEST_TTY_IMAGE` unset and run the same GUI command as below.
 

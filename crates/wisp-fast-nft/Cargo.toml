@@ -1,0 +1,16 @@
+[package]
+name = "wisp-fast-nft"
+description = "Private nft batch helper for Wisp Fast on x86-64 Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+libloading.workspace = true
+
+[lints]
+workspace = true

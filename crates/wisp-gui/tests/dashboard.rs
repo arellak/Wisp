@@ -18,6 +18,7 @@ use wisp_core::{
 use wisp_gui::{
     services::{MetricsUpdate, TroubleshootUpdate, Update, docker::Request},
     state::{
+        Connection, Offline, OfflineReason,
         resources::{
             Change, ComposeLabels, Container, ContainerState, PortMapping, Protocol, Snapshot,
         },
@@ -99,7 +100,7 @@ fn sample(at: u64, used_mib: u64) -> MetricsSample {
                 used: (used_mib - 50) * MIB,
                 current: used_mib * MIB,
                 max: Some(4 << 30),
-                anon: used_mib * MIB,
+                anon: (used_mib - 50) * MIB,
                 file: 50 * MIB,
             },
             cpu_percent: Some(1.5 + (at % 7) as f64),
@@ -201,6 +202,7 @@ fn dashboard_shows_live_data() {
         &context,
         Update::Metrics(MetricsUpdate::History(history)),
     );
+    assert!(!data.get_footer().known, "history is not a live reading");
     store::apply(
         &app,
         &context,
@@ -211,7 +213,7 @@ fn dashboard_shows_live_data() {
     assert_eq!(tiles.row_data(0).unwrap().value, "512MiB");
     assert_eq!(
         tiles.row_data(0).unwrap().detail,
-        "of 4GiB limit; 462MiB without cache",
+        "462MiB anon · 50MiB file\n462MiB excl. inactive cache",
     );
     assert_eq!(tiles.row_data(2).unwrap().value, "900MiB");
     assert!(tiles.row_data(1).unwrap().line.starts_with("M0 "));
@@ -275,10 +277,13 @@ fn dashboard_shows_live_data() {
     assert!(activity.iter().any(|item| item.text == "Engine running"));
 
     data.invoke_stop_project("shop".into());
+    data.invoke_stop_project("shop".into());
+    data.invoke_stop_container(format!("{:064x}", 1).as_str().into());
     match recorded.take().as_slice() {
         [Request::Containers { targets, .. }] => assert_eq!(targets.len(), 2),
         other => panic!("expected one stop request, got {other:?}"),
     }
+    assert!(data.get_running().row_data(0).unwrap().busy);
     data.invoke_open_page(Page::Images);
     assert_eq!(app.get_page(), Page::Images);
     app.set_page(Page::Dashboard);
@@ -300,4 +305,45 @@ fn dashboard_shows_live_data() {
         "dashboard-coexistence",
         snapshots.as_deref(),
     );
+
+    assert!(data.get_footer().known);
+    start(&app, &context, EngineState::Stopping);
+    assert!(!data.get_footer().known);
+    store::apply(
+        &app,
+        &context,
+        Update::Metrics(MetricsUpdate::Sample(Box::new(sample(304_000, 700)))),
+    );
+    start(&app, &context, EngineState::Running);
+    assert!(
+        !data.get_footer().known,
+        "a late sample came from the old engine",
+    );
+    assert_eq!(tiles.row_data(0).unwrap().value, "--");
+    store::apply(
+        &app,
+        &context,
+        Update::Metrics(MetricsUpdate::Sample(Box::new(sample(306_000, 250)))),
+    );
+    assert_eq!(tiles.row_data(0).unwrap().value, "250MiB");
+    assert!(data.get_footer().known);
+    store::apply(&app, &context, Update::Metrics(MetricsUpdate::Unavailable));
+    assert!(!data.get_footer().known, "metrics subscription ended");
+    assert_eq!(tiles.row_data(0).unwrap().value, "--");
+    store::apply(
+        &app,
+        &context,
+        Update::Metrics(MetricsUpdate::Sample(Box::new(sample(308_000, 260)))),
+    );
+    assert!(data.get_footer().known);
+    store::apply(
+        &app,
+        &context,
+        Update::Connection(Connection::Offline(Offline {
+            reason: OfflineReason::Failed,
+            message: "lost connection".to_owned(),
+        })),
+    );
+    assert!(!data.get_footer().known);
+    assert_eq!(tiles.row_data(1).unwrap().value, "--");
 }

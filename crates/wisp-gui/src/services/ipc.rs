@@ -1,11 +1,11 @@
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc::SyncSender},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use tokio::{
-    sync::mpsc::UnboundedReceiver,
+    sync::{mpsc::UnboundedReceiver, watch},
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tracing::{debug, info, warn};
@@ -42,6 +42,8 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
 const RESTART_PAUSE: Duration = Duration::from_millis(500);
 const LAZY_START_RECHECK: Duration = Duration::from_secs(2);
+/// Allow two sampling ticks for queued readings, even if the Windows clock moves back.
+const METRICS_RESTART_WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineAction {
@@ -148,6 +150,8 @@ pub enum MetricsUpdate {
     /// What wispd kept, oldest first; replaces what the app has.
     History(Vec<MetricsSample>),
     Sample(Box<MetricsSample>),
+    /// There is no live reading for the current engine.
+    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,28 +212,53 @@ enum Wake {
     Timer,
 }
 
-pub async fn run(options: IpcOptions, mut commands: UnboundedReceiver<Command>, sink: Sink) {
+pub async fn run(options: IpcOptions, commands: UnboundedReceiver<Command>, sink: Sink) {
+    let (running, _) = watch::channel(false);
+    run_with_engine(options, commands, sink, running).await;
+}
+
+fn publish_connection(
+    sink: &Sink,
+    running: &watch::Sender<bool>,
+    connection: Connection,
+    notification: bool,
+) {
+    let now = connection.engine() == Some(&EngineState::Running);
+    // wispd can coalesce a stop and restart into one Running notification.
+    // A get_state snapshot, including a manual refresh, carries no such signal.
+    running.send_if_modified(|was| std::mem::replace(was, now) != now || (notification && now));
+    sink(Update::Connection(connection));
+}
+
+pub async fn run_with_engine(
+    options: IpcOptions,
+    mut commands: UnboundedReceiver<Command>,
+    sink: Sink,
+    running: watch::Sender<bool>,
+) {
     let mut launch = options.launcher.is_some();
     let mut announce = true;
     let mut metrics_wanted = false;
     loop {
         if announce {
-            sink(Update::Connection(Connection::Connecting));
+            publish_connection(&sink, &running, Connection::Connecting, false);
         }
         let error = match connect(&options, launch).await {
-            Ok(client) => match session(client, &mut commands, &sink, &mut metrics_wanted).await {
-                SessionEnd::Exit => return,
-                SessionEnd::Restart => {
-                    info!("restarting wispd");
-                    launch = options.launcher.is_some();
-                    announce = true;
-                    continue;
+            Ok(client) => {
+                match session(client, &mut commands, &sink, &running, &mut metrics_wanted).await {
+                    SessionEnd::Exit => return,
+                    SessionEnd::Restart => {
+                        info!("restarting wispd");
+                        launch = options.launcher.is_some();
+                        announce = true;
+                        continue;
+                    }
+                    SessionEnd::Disconnected(error) => {
+                        info!("the connection to wispd ended");
+                        error
+                    }
                 }
-                SessionEnd::Disconnected(error) => {
-                    info!("the connection to wispd ended");
-                    error
-                }
-            },
+            }
             Err(error) => Some(error),
         };
         launch = false;
@@ -241,7 +270,7 @@ pub async fn run(options: IpcOptions, mut commands: UnboundedReceiver<Command>, 
             },
         };
         debug!(reason = ?offline.reason, message = %offline.message, "wispd is offline");
-        sink(Update::Connection(Connection::Offline(offline)));
+        publish_connection(&sink, &running, Connection::Offline(offline), false);
         match wait_offline(&options, &mut commands, &sink, &mut metrics_wanted).await {
             Wake::Exit => return,
             Wake::Manual => {
@@ -288,6 +317,7 @@ async fn session(
     client: Client,
     commands: &mut UnboundedReceiver<Command>,
     sink: &Sink,
+    running: &watch::Sender<bool>,
     metrics_wanted: &mut bool,
 ) -> SessionEnd {
     let client = Arc::new(client);
@@ -312,29 +342,38 @@ async fn session(
         None
     };
     info!(version = %daemon_version, state = %engine, "connected to wispd");
-    let update = |engine| {
-        Update::Connection(Connection::Online {
-            daemon_version: daemon_version.clone(),
-            engine,
-        })
-    };
-    let online = |engine: EngineState| {
+    let online = |engine: EngineState, notification| {
         if engine == EngineState::Running {
             spawn_start_stats(client.clone(), sink.clone());
             spawn_versions(client.clone(), sink.clone());
         }
-        sink(update(engine));
+        let connection = Connection::Online {
+            daemon_version: daemon_version.clone(),
+            engine,
+        };
+        publish_connection(sink, running, connection, notification);
     };
     // The config file read at start may be older than what wispd has.
     match client.get_config().await {
         Ok(config) => sink(Update::Config(Box::new(config))),
         Err(error) => warn!(error = %error, "cannot read the config from wispd"),
     }
-    online(engine);
+    online(engine, false);
+    let mut metrics_after = None;
     loop {
         tokio::select! {
             event = states.recv() => match event {
-                Some(Event::EngineState(engine)) => online(engine),
+                Some(Event::EngineState(engine)) => {
+                    if engine == EngineState::Running && *running.borrow() && metrics.is_some() {
+                        // A coalesced restart has no Stopping event to clear the UI.
+                        sink(Update::Metrics(MetricsUpdate::Unavailable));
+                        // The metrics queue can still hold samples wispd began before
+                        // this restart. Both processes timestamp on the same host.
+                        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                        metrics_after = Some((at.as_millis(), Instant::now()));
+                    }
+                    online(engine, true);
+                }
                 Some(_) => {}
                 None => return SessionEnd::Disconnected(None),
             },
@@ -371,14 +410,25 @@ async fn session(
                 None => updates = None,
             },
             event = next_event(&mut metrics) => match event {
-                Some(Event::Metrics(sample)) => sink(Update::Metrics(MetricsUpdate::Sample(sample))),
+                Some(Event::Metrics(sample)) => {
+                    if metrics_after.is_some_and(|(cutoff, since)| {
+                        u128::from(sample.at) <= cutoff && since.elapsed() < METRICS_RESTART_WINDOW
+                    }) {
+                        continue;
+                    }
+                    metrics_after = None;
+                    sink(Update::Metrics(MetricsUpdate::Sample(sample)));
+                }
                 Some(_) => {}
-                None => metrics = None,
+                None => {
+                    metrics = None;
+                    sink(Update::Metrics(MetricsUpdate::Unavailable));
+                }
             },
             command = commands.recv() => match command {
                 None => return SessionEnd::Exit,
                 Some(Command::Reconnect) => match client.get_state().await {
-                    Ok(engine) => online(engine),
+                    Ok(engine) => online(engine, false),
                     Err(error) => return SessionEnd::Disconnected(Some(error)),
                 },
                 Some(Command::Engine(action)) => spawn_action(client.clone(), action, sink.clone()),
@@ -388,13 +438,15 @@ async fn session(
                     *metrics_wanted = wanted;
                     if !wanted {
                         metrics = None;
+                        metrics_after = None;
+                        sink(Update::Metrics(MetricsUpdate::Unavailable));
                     } else if metrics.is_none() {
                         metrics = watch_metrics(&client, sink).await;
                     }
                 }
                 Some(Command::RestartDaemon) => {
                     drop(metrics);
-                    return restart_daemon(&client, &mut states, sink).await;
+                    return restart_daemon(&client, &mut states, sink, running).await;
                 }
                 Some(Command::ResetSettings) => spawn_reset(client.clone(), sink.clone()),
                 Some(Command::EraseEngine { reinstall, confirmation }) => {
@@ -492,7 +544,7 @@ async fn next_event(subscription: &mut Option<Subscription>) -> Option<Event> {
 }
 
 /// Subscribes first, so no sample falls between the history and the first event; the
-/// dashboard drops samples it already has.
+/// dashboard can promote an overlapping point to a live reading without duplicating it.
 async fn watch_metrics(client: &Client, sink: &Sink) -> Option<Subscription> {
     let subscription = optional_subscription(client, Topic::Metrics).await?;
     match client.get_metrics().await {
@@ -502,7 +554,12 @@ async fn watch_metrics(client: &Client, sink: &Sink) -> Option<Subscription> {
     Some(subscription)
 }
 
-async fn restart_daemon(client: &Client, states: &mut Subscription, sink: &Sink) -> SessionEnd {
+async fn restart_daemon(
+    client: &Client,
+    states: &mut Subscription,
+    sink: &Sink,
+    running: &watch::Sender<bool>,
+) -> SessionEnd {
     if let Err(error) = client.shutdown().await {
         warn!(error = %error, "cannot shut wispd down");
         sink(Update::Action(ActionUpdate::Failed {
@@ -511,7 +568,7 @@ async fn restart_daemon(client: &Client, states: &mut Subscription, sink: &Sink)
         }));
         return SessionEnd::Disconnected(Some(error));
     }
-    sink(Update::Connection(Connection::Connecting));
+    publish_connection(sink, running, Connection::Connecting, false);
     let closed = async { while states.recv().await.is_some() {} };
     if timeout(SHUTDOWN_WAIT, closed).await.is_err() {
         warn!("wispd did not close the connection after shutdown");

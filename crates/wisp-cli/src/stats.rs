@@ -4,7 +4,7 @@ use anyhow::bail;
 use wisp_core::{
     ByteSize,
     disk::DiskReport,
-    metrics::{ContainerUsage, MetricsSample, ProcessUsage},
+    metrics::{ContainerUsage, MetricsSample, ProcessUsage, RecentDisk},
 };
 use wisp_ipc::{Client, ClientError, Event, Subscription, Topic};
 
@@ -78,20 +78,15 @@ pub fn has_rates(sample: &MetricsSample) -> bool {
 /// Redraws in place on a terminal; elsewhere each sample follows the last one.
 #[derive(Debug, Default)]
 pub struct Screen {
-    disk: Option<DiskReport>,
+    disk: RecentDisk,
     drawn: bool,
 }
 
 impl Screen {
-    /// The disk is only in every 15th sample; keep showing the last one.
+    /// Keep a recent disk reading between refreshes.
     pub fn disk(&mut self, sample: &MetricsSample) -> Option<&DiskReport> {
-        if sample.engine.is_none() {
-            self.disk = None;
-        }
-        if let Some(disk) = &sample.disk {
-            self.disk = Some(disk.clone());
-        }
-        self.disk.as_ref()
+        self.disk.update(sample);
+        self.disk.report()
     }
 
     pub fn show(&mut self, text: &str) {
@@ -159,29 +154,29 @@ pub fn summary_rows(
     match &sample.engine {
         Some(engine) => {
             let memory = match engine.memory.max {
-                Some(max) => format!("{} of {}", size(engine.memory.used), size(max)),
-                None => format!("{} (no limit)", size(engine.memory.used)),
+                Some(max) => format!("{} of {}", size(engine.memory.current), size(max)),
+                None => format!("{} (no limit)", size(engine.memory.current)),
             };
             table.row(
                 "engine",
                 format!(
-                    "{memory}, {} CPU, {} PIDs {}",
+                    "{memory}, {} CPU (100% = one core), {} PIDs {}",
                     percent(engine.cpu_percent),
                     engine.pids,
                     painter.paint(
                         Tone::Dim,
                         &format!(
-                            "(cgroup {}: {} anon, {} cache)",
-                            size(engine.memory.current),
+                            "({} anon, {} file, {} excl. inactive cache)",
                             size(engine.memory.anon),
                             size(engine.memory.file),
+                            size(engine.memory.used),
                         ),
                     ),
                 ),
             );
         }
         None => {
-            table.row("engine", painter.paint(Tone::Dim, "not running"));
+            table.row("engine", painter.paint(Tone::Dim, "metrics unavailable"));
         }
     }
     if let Some(disk) = disk {
@@ -379,7 +374,8 @@ mod tests {
             "wispd     20MiB memory, 0.25% CPU\n\
              vmmemWSL  1GiB memory, 3.50% CPU (the WSL VM, shared with other distros)\n\
              VM        8 CPUs, 6GiB of 8GiB available, load 0.50 0.25 0.00\n\
-             engine    300MiB of 2GiB, 12.50% CPU, 34 PIDs (cgroup 400MiB: 250MiB anon, 150MiB cache)\n\
+             engine    400MiB of 2GiB, 12.50% CPU (100% = one core), 34 PIDs \
+             (250MiB anon, 150MiB file, 300MiB excl. inactive cache)\n\
              disk      3GiB on the host, 2GiB of 1TiB used inside\n\
              \n\
              CONTAINER ID   NAME   CPU %    MEM USAGE / LIMIT   MEM %    NET I/O       BLOCK I/O   PIDS\n\
@@ -389,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_engine_shows_only_the_host() {
+    fn missing_metrics_do_not_indicate_a_stopped_engine() {
         let stopped = MetricsSample {
             vm: None,
             engine: None,
@@ -397,7 +393,8 @@ mod tests {
             ..sample()
         };
         let text = render(&stopped, None, Painter::plain());
-        assert!(text.ends_with("engine    not running\n"), "{text}");
+        assert!(text.ends_with("engine    metrics unavailable\n"), "{text}");
+        assert!(!text.contains("not running"));
         assert!(!text.contains("CONTAINER"));
     }
 
@@ -417,6 +414,19 @@ mod tests {
             wispd.cpu_percent = None;
         }
         assert!(!has_rates(&first));
+    }
+
+    #[test]
+    fn a_missed_disk_refresh_expires_the_old_total() {
+        let mut screen = Screen::default();
+        let mut reading = sample();
+        reading.disk = Some(DiskReport::default());
+        assert!(screen.disk(&reading).is_some());
+        reading.disk = None;
+        reading.at += 29_000;
+        assert!(screen.disk(&reading).is_some());
+        reading.at += 4_000;
+        assert!(screen.disk(&reading).is_none());
     }
 
     #[test]

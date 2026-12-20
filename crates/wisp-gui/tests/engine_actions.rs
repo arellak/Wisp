@@ -9,6 +9,95 @@
 #[path = "engine_actions/gpu.rs"]
 mod gpu;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn stop_and_restart_allow_a_long_grace_period_without_overriding_it() {
+    slow_shutdown(true).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_unresponsive_engine_releases_a_stop_without_retrying_it() {
+    slow_shutdown(false).await;
+}
+
+#[cfg(windows)]
+async fn slow_shutdown(answer_ping: bool) {
+    use tokio::io::{AsyncWriteExt, BufReader};
+    use wisp_engine::relay::http;
+    use wisp_gui::services::docker::{ApiError, DockerControl};
+    use wisp_ipc::docker_pipe::DockerPipeListener;
+
+    for op in [ContainerOp::Stop, ContainerOp::Restart] {
+        let name = format!(
+            "wisp-test-{}-{answer_ping}-{}",
+            op.verb(),
+            std::process::id(),
+        );
+        let mut pipe = DockerPipeListener::bind(&name).unwrap();
+        let api = BollardApi::for_pipe(&name).unwrap();
+        let action = api.container("web", op);
+        tokio::pin!(action);
+        let receive = async {
+            let mut stream = BufReader::new(pipe.accept().await.unwrap());
+            let head = http::read_head(&mut stream).await.unwrap().unwrap();
+            let request = http::parse_request(&head).unwrap();
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path(), format!("/containers/web/{}", op.verb()));
+            assert!(!request.target.contains("t="), "keep the container's grace");
+            stream.into_inner()
+        };
+        let mut stream = tokio::select! {
+            result = &mut action => panic!("no Docker request: {result:?}"),
+            stream = receive => stream,
+            () = sleep(Duration::from_secs(5)) => panic!("fake Docker request timed out"),
+        };
+        // Advance only after the actual pipe I/O to avoid auto-advancing past it.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        let mut ping = tokio::select! {
+            result = &mut action => panic!("the client abandoned the grace period: {result:?}"),
+            stream = async {
+                let mut stream = BufReader::new(pipe.accept().await.unwrap());
+                let head = http::read_head(&mut stream).await.unwrap().unwrap();
+                let request = http::parse_request(&head).unwrap();
+                assert_eq!(request.path(), "/_ping", "never retry the mutation");
+                stream.into_inner()
+            } => stream,
+            () = sleep(Duration::from_secs(5)) => panic!("expected a Docker health probe"),
+        };
+        if !answer_ping {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(6)).await;
+            let result = tokio::time::timeout(Duration::from_secs(1), action)
+                .await
+                .expect("a failed probe releases the action slot");
+            tokio::time::resume();
+            assert!(matches!(result, Err(ApiError::ShutdownUnconfirmed)));
+            continue;
+        }
+        ping.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+            .await
+            .unwrap();
+        tokio::select! {
+            result = &mut action => panic!("a healthy probe must not settle the action: {result:?}"),
+            () = sleep(Duration::from_millis(25)) => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), action)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
 use std::{
     collections::BTreeMap,
     process::Command,
@@ -17,11 +106,7 @@ use std::{
 };
 
 use serde_json::Value;
-use tokio::{
-    sync::{mpsc, watch},
-    task::LocalSet,
-    time::sleep,
-};
+use tokio::{sync::watch, task::LocalSet, time::sleep};
 use wisp_gui::{
     services::{
         Sink, Update,
@@ -29,6 +114,7 @@ use wisp_gui::{
             ActionOptions, ActionUpdate, BollardApi, ContainerOp, FeedOptions, PruneScope, Request,
             Target, actions, control::RestartPolicy, feed,
         },
+        engine_queue,
     },
     state::{
         pull::PullPhase,
@@ -91,7 +177,7 @@ impl Recorder {
 struct Harness {
     recorder: Recorder,
     resources: Resources,
-    requests: mpsc::UnboundedSender<Request>,
+    requests: engine_queue::Sender<Request>,
     actions: Vec<ActionUpdate>,
     live: bool,
 }
@@ -103,6 +189,7 @@ impl Harness {
             match update {
                 Update::Resources(changes) => self.resources.view().apply_all(changes),
                 Update::Feed(status) => self.live = status == FeedStatus::Live,
+                Update::Action(ActionUpdate::ContainersSettled { .. }) => {}
                 Update::Action(action) => self.actions.push(action),
                 _ => {}
             }
@@ -196,7 +283,7 @@ async fn actions_against_a_real_engine() {
             let api = BollardApi::for_pipe(&env.pipe).unwrap();
             let recorder = Recorder::default();
             let (running_tx, running) = watch::channel(true);
-            let (requests, receiver) = mpsc::unbounded_channel();
+            let (requests, receiver) = engine_queue::channel(&running);
             local.spawn_local(feed::run(
                 api.clone(),
                 FeedOptions::default(),
@@ -347,6 +434,7 @@ async fn actions_against_a_real_engine() {
             ] {
                 h.requests
                     .send(Request::Containers {
+                        generation: 1,
                         op,
                         targets: target.clone(),
                     })
@@ -368,6 +456,7 @@ async fn actions_against_a_real_engine() {
 
             h.requests
                 .send(Request::Containers {
+                    generation: 2,
                     op: ContainerOp::Stop,
                     targets: vec![Target {
                         id: "wisp-gui-missing".to_owned(),

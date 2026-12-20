@@ -217,12 +217,15 @@ impl<C: ChildProcess> Unit<C> {
 const CONTAINERD: usize = 0;
 const DOCKERD: usize = 1;
 const VERSIONS_TIMEOUT: Duration = Duration::from_secs(5);
+const READY_VERSION_BUDGET: Duration = Duration::from_millis(25);
 
 pub struct Supervisor<L: Launcher> {
     launcher: L,
     policy: RestartPolicy,
     units: [Unit<L::Child>; 2],
     versions: Versions,
+    version_lookup: Option<BoxFuture<Option<Versions>>>,
+    report_ready_at: Option<Instant>,
     ready_sent: bool,
     ready_at: [Option<Instant>; 2],
     dockerd_gate: Option<Gate>,
@@ -260,6 +263,8 @@ impl<L: Launcher> Supervisor<L> {
             units: [unit(Component::Containerd), unit(Component::Dockerd)],
             policy,
             versions,
+            version_lookup: None,
+            report_ready_at: None,
             ready_sent: false,
             ready_at: [None; 2],
             dockerd_gate: None,
@@ -283,20 +288,34 @@ impl<L: Launcher> Supervisor<L> {
         loop {
             let timers = [self.units[0].phase.timer(), self.units[1].phase.timer()];
             let [containerd, dockerd] = &mut self.units;
-            let gate = &mut self.dockerd_gate;
             let step = tokio::select! {
-                opened = wait_gate(gate) => Step::Gate(opened),
+                // A simultaneous exit or shutdown invalidates a pending Ready.
+                biased;
+                command = commands.recv() => Step::Command(command),
                 exit = wait_child(&mut containerd.child) => Step::Exited(CONTAINERD, exit),
                 exit = wait_child(&mut dockerd.child) => Step::Exited(DOCKERD, exit),
+                opened = wait_optional(&mut self.dockerd_gate) => Step::Gate(opened),
+                versions = wait_optional(&mut self.version_lookup) => Step::Versions(versions),
+                () = sleep_until_opt(self.report_ready_at) => Step::ReportReady,
                 ready = wait_ready(&mut containerd.phase) => Step::Ready(CONTAINERD, ready),
                 ready = wait_ready(&mut dockerd.phase) => Step::Ready(DOCKERD, ready),
                 () = sleep_until_opt(timers[0]) => Step::Timer(CONTAINERD),
                 () = sleep_until_opt(timers[1]) => Step::Timer(DOCKERD),
-                command = commands.recv() => Step::Command(command),
             };
             match step {
                 Step::Exited(index, exit) => self.on_exit(index, exit),
-                Step::Ready(index, ready) => self.on_ready(index, ready).await,
+                Step::Ready(index, ready) => self.on_ready(index, ready),
+                Step::ReportReady => self.report_ready().await,
+                Step::Versions(versions) => {
+                    self.version_lookup = None;
+                    if let Some(versions) = versions {
+                        self.versions = versions;
+                        self.publish();
+                    }
+                    if self.report_ready_at.is_some() {
+                        self.report_ready().await;
+                    }
+                }
                 Step::Timer(index) => self.on_timer(index),
                 Step::Gate(opened) => self.on_gate(opened),
                 Step::Command(Some(Command::Shutdown { timeout, done })) => {
@@ -356,6 +375,9 @@ impl<L: Launcher> Supervisor<L> {
     }
 
     fn on_exit(&mut self, index: usize, exit: io::Result<ExitInfo>) {
+        // A pending Ready or version reply belongs to the old pair of processes.
+        self.report_ready_at = None;
+        self.version_lookup = None;
         let unit = &mut self.units[index];
         unit.child = None;
         let description = match exit {
@@ -392,7 +414,7 @@ impl<L: Launcher> Supervisor<L> {
         self.publish();
     }
 
-    async fn on_ready(&mut self, index: usize, ready: io::Result<()>) {
+    fn on_ready(&mut self, index: usize, ready: io::Result<()>) {
         let unit = &mut self.units[index];
         if let Err(e) = ready {
             unit.last_exit = Some(format!("readiness check failed: {e}"));
@@ -416,21 +438,26 @@ impl<L: Launcher> Supervisor<L> {
             && matches!(self.units[CONTAINERD].phase, Phase::Running)
             && matches!(self.units[DOCKERD].phase, Phase::Running)
         {
-            if let Ok(versions) = timeout(VERSIONS_TIMEOUT, self.launcher.versions()).await {
-                self.versions = versions;
-            }
-            self.ready_sent = true;
-            self.publish();
-            let health = self.health.borrow().clone();
-            let times = ReadyTimes {
-                containerd: self.ready_at[CONTAINERD],
-                dockerd: self.ready_at[DOCKERD],
-            };
-            let _ = self
-                .events
-                .send(SupervisorEvent::Ready(health, times))
-                .await;
+            // GH-312: include a quick /version in Ready. Continue slower lookups
+            // in the supervisor loop so exits and shutdown remain observable.
+            self.report_ready_at = Some(Instant::now() + READY_VERSION_BUDGET);
+            let lookup = timeout(VERSIONS_TIMEOUT, self.launcher.versions());
+            self.version_lookup = Some(Box::pin(async move { lookup.await.ok() }));
         }
+    }
+
+    async fn report_ready(&mut self) {
+        self.report_ready_at = None;
+        self.ready_sent = true;
+        let health = self.health.borrow().clone();
+        let times = ReadyTimes {
+            containerd: self.ready_at[CONTAINERD],
+            dockerd: self.ready_at[DOCKERD],
+        };
+        let _ = self
+            .events
+            .send(SupervisorEvent::Ready(health, times))
+            .await;
     }
 
     fn on_timer(&mut self, index: usize) {
@@ -452,6 +479,7 @@ impl<L: Launcher> Supervisor<L> {
     }
 
     async fn shutdown(&mut self, dockerd_timeout: Duration) {
+        self.version_lookup = None;
         for unit in &mut self.units {
             if unit.child.is_none() {
                 unit.phase = Phase::Stopped;
@@ -520,6 +548,8 @@ enum Step {
     Gate(Result<(), AgentError>),
     Exited(usize, io::Result<ExitInfo>),
     Ready(usize, io::Result<()>),
+    Versions(Option<Versions>),
+    ReportReady,
     Timer(usize),
     Command(Option<Command>),
 }
@@ -531,9 +561,9 @@ async fn wait_child<C: ChildProcess>(child: &mut Option<C>) -> io::Result<ExitIn
     }
 }
 
-async fn wait_gate(gate: &mut Option<Gate>) -> Result<(), AgentError> {
-    match gate {
-        Some(gate) => gate.as_mut().await,
+async fn wait_optional<T>(lookup: &mut Option<BoxFuture<T>>) -> T {
+    match lookup {
+        Some(lookup) => lookup.as_mut().await,
         None => std::future::pending().await,
     }
 }
@@ -579,6 +609,8 @@ mod tests {
         exits: HashMap<u32, UnboundedSender<ExitInfo>>,
         ignore_sigterm: Vec<Component>,
         never_ready: Vec<Component>,
+        version_delay: Duration,
+        version_queries: usize,
     }
 
     type Shared = Arc<Mutex<World>>;
@@ -658,7 +690,15 @@ mod tests {
         }
 
         fn versions(&self) -> BoxFuture<Versions> {
-            Box::pin(async {
+            let delay = {
+                let mut world = self.0.lock().unwrap();
+                world.version_queries += 1;
+                world.version_delay
+            };
+            Box::pin(async move {
+                if !delay.is_zero() {
+                    sleep(delay).await;
+                }
                 Versions {
                     agent: "test".to_owned(),
                     dockerd: Some("29.10.2".to_owned()),
@@ -770,6 +810,76 @@ mod tests {
         let containerd = h.spawn_times(Component::Containerd)[0];
         let dockerd = h.spawn_times(Component::Dockerd)[0];
         assert_eq!(dockerd, containerd);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_version_query_updates_health_after_one_prompt_ready() {
+        let mut h = Harness::start(|w| w.version_delay = Duration::from_secs(2));
+        let ready = timeout(Duration::from_millis(400), h.ready())
+            .await
+            .unwrap();
+        assert!(ready.is_ready());
+        assert_eq!(ready.versions.agent, "test");
+        assert_eq!(ready.versions.dockerd, None);
+        let updated = timeout(
+            Duration::from_secs(3),
+            h.wait_for(|h| h.versions.dockerd.is_some()),
+        )
+        .await
+        .unwrap();
+        assert!(updated.is_ready());
+        assert_eq!(updated.versions.dockerd.as_deref(), Some("29.10.2"));
+        assert_eq!(updated.versions.containerd.as_deref(), Some("v2.2.1"));
+        assert_eq!(h.world.lock().unwrap().version_queries, 1);
+        assert!(h.events.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_interrupts_the_initial_version_wait() {
+        let mut h = Harness::start(|w| w.version_delay = Duration::from_secs(60));
+        h.wait_for(Health::is_ready).await;
+        let actions = timeout(
+            Duration::from_millis(10),
+            h.shutdown(Duration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            &actions[2..],
+            [
+                Action::Terminate(Component::Dockerd),
+                Action::Terminate(Component::Containerd),
+            ],
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_exit_cancels_the_pending_ready_and_version_query() {
+        let mut h = Harness::start(|w| w.version_delay = Duration::from_secs(2));
+        h.wait_for(Health::is_ready).await;
+        h.crash(Component::Dockerd, ExitInfo::Code(1));
+        timeout(
+            Duration::from_millis(10),
+            h.wait_for(|h| h.dockerd.state == ComponentState::Restarting),
+        )
+        .await
+        .unwrap();
+        assert!(h.events.try_recv().is_err());
+        let ready = h.ready().await;
+        assert_eq!(ready.dockerd.restarts, 1);
+        assert_eq!(ready.versions.dockerd, None);
+        assert_eq!(h.world.lock().unwrap().version_queries, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_version_lookup_keeps_its_original_deadline() {
+        let mut h = Harness::start(|w| {
+            w.version_delay = VERSIONS_TIMEOUT + Duration::from_millis(10);
+        });
+        h.ready().await;
+        sleep(VERSIONS_TIMEOUT + Duration::from_secs(1)).await;
+        assert_eq!(h.health.borrow().versions.dockerd, None);
+        assert_eq!(h.world.lock().unwrap().version_queries, 1);
     }
 
     #[tokio::test(start_paused = true)]

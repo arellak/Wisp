@@ -176,6 +176,7 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     pub fn on_state(&mut self, state: &EngineState) {
         if state != &EngineState::Running {
             self.running.clear();
+            self.memory = None;
         }
         self.state = state.clone();
         self.redraw();
@@ -219,6 +220,9 @@ impl<H: EngineHost, S: TrayShell> TrayController<H, S> {
     }
 
     pub fn on_memory(&mut self, memory: Option<EngineMemory>) {
+        if self.state != EngineState::Running {
+            return;
+        }
         self.memory = memory;
         self.redraw();
     }
@@ -707,6 +711,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restart_does_not_reuse_the_previous_engine_memory() {
+        let mut h = harness(EngineState::Running, yes);
+        let memory = EngineMemory {
+            current: 200 << 20,
+            max: None,
+        };
+        h.controller.on_state(&EngineState::Running);
+        h.controller.on_memory(Some(memory));
+        assert!(tooltips(&h.shell).last().unwrap().contains("200MiB"));
+        h.controller.on_state(&EngineState::Stopping);
+        h.controller.on_memory(Some(memory));
+        h.controller.on_state(&EngineState::Running);
+        assert_eq!(
+            tooltips(&h.shell).last().map(String::as_str),
+            Some("Wisp: Engine running"),
+        );
+    }
+
+    #[tokio::test]
     async fn tray_engine_actions_are_confirmed_once_done() {
         let mut h = harness(EngineState::Stopped, yes);
         let mut states = h.engine.subscribe();
@@ -1013,7 +1036,7 @@ mod tests {
         }));
         eventually(|| {
             tooltips(&h.shell).last().map(String::as_str)
-                == Some("Wisp: Engine running, 300MiB of 1GiB memory")
+                == Some("Wisp: Engine running, 300MiB of 1GiB RAM incl. cache")
         })
         .await;
 
@@ -1028,7 +1051,7 @@ mod tests {
         }));
         eventually(|| {
             tooltips(&h.shell).last().map(String::as_str)
-                == Some("Wisp: Engine running, 300MiB of 1GiB memory, started by Code.exe")
+                == Some("Wisp: Engine running, 300MiB of 1GiB RAM incl. cache, started by Code.exe")
         })
         .await;
 

@@ -1,0 +1,20 @@
+[
+  {
+    "check": "after-prune",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)",
+    "status": 125
+  },
+  {
+    "check": "after-restart",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)",
+    "status": 125
+  },
+  {
+    "check": "after-interruption",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)"
+  },
+  {
+    "check": "after-upgrade",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)"
+  }
+]

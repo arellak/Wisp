@@ -78,8 +78,10 @@ pub async fn run(
         loop {
             let error = tokio::select! {
                 biased;
-                stopped = running.wait_for(|running| !*running) => match stopped {
-                    Ok(_) => break,
+                // A new Running event may be a whole stop/start coalesced by wispd.
+                // Replace the stream and lists even when the latest value is true.
+                changed = running.changed() => match changed {
+                    Ok(()) => break,
                     Err(_) => return,
                 },
                 error = session(&api, &options, &sink, &mut status, &mut retry) => error,
@@ -88,8 +90,8 @@ pub async fn run(
             status(&sink, FeedStatus::Reconnecting(error.to_string()));
             tokio::select! {
                 biased;
-                stopped = running.wait_for(|running| !*running) => match stopped {
-                    Ok(_) => break,
+                changed = running.changed() => match changed {
+                    Ok(()) => break,
                     Err(_) => return,
                 },
                 () = sleep(retry) => {}

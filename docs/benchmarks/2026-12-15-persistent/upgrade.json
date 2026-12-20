@@ -1,0 +1,11 @@
+{
+  "upgrade": true,
+  "ephemeral_mib": 0,
+  "refused_storage_change": true,
+  "reopened_images": 1,
+  "reopened_volumes": 1,
+  "bind_readback": "bound",
+  "verified": true,
+  "previous_payload_sha256": "3cbfdbb11097d4576c7ab668dff5a2842f3585cfe3ee5c7c3188b5eac96b0a47",
+  "updated_payload_sha256": "dcdc55433918360029c9a3e967b54e53f8d1c5fc9b99e3350799595399da86da"
+}

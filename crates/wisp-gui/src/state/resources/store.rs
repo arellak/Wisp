@@ -5,7 +5,9 @@ use std::{
 
 use super::{
     list::ResourceList,
-    types::{Change, ComposeProject, Container, Image, ImageEntry, Network, Scope, Volume},
+    types::{
+        Change, ComposeProject, Container, Image, ImageEntry, Network, Scope, Transition, Volume,
+    },
 };
 
 #[derive(Default, Clone)]
@@ -99,13 +101,13 @@ impl ResourceView<'_> {
         }
     }
 
-    /// A transition lasts until dockerd reports another state for the container.
+    /// A refresh may also catch an action in an intermediate state.
     fn carry_transitions(&self, items: &mut [Container]) {
         for item in items {
-            if let Some(old) = self.containers.get(&item.id)
-                && old.state == item.state
-            {
-                item.transition = old.transition;
+            if let Some(old) = self.containers.get(&item.id) {
+                item.transition = old
+                    .transition
+                    .filter(|t| old.state == item.state || !t.reached(item.state));
             }
         }
     }
@@ -184,7 +186,7 @@ impl ResourceView<'_> {
             Change::ContainerState { id, state } => match self.containers.get(&id) {
                 Some(mut container) if container.state != state => {
                     container.state = state;
-                    container.transition = None;
+                    container.transition = container.transition.filter(|t| !t.reached(state));
                     container.status = state.label().to_owned();
                     self.containers.update(|c, ops| c.upsert(container, ops));
                     Touched::CONTAINERS
@@ -197,18 +199,30 @@ impl ResourceView<'_> {
                 });
                 Touched::CONTAINERS
             }
-            Change::Transition { ids, transition } => {
+            Change::Transition {
+                ids,
+                generation,
+                op,
+            } => {
+                let transition = op.map(|op| Transition { generation, op });
                 let mut marked = false;
                 self.containers.update(|c, ops| {
                     for id in &ids {
-                        if let Some(container) = c.get(id)
-                            && container.transition != transition
+                        let Some(container) = c.get(id) else {
+                            continue;
+                        };
+                        // A Docker event can allow a second action before the first
+                        // request returns. Its late response must not clear the new one.
+                        if container.transition == transition
+                            || (transition.is_none()
+                                && container.transition.map(|t| t.generation) != Some(generation))
                         {
-                            let mut container = container.clone();
-                            container.transition = transition;
-                            c.upsert(container, ops);
-                            marked = true;
+                            continue;
                         }
+                        let mut container = container.clone();
+                        container.transition = transition;
+                        c.upsert(container, ops);
+                        marked = true;
                     }
                 });
                 if marked {

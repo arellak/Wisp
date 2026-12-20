@@ -5,7 +5,7 @@ use std::{
     fs, io,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 
@@ -22,11 +22,11 @@ use wisp_agent_proto::{
     DaemonSettings, DiskStats, Event, Exit, ExitReason, Frame, FrameKind, Health, HostMessage,
     PROTOCOL_VERSION, Ready, ReclaimMode, Reply, Request, RequestId, StartTimings, Stats, Target,
     Token, Versions,
-    daemon::{DATA_ROOT, DOCKER_SOCKET},
+    daemon::{DATA_ROOT, DOCKER_SOCKET, FirewallBackend},
 };
 
 use super::{
-    disk, env,
+    disk, egress, env,
     launcher::{DockerdValidator, EngineLauncher},
     mounts::DriveFs,
     oom::{self, OomTarget},
@@ -43,7 +43,7 @@ use crate::{
     log::Logger,
     meminfo,
     metrics::MetricsReader,
-    mounts::Pins,
+    mounts::worker::MountWorker,
     netinfo,
     streams::{Connector, Streams},
     supervisor::{Command, Gate, ReadyTimes, RestartPolicy, Supervisor, SupervisorEvent},
@@ -55,11 +55,15 @@ const FLUSH_GRACE: Duration = Duration::from_secs(5);
 /// The distro's root filesystem is its ext4.vhdx; the engine data lives on it.
 const ROOT_FS: &str = "/";
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ServeOptions {
     pub control: ControlChannel,
     pub control_secret: Option<SecretSource>,
     pub cgroup_root: PathBuf,
+    /// Only set after the fast profile's namespace checks have succeeded.
+    pub fast_profile: bool,
+    /// Opened before unsharing when the dedicated profile explicitly opted into egress.
+    pub original_net: Option<fs::File>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -143,6 +147,8 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
         options.cgroup_root,
         boot_id,
         shared_vm,
+        options.fast_profile,
+        options.original_net,
     );
     agent
         .send(&AgentMessage::Hello(AgentHello {
@@ -181,6 +187,10 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
             },
             Some(line) = logs.recv() => agent.send(&AgentMessage::Event(Event::Log(line))).await,
             event = recv_event(&mut agent.events) => agent.on_supervisor_event(event).await,
+            status = egress::exited(&mut agent.egress) => {
+                logger.error(format!("fast egress helper exited unexpectedly: {status:?}"));
+                break (ExitReason::Fatal, DEFAULT_SHUTDOWN_TIMEOUT);
+            },
             () = health_changed(&mut agent.health) => agent.send_health().await,
             id = agent.streams.next_finished() => agent.streams.remove(id),
             _ = sigterm.recv() => break (ExitReason::Signal, DEFAULT_SHUTDOWN_TIMEOUT),
@@ -192,21 +202,26 @@ pub async fn run(options: ServeOptions) -> Result<ExitReason, ServeError> {
         "shutting down ({reason:?}, dockerd timeout {timeout:?})",
     ));
     agent.shutdown(timeout).await;
-    while let Ok(line) = logs.try_recv() {
-        agent.send(&AgentMessage::Event(Event::Log(line))).await;
-    }
-    let dropped = logger.take_dropped();
-    if dropped > 0 {
-        eprintln!("wisp-agent: warn: dropped {dropped} log lines");
-    }
-    agent
-        .send(&AgentMessage::Exiting(Exit {
-            reason,
-            error: None,
-        }))
-        .await;
-    drop(agent);
-    carrier::close(outbox, writer_task, FLUSH_GRACE).await?;
+    carrier::close_after(outbox, writer_task, FLUSH_GRACE, async move {
+        if let Some(frame) = agent.deferred_ack.take() {
+            let _ = agent.outbox.send(frame).await;
+        }
+        agent.send_health().await;
+        while let Ok(line) = logs.try_recv() {
+            agent.send(&AgentMessage::Event(Event::Log(line))).await;
+        }
+        let dropped = logger.take_dropped();
+        if dropped > 0 {
+            eprintln!("wisp-agent: warn: dropped {dropped} log lines");
+        }
+        agent
+            .send(&AgentMessage::Exiting(Exit {
+                reason,
+                error: None,
+            }))
+            .await;
+    })
+    .await?;
     Ok(reason)
 }
 
@@ -253,6 +268,7 @@ async fn health_changed(health: &mut Option<watch::Receiver<Health>>) {
 
 #[derive(Default)]
 struct Engine {
+    tasks: super::fast::Tasks,
     cgroups: Option<Cgroups>,
     metrics: Option<MetricsReader>,
     vsock: Option<JoinHandle<()>>,
@@ -289,15 +305,19 @@ struct Agent {
     boot_id: Option<String>,
     /// WSL's utility VM runs the user's other distros too, so nothing VM-wide is touched.
     shared_vm: bool,
+    fast_profile: bool,
+    original_net: Option<fs::File>,
+    egress: Option<egress::Egress>,
     daemon_file: Arc<DaemonFile<DockerdValidator>>,
     streams: Streams<DockerSocket>,
     engine: Option<Engine>,
     health: Option<watch::Receiver<Health>>,
     events: Option<mpsc::Receiver<SupervisorEvent>>,
     send_failed: bool,
+    deferred_ack: Option<Frame>,
     configured_at: Option<Instant>,
     prepared_at: Option<Instant>,
-    pins: Arc<Mutex<Pins<DriveFs>>>,
+    mounts: Option<MountWorker>,
 }
 
 impl Agent {
@@ -307,6 +327,8 @@ impl Agent {
         cgroup_root: PathBuf,
         boot_id: Option<String>,
         shared_vm: bool,
+        fast_profile: bool,
+        original_net: Option<fs::File>,
     ) -> Self {
         Self {
             streams: Streams::new(DockerSocket, outbox.clone()),
@@ -315,14 +337,18 @@ impl Agent {
             cgroup_root,
             boot_id,
             shared_vm,
+            fast_profile,
+            original_net,
+            egress: None,
             daemon_file: Arc::new(DaemonFile::new(env::DOCKER_CONFIG_DIR, DockerdValidator)),
             engine: None,
             health: None,
             events: None,
             send_failed: false,
+            deferred_ack: None,
             configured_at: None,
             prepared_at: None,
-            pins: Arc::new(Mutex::new(Pins::new(DriveFs))),
+            mounts: None,
         }
     }
 
@@ -369,8 +395,38 @@ impl Agent {
                 id,
                 request: Request::Shutdown { timeout },
             } => {
-                self.respond(id, Ok(Reply::Ok)).await;
+                let ack = AgentMessage::Response {
+                    id,
+                    outcome: wisp_agent_proto::Outcome::Result(Reply::Ok),
+                };
+                match self.outbox.try_control(&ack) {
+                    Ok(frame) => self.deferred_ack = frame,
+                    Err(e) => self
+                        .logger
+                        .warn(format!("cannot acknowledge shutdown: {e}")),
+                }
                 Some(timeout)
+            }
+            HostMessage::Request {
+                id,
+                request: Request::FastTask(request),
+            } => {
+                let ready = self.current_health().dockerd.state == ComponentState::Running;
+                let result = match self.engine.as_mut() {
+                    Some(engine) if ready => {
+                        engine
+                            .tasks
+                            .submit(id, request, self.outbox.clone(), self.logger.clone())
+                    }
+                    _ => Err(AgentError::new(
+                        AgentErrorCode::NotReady,
+                        "engine not ready",
+                    )),
+                };
+                if let Err(e) = result {
+                    self.respond(id, Err(e)).await;
+                }
+                None
             }
             HostMessage::Request {
                 id,
@@ -390,7 +446,7 @@ impl Agent {
                 id,
                 request: request @ (Request::WatchMounts(_) | Request::FileEvents(_)),
             } => {
-                self.spawn_mounts(id, request);
+                self.spawn_mounts(id, request).await;
                 None
             }
             HostMessage::Request { id, request } => {
@@ -431,49 +487,40 @@ impl Agent {
         });
     }
 
-    /// Walking a large source over 9P takes a while; the control loop must not wait for it.
-    /// The lock keeps requests in the order wispd sent them.
-    fn spawn_mounts(&self, id: RequestId, request: Request) {
+    /// Submit in carrier order before spawning the lightweight reply task.
+    async fn spawn_mounts(&mut self, id: RequestId, request: Request) {
+        let sources = match &request {
+            Request::WatchMounts(m) => m.sources.len(),
+            _ => 0,
+        };
+        let worker = self
+            .mounts
+            .get_or_insert_with(|| MountWorker::start(DriveFs::new()));
+        let done = match worker.submit(request) {
+            Ok(done) => done,
+            Err(e) => {
+                self.respond(id, Err(e)).await;
+                return;
+            }
+        };
         let outbox = self.outbox.clone();
         let logger = self.logger.clone();
-        let pins = Arc::clone(&self.pins);
         tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                let mut pins = pins.lock().unwrap_or_else(PoisonError::into_inner);
-                match request {
-                    Request::WatchMounts(mounts) => {
-                        let count = mounts.sources.len();
-                        let report = pins.watch(mounts.sources);
-                        Some((Reply::Mounts(report), count))
-                    }
-                    Request::FileEvents(changed) => {
-                        Some((Reply::FileEvents(pins.changed(changed.paths)), 0))
-                    }
-                    _ => None,
+            let outcome = done.await.unwrap_or_else(|_| {
+                Err(AgentError::new(AgentErrorCode::Internal, "file event worker exited"))
+            }).map(|(reply, reached_limit)| {
+                if let Reply::Mounts(report) = &reply {
+                    logger.info(format!(
+                        "file events: {sources} bind sources, {} directories pinned{}",
+                        report.pinned,
+                        if report.truncated { " (limit reached)" } else { "" },
+                    ));
                 }
-            })
-            .await;
-            let outcome = match result {
-                Ok(Some((reply, sources))) => {
-                    if let Reply::Mounts(report) = &reply {
-                        logger.info(format!(
-                            "file events: {sources} bind sources, {} directories pinned{}",
-                            report.pinned,
-                            if report.truncated {
-                                " (limit reached)"
-                            } else {
-                                ""
-                            },
-                        ));
-                    }
-                    Ok(reply)
+                if reached_limit {
+                    logger.warn("file events: directory or descriptor limit reached, coverage is partial");
                 }
-                Ok(None) => Err(AgentError::new(
-                    AgentErrorCode::Internal,
-                    "not a mount request",
-                )),
-                Err(e) => Err(AgentError::new(AgentErrorCode::Internal, e.to_string())),
-            };
+                reply
+            });
             let message = AgentMessage::Response {
                 id,
                 outcome: outcome.into(),
@@ -570,8 +617,12 @@ impl Agent {
         let origin = fs::read_to_string("/proc/self/cgroup")
             .ok()
             .and_then(|text| own_cgroup(&text));
-        let cgroups =
-            Cgroups::setup(&self.cgroup_root, std::process::id(), origin).map_err(cgroup_error)?;
+        let setup = if self.fast_profile {
+            Cgroups::setup_fast
+        } else {
+            Cgroups::setup
+        };
+        let cgroups = setup(&self.cgroup_root, std::process::id(), origin).map_err(cgroup_error)?;
         self.logger.info(format!(
             "cgroup {}/wisp ready; enabled {:?} in {}/cgroup.subtree_control",
             self.cgroup_root.display(),
@@ -596,6 +647,29 @@ impl Agent {
         engine.metrics = Some(MetricsReader::new(cgroups.root()));
         engine.cgroups = Some(cgroups);
         applied.map_err(cgroup_error)?;
+        if let Some(original) = self.original_net.take() {
+            if !self.fast_profile
+                || !self.shared_vm
+                || self.cgroup_root != Path::new("/sys/fs/cgroup")
+            {
+                return Err(AgentError::new(
+                    AgentErrorCode::Unsupported,
+                    "egress requires an isolated WSL fast profile",
+                ));
+            }
+            let helper = egress::Egress::start(original).await.map_err(|e| {
+                AgentError::new(AgentErrorCode::Unsupported, format!("fast egress: {e}"))
+            })?;
+            self.egress = Some(helper);
+            self.logger.info("fast egress enabled with slirp4netns");
+        }
+        engine.tasks.version = fast_tasks_enabled(
+            self.fast_profile,
+            self.shared_vm,
+            &self.cgroup_root,
+            config.protocol_version,
+        )
+        .then_some(config.protocol_version);
 
         let daemon = config
             .engine
@@ -630,8 +704,21 @@ impl Agent {
         }
 
         let (events_tx, events_rx) = mpsc::channel(8);
+        let fast_crun = self.fast_profile && uses_bundled_crun(user_daemon);
+        let fast_nft = self.fast_profile
+            && self.shared_vm
+            && self.egress.is_none()
+            && self.cgroup_root == Path::new("/sys/fs/cgroup")
+            && user_daemon.firewall_backend() == FirewallBackend::Nftables
+            && fs::read_to_string("/etc/wisp-release")
+                .is_ok_and(|text| text.lines().any(|line| line == "WISP_FAST_NFT=1"));
+        if fast_nft {
+            self.logger.info("using private Fast nftables frontend");
+        }
         let (supervisor, health) = Supervisor::new(
-            EngineLauncher::new(self.logger.clone(), self.daemon_file.path().to_path_buf()),
+            EngineLauncher::new(self.logger.clone(), self.daemon_file.path().to_path_buf())
+                .with_fast_crun(fast_crun)
+                .with_fast_nft(fast_nft),
             RestartPolicy::default(),
             VERSION,
             events_tx,
@@ -723,6 +810,7 @@ impl Agent {
                     AgentError::new(AgentErrorCode::Io, format!("statvfs {ROOT_FS}: {e}"))
                 }),
             Request::Trim
+            | Request::FastTask(_)
             | Request::ApplyDaemon(_)
             | Request::WatchMounts(_)
             | Request::FileEvents(_)
@@ -804,10 +892,12 @@ impl Agent {
     }
 
     async fn shutdown(&mut self, timeout: Duration) {
+        self.mounts = None;
         self.streams.abort_all();
         let Some(mut engine) = self.engine.take() else {
             return;
         };
+        engine.tasks.shutdown(&self.logger).await;
         if let Some(applier) = engine.daemon.as_mut() {
             applier.shutdown().await;
         }
@@ -830,7 +920,11 @@ impl Agent {
                 }
             }
             let _ = task.await;
-            self.send_health().await;
+        }
+        if let Some(helper) = self.egress.take()
+            && let Err(error) = helper.stop().await
+        {
+            self.logger.warn(format!("fast egress cleanup: {error}"));
         }
         if let Some(cgroups) = engine.cgroups {
             let pid = std::process::id();
@@ -849,6 +943,39 @@ impl Agent {
     }
 }
 
+/// Respect custom runtime aliases. BuildKit only takes the bundled executable
+/// when the profile's default runtime actually refers to that implementation.
+fn uses_bundled_crun(daemon: &DaemonSettings) -> bool {
+    let extra = &daemon.extra;
+    let runtimes = extra.get("runtimes");
+    match extra
+        .get("default-runtime")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("wisp-crun") => runtimes
+            .and_then(|r| r.get("wisp-crun"))
+            .and_then(|r| r.get("runtimeType"))
+            .is_some_and(|ty| ty == "io.containerd.wisp-crun.v2"),
+        // The daemon merge supplies the pinned crun path if no alias is set.
+        Some("crun") => runtimes
+            .and_then(|r| r.get("crun"))
+            .is_none_or(|r| r["path"] == "/usr/local/bin/crun"),
+        _ => false,
+    }
+}
+
+fn fast_tasks_enabled(
+    fast_profile: bool,
+    shared_vm: bool,
+    cgroup_root: &Path,
+    version: wisp_agent_proto::ProtocolVersion,
+) -> bool {
+    fast_profile
+        && shared_vm
+        && cgroup_root == Path::new("/sys/fs/cgroup")
+        && version.supports(wisp_agent_proto::task::VERSION)
+}
+
 fn cgroup_error(error: CgroupError) -> AgentError {
     let code = match &error {
         CgroupError::Limits(_) => AgentErrorCode::InvalidArgument,
@@ -856,4 +983,50 @@ fn cgroup_error(error: CgroupError) -> AgentError {
         CgroupError::Io { .. } | CgroupError::StillPopulated(_) => AgentErrorCode::Io,
     };
     AgentError::new(code, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use wisp_agent_proto::{PROTOCOL_VERSION, ProtocolVersion};
+
+    #[test]
+    fn only_bundled_crun_defaults_select_the_build_executor() {
+        use serde_json::json;
+        for (settings, expected) in [
+            (json!({}), false),
+            (json!({"default-runtime":"wisp"}), false),
+            (json!({"default-runtime":"crun"}), true),
+            (
+                json!({"default-runtime":"crun","runtimes":{"crun":{"path":"/custom"}}}),
+                false,
+            ),
+            (
+                json!({"default-runtime":"wisp-crun","runtimes":{"wisp-crun":{"runtimeType":"io.containerd.wisp-crun.v2"}}}),
+                true,
+            ),
+            (
+                json!({"default-runtime":"wisp-crun","runtimes":{"wisp-crun":{"runtimeType":"other.v2"}}}),
+                false,
+            ),
+        ] {
+            let daemon = serde_json::from_value(settings).unwrap();
+            assert_eq!(super::uses_bundled_crun(&daemon), expected);
+        }
+    }
+
+    #[test]
+    fn task_requests_require_a_dedicated_fast_profile_and_compatible_peer() {
+        let enabled = |fast, shared, root: &str, version| {
+            super::fast_tasks_enabled(fast, shared, Path::new(root), version)
+        };
+        let root = "/sys/fs/cgroup";
+        assert!(enabled(true, true, root, PROTOCOL_VERSION));
+        assert!(!enabled(false, true, root, PROTOCOL_VERSION));
+        assert!(!enabled(true, false, root, PROTOCOL_VERSION));
+        assert!(!enabled(true, true, "/tmp/test", PROTOCOL_VERSION));
+        let older = ProtocolVersion { major: 1, minor: 4 };
+        assert!(!enabled(true, true, root, older));
+    }
 }

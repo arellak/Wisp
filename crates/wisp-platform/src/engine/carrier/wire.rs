@@ -157,9 +157,12 @@ fn is_disconnect(e: &io::Error) -> bool {
 }
 
 /// Waits until the writer has flushed everything queued before `outbox` was dropped.
-pub(super) async fn close_writer(outbox: Outbox, writer: JoinHandle<()>, grace: Duration) {
+pub(super) async fn close_writer(outbox: Outbox, mut writer: JoinHandle<()>, grace: Duration) {
     drop(outbox);
-    let _ = timeout(grace, writer).await;
+    if timeout(grace, &mut writer).await.is_err() {
+        writer.abort();
+        let _ = writer.await;
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +188,15 @@ mod tests {
             assert_eq!(frame.nonce().unwrap(), i);
         }
         assert!(inbox.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stalled_writer_does_not_survive_the_close_deadline() {
+        let (writer, _blocked_peer) = duplex(1);
+        let (outbox, task) = spawn_writer(writer);
+        let retained = outbox.clone();
+        close_writer(outbox, task, Duration::ZERO).await;
+        assert!(retained.is_closed());
     }
 
     #[tokio::test]

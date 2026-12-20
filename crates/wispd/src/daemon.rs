@@ -10,7 +10,7 @@ use wisp_agent_proto::{
     daemon::{self, ApplyMode, DaemonSettings},
 };
 use wisp_core::{Config, EngineState, ErrorCode, resources::EngineStats};
-use wisp_engine::relay::StartRecord;
+use wisp_engine::relay::{Activity, RequestKind, StartRecord};
 use wisp_ipc::{
     EngineVersions, ErrorPayload, Event, EventBus, Handler, Method, Reply, VersionInfo,
 };
@@ -37,6 +37,8 @@ pub struct Daemon<H> {
     metrics: Arc<History>,
     updates: Option<Arc<dyn UpdateApi>>,
     lazy_starts: Arc<StartRecord>,
+    activity: Arc<Activity>,
+    fast_tasks: bool,
 }
 
 impl<H: EngineHost> Daemon<H> {
@@ -62,7 +64,19 @@ impl<H: EngineHost> Daemon<H> {
             metrics: Arc::default(),
             updates: None,
             lazy_starts: Arc::default(),
+            activity: Arc::default(),
+            fast_tasks: false,
         }
+    }
+
+    pub fn with_activity(mut self, activity: Arc<Activity>) -> Self {
+        self.activity = activity;
+        self
+    }
+
+    pub fn with_fast_tasks(mut self, enabled: bool) -> Self {
+        self.fast_tasks = enabled;
+        self
     }
 
     pub fn with_lazy_starts(mut self, lazy_starts: Arc<StartRecord>) -> Self {
@@ -164,6 +178,55 @@ impl<H: EngineHost> Daemon<H> {
         self.engine.start().await
     }
 
+    async fn fast_task(
+        &self,
+        request: wisp_agent_proto::task::TaskRequest,
+    ) -> Result<Reply, ErrorPayload> {
+        request
+            .validate()
+            .map_err(|why| ErrorPayload::new(ErrorCode::InvalidArgument, why))?;
+        if !self.fast_tasks || wisp_core::policy::current().disable_tools {
+            return Err(ErrorPayload::new(
+                ErrorCode::NotImplemented,
+                "fast tasks require the isolated Wisp profile and permission to use Tools",
+            ));
+        }
+        // A task isn't a Docker container. Hold off idle shutdown and reclaim explicitly.
+        let _busy = self.activity.enter(RequestKind::Heavy).await;
+        let control = self.engine.control().ok_or_else(|| {
+            ErrorPayload::new(ErrorCode::EngineNotRunning, "start the Wisp engine first")
+        })?;
+        let required = request.required_version();
+        if !control
+            .protocol_version()
+            .is_some_and(|v| v.supports(required))
+        {
+            return Err(ErrorPayload::new(
+                ErrorCode::NotImplemented,
+                format!("this fast task requires agent protocol {required} or later"),
+            ));
+        }
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            control.request(Request::FastTask(request)),
+        )
+        .await
+        .map_err(|_| {
+            ErrorPayload::new(
+                ErrorCode::IpcTimeout,
+                "fast task timed out, outcome unknown",
+            )
+        })?
+        .map_err(|e| ErrorPayload::from_error(&e))?;
+        match result {
+            AgentReply::FastTask(result) => Ok(Reply::FastTask(result)),
+            _ => Err(ErrorPayload::new(
+                ErrorCode::AgentProtocol,
+                "unexpected reply to fast task",
+            )),
+        }
+    }
+
     async fn stats(&self) -> Result<EngineStats, ErrorPayload> {
         let control = self.engine.control().ok_or_else(|| {
             ErrorPayload::new(ErrorCode::EngineNotRunning, "the engine is not running")
@@ -216,6 +279,7 @@ impl<H: EngineHost> Handler for Daemon<H> {
     async fn handle(&self, method: Method) -> Result<Reply, ErrorPayload> {
         match method {
             Method::GetState => Ok(Reply::State(self.engine.state())),
+            Method::FastTask(request) => self.fast_task(request).await,
             Method::StartEngine => engine_reply(self.engine.start().await),
             Method::StopEngine => engine_reply(self.engine.stop().await),
             Method::RestartEngine => engine_reply(self.restart_engine().await),
@@ -360,9 +424,16 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct StubControl(Mutex<Vec<Request>>);
+    struct StubControl {
+        requests: Mutex<Vec<Request>>,
+        version: Mutex<Option<wisp_agent_proto::ProtocolVersion>>,
+    }
 
     impl AgentControl for StubControl {
+        fn protocol_version(&self) -> Option<wisp_agent_proto::ProtocolVersion> {
+            *self.version.lock().unwrap()
+        }
+
         fn request(&self, request: Request) -> RequestFuture<'_> {
             Box::pin(async move {
                 if matches!(request, Request::Health) {
@@ -383,7 +454,11 @@ mod tests {
                         disk: None,
                     }));
                 }
-                self.0.lock().unwrap().push(request);
+                if matches!(request, Request::FastTask(_)) {
+                    self.requests.lock().unwrap().push(request);
+                    return Ok(AgentReply::FastTask(Default::default()));
+                }
+                self.requests.lock().unwrap().push(request);
                 Ok(AgentReply::Daemon(daemon::DaemonChange {
                     mode: ApplyMode::Reload,
                     changed: vec!["debug".to_owned()],
@@ -481,6 +556,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fast_tasks_reject_unsafe_arguments_and_unsupported_peers_without_dispatch() {
+        use wisp_agent_proto::task::TaskRequest;
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        let prune = Method::FastTask(TaskRequest::Prune {});
+        let disabled = daemon.handle(prune.clone()).await.unwrap_err();
+        assert_eq!(disabled.code, ErrorCode::NotImplemented);
+        let daemon = daemon.with_fast_tasks(true);
+        let stopped = daemon.handle(prune.clone()).await.unwrap_err();
+        assert_eq!(stopped.code, ErrorCode::EngineNotRunning);
+        assert!(engine.calls().is_empty());
+        engine.state.send_replace(EngineState::Running);
+        let unsafe_request = Method::FastTask(TaskRequest::Run {
+            image: "../../outside".into(),
+            argv: vec!["/bin/true".into()],
+        });
+        let rejected = daemon.handle(unsafe_request).await.unwrap_err();
+        assert_eq!(rejected.code, ErrorCode::InvalidArgument);
+        let legacy = daemon.handle(prune).await.unwrap_err();
+        assert_eq!(legacy.code, ErrorCode::NotImplemented);
+        assert!(engine.control.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_peer_tasks_require_an_agent_with_peer_support() {
+        use wisp_agent_proto::task::{PEER_VERSION, TaskRequest, VERSION};
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StubEngine::new(false);
+        let (daemon, _) = daemon(&dir, engine.clone());
+        let daemon = daemon.with_fast_tasks(true);
+        engine.state.send_replace(EngineState::Running);
+        let peer = |port| TaskRequest::RunPeer {
+            image: format!("sha256:{}", "a".repeat(64)),
+            argv: vec![String::from("id")],
+            port,
+            prepared: true,
+            bridge: false,
+            fresh: true,
+        };
+        *engine.control.version.lock().unwrap() = Some(VERSION);
+        let unsupported = daemon.fast_task(peer(80)).await.unwrap_err();
+        assert_eq!(unsupported.code, ErrorCode::NotImplemented);
+        assert!(engine.control.requests.lock().unwrap().is_empty());
+        daemon.fast_task(TaskRequest::Prune {}).await.unwrap();
+        *engine.control.version.lock().unwrap() = Some(PEER_VERSION);
+        let invalid = daemon.fast_task(peer(0)).await.unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::InvalidArgument);
+        daemon.fast_task(peer(80)).await.unwrap();
+        assert_eq!(
+            *engine.control.requests.lock().unwrap(),
+            [
+                Request::FastTask(TaskRequest::Prune {}),
+                Request::FastTask(peer(80)),
+            ],
+        );
+    }
+
+    #[tokio::test]
     async fn reports_the_engine_state() {
         let dir = tempfile::tempdir().unwrap();
         let engine = StubEngine::new(false);
@@ -513,7 +649,7 @@ mod tests {
         };
         assert_eq!(versions.dockerd.as_deref(), Some("29.1.3"));
         assert_eq!(versions.containerd.as_deref(), Some("v2.2.1"));
-        assert!(engine.control.0.lock().unwrap().is_empty());
+        assert!(engine.control.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -578,7 +714,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            engine.control.0.lock().unwrap().is_empty(),
+            engine.control.requests.lock().unwrap().is_empty(),
             "a stopped engine reads the change at its next start",
         );
 
@@ -598,7 +734,7 @@ mod tests {
             .handle(Method::SetConfig(Box::new(config)))
             .await
             .unwrap();
-        let sent = engine.control.0.lock().unwrap().clone();
+        let sent = engine.control.requests.lock().unwrap().clone();
         assert_eq!(
             sent.len(),
             2,
@@ -627,17 +763,17 @@ mod tests {
             .handle(Method::SetConfig(Box::new(config)))
             .await
             .unwrap();
-        assert!(engine.control.0.lock().unwrap().is_empty());
+        assert!(engine.control.requests.lock().unwrap().is_empty());
         engine.state.send_replace(EngineState::Running);
         tokio::time::timeout(Duration::from_secs(5), async {
-            while engine.control.0.lock().unwrap().is_empty() {
+            while engine.control.requests.lock().unwrap().is_empty() {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
         assert!(matches!(
-            &engine.control.0.lock().unwrap()[0],
+            &engine.control.requests.lock().unwrap()[0],
             Request::ApplyDaemon(settings) if settings.debug == Some(true),
         ));
         sync.abort();

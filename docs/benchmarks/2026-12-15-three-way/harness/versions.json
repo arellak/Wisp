@@ -1,0 +1,45 @@
+{
+  "stock": {
+    "commit": "827cbf98c20dc11fd41e1a0d581bcc23c6bb2138",
+    "msi": "3fc54f708afcb479efd591a5ab0f0b72e1dd78593aad81e5e15f34897947c0fb",
+    "distro": "0.1.1",
+    "runtime": "runc",
+    "files": {
+      "docker.exe": "d030583674a72834f08ada170e71cf42339ee5528b93fda65ad939f8b546a50c",
+      "docker-buildx.exe": "4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387",
+      "wisp-distro.tar.gz": "b63cf524e7fcf766e61395bdf077e6fc1dca2f1ace4992ce669a4dd9335dce66",
+      "docker-compose.exe": "7a0e8c884521adfb5dbf7c6250f89172cd7f5cb68ce284c401cc3fe1a116f988",
+      "wispd.exe": "7e68aa39303c130f36215729ab66197d83ad1b13f4df0c6a73a32f1dab2a9e76",
+      "wisp.exe": "537da18933b343772f1b3b523840814b74d45379e3f8e54f26be1e18c6a21775"
+    }
+  },
+  "shim": {
+    "commit": "1d3653c6db31d1a46419aafc780ae9111de9bee8",
+    "msi": "f8502e03d840d602a95bfe16c90eaeb57a9d32a540f4dcd00b6b66bb6aaa64df",
+    "distro": "0.2.0",
+    "runtime": "wisp",
+    "files": {
+      "docker.exe": "d030583674a72834f08ada170e71cf42339ee5528b93fda65ad939f8b546a50c",
+      "docker-buildx.exe": "4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387",
+      "wisp-distro.tar.gz": "9764d9d44c42655b5bb8892bea07c70e4a58082f49378ca93c27e681e8ef19c2",
+      "docker-compose.exe": "7a0e8c884521adfb5dbf7c6250f89172cd7f5cb68ce284c401cc3fe1a116f988",
+      "wispd.exe": "4da0e67ed2ae4414c1be6ee8f48383d506268b52a4c6f02abc7079cbbc7826a6",
+      "wisp.exe": "dcd2c7ba23fa048198eaeaa7676f3fecb35fbf954ada9554ebd85d71c4a5b23e"
+    }
+  },
+  "fast": {
+    "commit": "23a020aa0549-dirty",
+    "distro": "0.3.0",
+    "runtime": "wisp-crun",
+    "files": {
+      "wisp-distro.tar.gz": "1c517bdc423c8080866882e408b0cee996b1848900f8982b9886d553104910e3",
+      "wisp-distro.vhdx": "7524add4feac9deb883ea5cb09e3698d22f88e3d86c05f731de2a76eb76f67ec",
+      "wisp.exe": "6e47dfaa725692e25ced597506e972484c12f99f98f5db816bbdbe1f1c54f3ef",
+      "wispd.exe": "3206864ec3c945bb99753b6fbbd78c6c3c7810a896eb2bd6bc719a6f01cbf9db",
+      "docker.exe": "d030583674a72834f08ada170e71cf42339ee5528b93fda65ad939f8b546a50c",
+      "docker-compose.exe": "7a0e8c884521adfb5dbf7c6250f89172cd7f5cb68ce284c401cc3fe1a116f988",
+      "Wisp.Fast.psm1": "b891403722be2ef5d37bdd8d7ea5ead972ccbf177126f428cec101f4e04defa1",
+      "docker-buildx.exe": "4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387"
+    }
+  }
+}

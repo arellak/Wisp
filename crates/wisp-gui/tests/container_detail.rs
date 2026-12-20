@@ -350,6 +350,7 @@ fn container_detail_view() {
     shot("detail-stats");
 
     app.invoke_container_detail_action(ui::ContainerOp::Stop);
+    app.invoke_container_detail_action(ui::ContainerOp::Stop);
     app.invoke_open_terminal();
     let target = Target {
         id: ID.to_owned(),
@@ -359,6 +360,7 @@ fn container_detail_view() {
         recorded.take(),
         [
             Request::Containers {
+                generation: 1,
                 op: ContainerOp::Stop,
                 targets: vec![target.clone()],
             },

@@ -23,6 +23,7 @@ export component StatCard inherits Rectangle {
             color: Theme.fg-muted;
             font-size: Theme.font-size-s;
             font-weight: Theme.weight-semibold;
+            overflow: elide;
             accessible-role: AccessibleRole.none;
         }
         Text {
@@ -35,6 +36,7 @@ export component StatCard inherits Rectangle {
         }
         Text {
             text: root.tile.detail;
+            height: 36px;
             color: Theme.fg-muted;
             font-size: Theme.font-size-s;
             overflow: elide;

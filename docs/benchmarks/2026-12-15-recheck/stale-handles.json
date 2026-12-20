@@ -1,0 +1,26 @@
+[
+  {
+    "check": "after-prune",
+    "command": "/bin/echo unexpected-stale-preparation",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)",
+    "status": 125
+  },
+  {
+    "check": "after-restart",
+    "command": "/bin/echo unexpected-stale-preparation",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)",
+    "status": 125
+  },
+  {
+    "check": "after-interruption",
+    "command": "/bin/echo unexpected-stale-preparation",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)",
+    "status": 125
+  },
+  {
+    "check": "after-upgrade",
+    "command": "/bin/echo unexpected-stale-preparation",
+    "error": "wisp fast: wisp-agent reported a failure: image is not prepared in this engine (io) (engine_failed)",
+    "status": 125
+  }
+]

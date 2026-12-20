@@ -108,6 +108,7 @@ export struct ContainerRow {
     short-id: string,
     running: bool,
     paused: bool,
+    busy: bool,
 }
 
 export enum ContainerOp { start, stop, restart, pause, unpause }
@@ -319,6 +320,7 @@ export struct ComposeRun {
     visible: bool,
     id: int,
     phase: ProcessPhase,
+    project: string,
     title: string,
     command: string,
     message: string,
@@ -364,6 +366,7 @@ export struct ContainerDetail {
     state: string,
     tone: StatusTone,
     removed: bool,
+    busy: bool,
     can-start: bool,
     can-stop: bool,
     can-restart: bool,
