@@ -26,6 +26,33 @@ function samples(product, scenario, key) {
   return values;
 }
 
+test("the homepage selector offers only Wisp vs Docker Desktop memory and image builds", () => {
+  const page = read("website/index.html");
+  const controls = [...page.matchAll(/<input\b[^>]*name="benchmark"[^>]*>/g)].map(m => m[0]);
+  const ids = [...page.matchAll(/<div class="bench-panel" id="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(ids, ["host-panel", "build-panel"]);
+  assert.deepEqual(controls.map(c => c.match(/aria-controls="([^"]+)"/)[1]), ids);
+  assert.deepEqual(controls.map(c => /\bchecked\b/.test(c)), [true, false]);
+  assert.doesNotMatch(read("website/site.css"), /#engine-(view|panel)\b/);
+});
+
+test("current benchmark pages share the two Docker Desktop charts and no Wisp version comparison", () => {
+  const charts = ["benchmark-v0.3.1-build.svg", "benchmark-v0.3.1-memory.svg"];
+  for (const file of ["README.md", "website/index.html", "website/benchmarks.html",
+    "website/wisp-vs-docker-desktop.html", dir + "/docker-desktop.md"]) {
+    const linked = [...new Set(read(file).match(/benchmark-[\w.-]+\.svg/g))].sort();
+    assert.deepEqual(linked, charts, file);
+  }
+  for (const file of ["README.md", "website/index.html", "website/docs.html", "website/llms.txt",
+    "website/benchmarks.html", "website/wisp-vs-docker-desktop.html", "docs/benchmarks.md",
+    dir + "/README.md", dir + "/docker-desktop.md", dir + "/index.html"]) {
+    assert.doesNotMatch(read(file), /\b0\.3\.0\b|benchmark-comparison\.svg|benchmark-v0\.3\.1\.svg/, file);
+  }
+  const offline = read(dir + "/index.html");
+  const plots = [...offline.matchAll(/class="chart" id="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(plots, ["host-chart", "build-chart"]);
+});
+
 test("Windows memory bars use both running engines and exclude guest memory", () => {
   const stages = ["running_idle", "compose", "build", "build_idle"];
   const widths = [...memory.matchAll(/<rect x="360" [^>]+width="([\d.]+)"/g)].map(m => +m[1]);
@@ -80,15 +107,24 @@ test("both charts identify the products and distinct measurement dates", () => {
   }
 });
 
-test("the offline selector uses the same individual trials as the CSV", () => {
-  const match = read(dir + "/index.html").match(/const compared=([^\n]+);/);
+test("the offline selector and its script-free tables use the CSV in the same product order", () => {
+  const page = read(dir + "/index.html");
+  const match = page.match(/const compared=([^\n]+);/);
   assert.ok(match);
   const compared = JSON.parse(match[1]);
-  const groups = ["Docker Desktop", "Wisp"];
   const host = ["running_idle", "compose", "build", "build_idle"].map(stage =>
-    groups.map(product => samples(product, stage, "host_private_mib")));
+    products.map(product => samples(product, stage, "host_private_mib")));
+  const build = products.map(product => samples(product, "build", "build_seconds"));
   assert.deepEqual(compared.memory, host);
-  assert.deepEqual(compared.build, [groups.map(product => samples(product, "build", "build_seconds"))]);
+  assert.deepEqual(compared.build, [build]);
+
+  const tables = [...page.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/g)].map(m => m[0]);
+  assert.equal(tables.length, 2);
+  for (const [table, pairs] of [[tables[0], host], [tables[1], [build]]]) {
+    assert.ok(table.includes("<th>Wisp</th><th>Docker Desktop</th>"));
+    const values = [...table.matchAll(/<td>([\d.]+)<\/td>/g)].map(m => m[1]);
+    assert.deepEqual(values, pairs.flatMap(pair => pair.map(trials => format(median(trials)))));
+  }
 });
 
 

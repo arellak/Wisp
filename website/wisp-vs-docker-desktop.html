@@ -86,7 +86,7 @@
           <strong>On this page</strong>
           <a href="#overview">Overview</a>
           <a href="#tools">Tools and compatibility</a>
-          <a href="#memory">Memory and startup</a>
+          <a href="#memory">Windows memory</a>
           <a href="#build">Image build times</a>
           <a href="#trial">Try both</a>
         </div>
@@ -122,7 +122,7 @@
         <p>With both engines running and no containers active, the Windows processes for Wisp 0.3.1 used <strong>13.4 MiB</strong> and Docker Desktop 4.26.1 used <strong>235.7 MiB</strong>. With a three-service Compose project they used 13.7 MiB and 260.0 MiB respectively. All four figures exclude WSL memory.</p>
         <p>These are medians of three trials per product on the same PC. The two sessions used different engine versions. We tested Wisp on 20 December 2026 and Docker Desktop on 12 December 2026.</p>
         <a class="report-chart" href="benchmark-v0.3.1-memory.svg"><img src="benchmark-v0.3.1-memory.svg" alt="Median Windows private working set in MiB, excluding the WSL virtual machine. Both engines ran at idle. Idle · Wisp 13.4 MiB, Docker Desktop 235.7 MiB. Compose · Wisp 13.7 MiB, Docker Desktop 260.0 MiB. During build · Wisp 17.5 MiB, Docker Desktop 248.2 MiB. After build · Wisp 13.6 MiB, Docker Desktop 257.5 MiB." width="1600" height="1000" loading="lazy"></a>
-        <p>When there’s no active work, Wisp’s default five-minute idle timer can stop its distribution. We measured 6.4 MiB for the Windows daemon with the engine stopped. The next Docker request that needs the engine pays the startup cost. The <a href="benchmarks.html#shutdown">separate restart test</a> took about 1.3 seconds on 0.3.1. We didn’t time Docker Desktop startup.</p>
+        <p>When there’s no active work, Wisp’s default five-minute idle timer can stop its distribution. We measured 6.4 MiB for the Windows daemon with the engine stopped. The next Docker request that needs the engine pays the startup cost. The <a href="benchmarks.html#method">benchmark</a> covers Windows memory and image builds.</p>
       </section>
 
       <section id="build">
