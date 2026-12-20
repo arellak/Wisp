@@ -2,6 +2,13 @@
 
 Versions follow the rules in AGENTS.md (GH-294).
 
+## 0.3.1 (2026-12-20)
+
+### Fixes
+
+- keep Docker responsive through bind scans and WSL shutdown (#311, #312)
+- track Compose stops and show live engine resource usage (#313, #314)
+
 ## 0.3.0 (2026-12-16)
 
 ### Features
