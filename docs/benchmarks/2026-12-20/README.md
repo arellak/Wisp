@@ -5,7 +5,9 @@
 
 Tested 20 December 2026 on a single development machine. The package is [Wisp-0.3.1-x64.msi](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi) from [7ce290b](https://github.com/arellak/Wisp/commit/7ce290b47a1cf2c276698b40226390747a48e036). See the [SHA-256 checksum](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi.sha256) and [CycloneDX inventory](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.cdx.json). This build is unsigned. Automatic updates are disabled. The installer upgrades an existing Wisp app in place. The normal launcher uses standard Wisp. [The experimental performance profile](https://github.com/arellak/Wisp/blob/v0.3.1/docs/fast.md) runs separately from PowerShell and uses a persistent disk.
 
-Open [index.html](index.html) from a local checkout to compare individual trials, idle samples and the median and p95 on USB and NVMe. The charts work offline. The tables and CSVs below contain the same measurements.
+Open [index.html](index.html) from a local checkout to explore the Docker Desktop comparison, Wisp restart trials, idle readings and USB and NVMe timing distributions. The charts work offline. The tables and CSVs below contain the same measurements.
+
+For a separate three-run comparison of standard Wisp with the saved Docker Desktop 4.26.1 results, see [Windows memory and 1 GiB image build charts](docker-desktop.md) and [run data](docker-desktop.csv). The Docker Desktop session was recorded on 12 December 2026.
 
 ## What changed
 

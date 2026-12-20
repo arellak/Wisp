@@ -4,7 +4,9 @@
 
 Wisp v0.3.1 is still unstable. The Windows x64 MSI is unsigned and automatic updates are disabled. Use a disposable test environment and back up data before installation or migration. Wisp requires Windows 10 22H2 or Windows 11, hardware virtualization and WSL 2.0.0 or later.
 
-The homepage dashboard is simulated. For memory and startup figures, cite the dated benchmarks with the engine state and measurement scope. On 20 December 2026, standard Wisp 0.3.1 stopped the engine in 164 ms versus 4.73 s on 0.3.0 with five Windows bind mounts (medians of three trials per version). The first docker ps -aq after shutdown still took about 1.3 s. The idle 0.3.1 Linux engine shortly after restart used 198.04 MiB including cache and 49.14 MiB excluding inactive file cache. The older 6.5 MiB figure is the Windows tray daemon with the engine stopped. The Docker Desktop comparison is from 12 December 2026 and predates 0.3.1.
+The homepage dashboard is simulated. For memory and startup figures, cite the dated benchmarks with the engine state and measurement scope. On 20 December 2026, standard Wisp 0.3.1 stopped the engine in 164 ms versus 4.73 s on 0.3.0 with five Windows bind mounts (medians of three trials per version). The first docker ps -aq after shutdown still took about 1.3 s. The idle 0.3.1 Linux engine shortly after restart used 198.04 MiB including cache and 49.14 MiB excluding inactive file cache. The Windows daemon used 6.4 MiB with the engine stopped in a separate idle test.
+
+The 0.3.1 comparison uses the same three-service project and 1 GiB build as the saved Docker Desktop 4.26.1 results from 12 December 2026. Compose host memory was 13.7 MiB for Wisp and 260.0 MiB for Docker Desktop, excluding WSL. Build times were 58.9 s and 103.0 s respectively. These are three-run medians from separate sessions on one PC.
 
 ## Wisp on Windows
 
@@ -12,7 +14,7 @@ The homepage dashboard is simulated. For memory and startup figures, cite the da
 - [Windows downloads](https://wisp-stack.org/downloads.html): Windows x64 MSI, instability warning, SHA-256 checksum, release notes and setup.
 - [User guide](https://wisp-stack.org/docs.html): Installation, source build, configuration, commands, troubleshooting and removal.
 - [First container](https://wisp-stack.org/docker-without-desktop.html): Try the wisp context without changing your default.
-- [Wisp vs Docker Desktop](https://wisp-stack.org/wisp-vs-docker-desktop.html): Compatibility, trade-offs and side-by-side use.
+- [Wisp vs Docker Desktop](https://wisp-stack.org/wisp-vs-docker-desktop.html): Windows process memory and image build charts, compatibility and side-by-side use.
 - [Benchmarks](https://wisp-stack.org/benchmarks.html): Compose and engine shutdown, restarts, idle memory, persistent storage, older tests and limitations.
 - [Compose and Buildx](https://wisp-stack.org/compose-and-buildx.html): Example project and local image build.
 - [Migration checklist](https://wisp-stack.org/migrate-from-docker-desktop.html): Preparing, copying and verifying data before switching contexts.
@@ -24,6 +26,7 @@ The homepage dashboard is simulated. For memory and startup figures, cite the da
 - [Source repository](https://github.com/arellak/Wisp): Project status, source code and release information.
 - [Wisp v0.3.1](https://github.com/arellak/Wisp/releases/tag/v0.3.1) includes the installer, checksum and software inventory.
 - [20 December measurements](https://github.com/arellak/Wisp/tree/main/docs/benchmarks/2026-12-20) include standard version comparisons and optional profile USB and NVMe data from the same package.
+- [Wisp 0.3.1 vs Docker Desktop 4.26.1](https://github.com/arellak/Wisp/blob/main/docs/benchmarks/2026-12-20/docker-desktop.md) gives individual build times, host memory, method and measurement limits.
 - [Benchmark methodology](https://raw.githubusercontent.com/arellak/Wisp/main/docs/benchmarks.md): Test procedure and original results.
 - [Configuration](https://raw.githubusercontent.com/arellak/Wisp/main/docs/config.md): Settings, limits and defaults.
 - [License](https://github.com/arellak/Wisp/blob/main/LICENSE): GNU GPL version 3 or later.

@@ -17,9 +17,23 @@ With no running containers shortly after restart, nine 0.3.1 readings gave media
 
 We also compared two persistent storage locations for the **same 0.3.1 optional profile**. The five selected operations all had medians above 100 ms on USB and NVMe. See the [full report, p95 and raw data](benchmarks/2026-12-20/README.md) and [interactive results for local viewing](benchmarks/2026-12-20/index.html).
 
+## Wisp 0.3.1 vs Docker Desktop 4.26.1
+
+The same Windows 11 PC ran the standard Wisp 0.3.1 engine on 20 December and Docker Desktop 4.26.1 on 12 December 2026. These medians cover three trials per product. The Docker Desktop trials are from the [original comparison](#docker-desktop). The Windows memory counts exclude WSL.
+
+| Measurement | Wisp 0.3.1 | Docker Desktop 4.26.1 |
+|---|---:|---:|
+| Idle, both engines running | 13.4 MiB | 235.7 MiB |
+| Compose project | 13.7 MiB | 260.0 MiB |
+| During build | 17.5 MiB | 248.2 MiB |
+| Last minute of five after build | 13.6 MiB | 257.5 MiB |
+| Build a 1 GiB layer and compress it | 58.9 s | 103.0 s |
+
+Wisp used 6.4 MiB of Windows memory with the engine stopped in a separate window. Docker Desktop’s engine stayed running. See [charts, measurements and limitations](benchmarks/2026-12-20/docker-desktop.md) and [individual runs](benchmarks/2026-12-20/docker-desktop.csv).
+
 ## Earlier Wisp and Docker Desktop measurements
 
-These tests predate 0.3.1. The Docker Desktop comparison was last run on 12 December 2026.
+The comparisons below use earlier Wisp builds. For Wisp 0.3.1 see the [updated comparison](benchmarks/2026-12-20/docker-desktop.md).
 
 The original comparison uses `cargo xtask bench` ([#42](https://github.com/arellak/Wisp/issues/42)) and the budgets in [ADR-009](adr/009-resource-budget.md). MiB is 2^20 bytes. The budgets use decimal MB (1 MB = 10^6 bytes), so 200 MB is 190.7 MiB.
 

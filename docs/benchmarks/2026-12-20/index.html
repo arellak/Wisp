@@ -48,6 +48,7 @@ select,summary{cursor:pointer}
 summary{font-weight:600;color:var(--link);padding:11px 0 2px}
 summary+p,details p+p{margin-top:7px}
 .chart{margin-top:16px}
+#desktop .note+h3{margin-top:22px}
 .row{display:grid;grid-template-columns:var(--grid);gap:10px;align-items:center;min-height:62px;padding:10px 0;border-top:1px solid var(--line)}
 .head{font-size:13px;color:var(--sub);padding-top:0;min-height:0;border-top:0}
 .num,.change{text-align:right;font-size:15px;white-space:nowrap}
@@ -111,14 +112,29 @@ code{font:normal .91em var(--mono);overflow-wrap:anywhere}
 <body>
 <header><nav aria-label="Results">
   <div class="brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#2563eb"/><path d="M20 38c6-10 18-10 24-20" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/></svg> Wisp <small>0.3.1 / Windows x64</small></div>
-  <div><a href="#engine">Engine</a><a href="#idle">Idle usage</a><a href="#fast">Storage</a><a href="#data">Data</a></div>
+  <div><a href="#desktop">Docker Desktop</a><a href="#engine">Engine</a><a href="#idle">Idle usage</a><a href="#fast">Storage</a><a href="#data">Data</a></div>
 </nav></header>
 <main>
 <div class="intro">
   <div class="meta">20 December 2026 &nbsp;·&nbsp; Windows 11 &nbsp;·&nbsp; WSL 2</div>
-  <h1>Engine shutdown fell from 4.73 s to 164 ms</h1>
-  <p>With a large Windows bind mount, standard Wisp 0.3.1 stopped the engine <strong>96.5% sooner</strong> at the median. Starting it again still took about 1.3 seconds.</p>
+  <h1>Wisp 0.3.1 on Windows 11</h1>
+  <p>The 1 GiB build took <strong>58.9 s</strong> on Wisp and <strong>103.0 s</strong> on Docker Desktop at the median. In a separate test with five Windows bind mounts, engine shutdown fell from <strong>4.73 s</strong> on Wisp 0.3.0 to <strong>164 ms</strong> on 0.3.1.</p>
 </div>
+<section id="desktop" aria-labelledby="desktop-title">
+  <div class="split">
+    <h2 id="desktop-title">Wisp 0.3.1 vs Docker Desktop 4.26.1</h2>
+    <label>Separate sessions <select id="comparison"><option value="all">Median of 3</option><option value="0">Run 1</option><option value="1">Run 2</option><option value="2">Run 3</option></select></label>
+  </div>
+  <p class="lede">Docker Desktop ran on 12 December 2026 and standard Wisp on the same PC on 20 December 2026. Run numbers show the order within each session. Percentage differences use the medians.</p>
+  <h3>Windows process memory in MiB</h3>
+  <div class="key"><span>Docker Desktop</span><span>Wisp</span>Private working set, excluding the WSL virtual machine</div>
+  <div class="chart" id="host-chart" role="group" aria-label="Windows process memory in MiB" aria-live="polite"></div>
+  <p class="note">Both engines ran for the idle comparison. With its engine stopped, Wisp’s daemon used 6.4 MiB at the median. Compose ran PostgreSQL, Redis and Node.js for ten minutes. The post-build reading covers the last minute of a five-minute wait.</p>
+  <h3>Image build time in seconds</h3>
+  <div class="key"><span>Docker Desktop</span><span>Wisp</span>Local Alpine base, 1 GiB random layer, SHA-256 and gzip</div>
+  <div class="chart" id="build-chart" role="group" aria-label="Build time in seconds" aria-live="polite"></div>
+  <p class="note">The two sessions used different engine versions and separate data disks. See the <a href="docker-desktop.md">method and limitations</a> or <a download href="docker-desktop.csv">download the measurements by run</a>.</p>
+</section>
 <section id="engine" aria-labelledby="engine-title">
   <div class="split">
     <h2 id="engine-title">Standard Wisp under directory load</h2>
@@ -190,18 +206,27 @@ const median=values=>{
  const sorted=values.slice().sort((a,b)=>a-b), mid=Math.floor(sorted.length/2);
  return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
 };
-function chart(id,names,rows,keys,limit){
- const head=['Operation','<div class="scale"><span>0</span><span>'+fmt(limit/2,0)+'</span><span>'+fmt(limit,0)+' ms</span></div>',keys[0],keys[1],'Change'];
+function chart(id,names,rows,keys,limit,unit='ms',digits=2,showChange=true){
+ const head=['Operation','<div class="scale"><span>0</span><span>'+fmt(limit/2,0)+'</span><span>'+fmt(limit,0)+' '+unit+'</span></div>',keys[0],keys[1],showChange?'Change':''];
  const lines=['<div class="row head" aria-hidden="true">'+head.map((h,i)=>'<div'+(i>=2?' style="text-align:right"':'')+'>'+h+'</div>').join('')+'</div>'];
  rows.forEach(([a,b],i)=>{
     const pct=(b/a-1)*100, title=names[i];
-    const change=(pct>0?'+':pct<0?'−':'')+fmt(Math.abs(pct),1)+'%';
+    const change=showChange?(pct>0?'+':pct<0?'−':'')+fmt(Math.abs(pct),1)+'%':'—';
     const track=[a,b].map(n=>'<div class="rail"><i style="width:'+n/limit*100+'%"></i></div>').join('');
-    const values=[a,b].map((n,j)=>'<div class="num v'+(j+1)+'"><span class="smalllabel" aria-hidden="true">'+keys[j]+' </span>'+fmt(n)+'</div>').join('');
-    const label=title+', '+keys[0]+' '+fmt(a)+' milliseconds, '+keys[1]+' '+fmt(b)+' milliseconds, change '+change;
+    const values=[a,b].map((n,j)=>'<div class="num v'+(j+1)+'"><span class="smalllabel" aria-hidden="true">'+keys[j]+' </span>'+fmt(n,digits)+'</div>').join('');
+    const label=title+', '+keys[0]+' '+fmt(a,digits)+' '+unit+', '+keys[1]+' '+fmt(b,digits)+' '+unit+(showChange?', change '+change:'');
     lines.push('<div class="row" role="group" aria-label="'+label+'"><div class="operation">'+title+'</div><div class="axis'+(id==='fast-chart'?' target':'')+'" aria-hidden="true">'+track+'</div>'+values+'<div class="change '+(pct<0?'down':'up')+'">'+change+'</div></div>');
  });
  el(id).innerHTML=lines.join('');
+}
+const compared={"memory":[[[261.611328125,235.72265625,193.97265625],[13.234375,13.4296875,13.453125]],[[263.01953125,260.013671875,230.322265625],[13.49609375,13.7265625,13.68359375]],[[257.462890625,248.20703125,229.7734375],[17.36328125,17.5390625,17.51953125]],[[257.474609375,216.31640625,262.09375],[13.41015625,13.67578125,13.58203125]]],"build":[[[106.9741167,101.7603201,102.9938555],[57.2106255,58.9082273,59.1794171]]]};
+function comparison(){
+ const pick=el('comparison').value;
+ const aggregate=pick==='all';
+ const values=groups=>groups.map(pair=>pair.map(series=>aggregate?median(series):series[+pick]));
+ const keys=['Desktop','Wisp'];
+ chart('host-chart',['Idle, engines on','Compose','During build','After build'],values(compared.memory),keys,300,'MiB',1,aggregate);
+ chart('build-chart',['Image build'],values(compared.build),keys,120,'s',1,aggregate);
 }
 function standard(){
  const pick=el('trial').value;
@@ -224,7 +249,7 @@ function fast(){
  const rows=data.fast.map(pair=>pair.map(series=>s==='median'?median(series):series.slice().sort((a,b)=>a-b)[18]));
  chart('fast-chart',names,rows,['USB','NVMe'],1800);
 }
-for(const [id,render] of [['trial',standard],['reading',idle],['stat',fast]]){
+for(const [id,render] of [['comparison',comparison],['trial',standard],['reading',idle],['stat',fast]]){
  el(id).addEventListener('change',render);
  render();
 }

@@ -10,13 +10,13 @@
   <link rel="stylesheet" href="docs.css">
   <script src="docs.js" defer></script>
   <title>Wisp vs Docker Desktop on Windows – Features and Trade-offs</title>
-  <meta name="description" content="Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.">
+  <meta name="description" content="Compare Wisp 0.3.1 and Docker Desktop 4.26.1 on Windows. See measured host memory, image build times, compatible tools and how idle shutdown works.">
   <link rel="canonical" href="https://wisp-stack.org/wisp-vs-docker-desktop.html">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wisp">
   <meta property="og:url" content="https://wisp-stack.org/wisp-vs-docker-desktop.html">
   <meta property="og:title" content="Wisp vs Docker Desktop on Windows – Features and Trade-offs">
-  <meta property="og:description" content="Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.">
+  <meta property="og:description" content="Compare Wisp 0.3.1 and Docker Desktop 4.26.1 on Windows. See measured host memory, image build times, compatible tools and how idle shutdown works.">
   <meta property="og:image" content="https://wisp-stack.org/wisp-social.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
@@ -24,7 +24,7 @@
   <meta property="og:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Wisp vs Docker Desktop on Windows – Features and Trade-offs">
-  <meta name="twitter:description" content="Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.">
+  <meta name="twitter:description" content="Compare Wisp 0.3.1 and Docker Desktop 4.26.1 on Windows. See measured host memory, image build times, compatible tools and how idle shutdown works.">
   <meta name="twitter:image" content="https://wisp-stack.org/wisp-social.png">
   <meta name="twitter:image:alt" content="Wisp – A lightweight Docker Desktop alternative for Windows. In development for Windows x64 and WSL 2.">
   <script type="application/ld+json">
@@ -36,7 +36,7 @@
         "@id": "https://wisp-stack.org/wisp-vs-docker-desktop.html#article",
         "url": "https://wisp-stack.org/wisp-vs-docker-desktop.html",
         "headline": "Wisp vs Docker Desktop on Windows – Features and Trade-offs",
-        "description": "Compare Wisp and Docker Desktop on Windows. See which tools carry over, how idle shutdown works and what to check before trying a development build.",
+        "description": "Compare Wisp 0.3.1 and Docker Desktop 4.26.1 on Windows. See measured host memory, image build times, compatible tools and how idle shutdown works.",
         "inLanguage": "en",
         "isPartOf": {
           "@id": "https://wisp-stack.org/#website"
@@ -87,6 +87,7 @@
           <a href="#overview">Overview</a>
           <a href="#tools">Tools and compatibility</a>
           <a href="#memory">Memory and startup</a>
+          <a href="#build">Image build times</a>
           <a href="#trial">Try both</a>
         </div>
         <span class="search-hint" role="status"></span>
@@ -117,11 +118,18 @@
       </section>
 
       <section id="memory">
-        <h2>What happens between projects?</h2>
-        <p>When Wisp has no active work, its default five-minute idle timer can stop the distribution. The next Docker command that needs the engine pays the startup cost. The original 12 December 2026 Wisp benchmark measured a median of 2.80 seconds with the WSL VM already up and 5.55 seconds with it stopped.</p>
-        <p>On the test PC, the Windows processes used 13.8 MiB for Wisp and 260.0 MiB for Docker Desktop 4.26.1 while running the same Compose project in separate sessions. These figures exclude the Linux VM. They describe the tested versions and workload only.</p>
-        <p>See the <a href="benchmarks.html#workloads">idle memory, Compose and image build comparison</a>, <a href="benchmarks.html#method">test conditions</a> and <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks.md#docker-desktop">original results</a>. Docker Desktop startup time was not measured.</p>
-        <p>For more recent Wisp results, see <a href="benchmarks.html#shutdown">0.3.0 and 0.3.1 with large Windows bind mounts</a>. That test compared two versions of Wisp.</p>
+        <h2>How much memory does Wisp use?</h2>
+        <p>With both engines running and no containers active, the Windows processes for Wisp 0.3.1 used <strong>13.4 MiB</strong> and Docker Desktop 4.26.1 used <strong>235.7 MiB</strong>. With a three-service Compose project they used 13.7 MiB and 260.0 MiB respectively. All four figures exclude WSL memory.</p>
+        <p>These are medians of three trials per product on the same PC. The two sessions used different engine versions. We tested Wisp on 20 December 2026 and Docker Desktop on 12 December 2026.</p>
+        <a class="report-chart" href="benchmark-v0.3.1-memory.svg"><img src="benchmark-v0.3.1-memory.svg" alt="Median Windows private working set in MiB, excluding the WSL virtual machine. Both engines ran at idle. Idle · Wisp 13.4 MiB, Docker Desktop 235.7 MiB. Compose · Wisp 13.7 MiB, Docker Desktop 260.0 MiB. During build · Wisp 17.5 MiB, Docker Desktop 248.2 MiB. After build · Wisp 13.6 MiB, Docker Desktop 257.5 MiB." width="1600" height="1000" loading="lazy"></a>
+        <p>When there’s no active work, Wisp’s default five-minute idle timer can stop its distribution. We measured 6.4 MiB for the Windows daemon with the engine stopped. The next Docker request that needs the engine pays the startup cost. The <a href="benchmarks.html#shutdown">separate restart test</a> took about 1.3 seconds on 0.3.1. We didn’t time Docker Desktop startup.</p>
+      </section>
+
+      <section id="build">
+        <h2>How long did the image build take?</h2>
+        <p>A build that wrote a 1 GiB random layer, computed a checksum and compressed the data with gzip took <strong>58.9 s</strong> on Wisp 0.3.1 and <strong>103.0 s</strong> on Docker Desktop 4.26.1 at the median. Both sessions used a local Alpine base image. A project that mostly reuses cached layers will behave differently.</p>
+        <a class="report-chart" href="benchmark-v0.3.1-build.svg"><img src="benchmark-v0.3.1-build.svg" alt="Median time to build a 1 GiB random layer and compress it with gzip. Wisp 0.3.1 took 58.9 s and Docker Desktop 4.26.1 took 103.0 s. Wisp took 42.8% less time at the median." width="1600" height="1000" loading="lazy"></a>
+        <p>See <a href="benchmarks.html#desktop">all results and test conditions</a> or <a href="https://github.com/arellak/Wisp/blob/main/docs/benchmarks/2026-12-20/docker-desktop.csv">compare individual runs on GitHub</a>.</p>
       </section>
 
       <section id="trial">

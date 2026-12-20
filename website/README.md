@@ -35,9 +35,11 @@ Give each new guide its own title, description, canonical URL, Open Graph and Tw
 
 When release status, commands or benchmarks change, check the repository README, `docs/guide/`, `docs/install.md`, `docs/config.md`, `docs/benchmarks.md` and `crates/wisp-cli/src/cli.rs`. Update the site copy, metadata and `llms.txt` together. Keep measurement dates, test conditions and links to the original results.
 
+The homepage chart selector uses native radio controls and works without scripts. Keep the accessible tables, the two [memory](benchmark-v0.3.1-memory.svg) and [image build](benchmark-v0.3.1-build.svg) charts, the comparison guide and repository README aligned with [the data](../docs/benchmarks/2026-12-20/docker-desktop.csv). Take the median of three run medians for Windows process memory, exclude the VM and compare running engines at idle. Use three elapsed times for the image build. The memory axis covers 300 MiB over 840 SVG units. The build axis covers 120 seconds over 930 units. Both charts show the dates for each product. Round only after computing the medians and differences.
+
 The homepage and repository README share [the 0.3.1 comparison](benchmark-v0.3.1.svg). Keep the SVG description, homepage table, benchmark guide and README alt text in sync with the [standard trials](../docs/benchmarks/2026-12-20/standard.csv). Use the three six-second trials per version. Calculate changes from unrounded medians as `100 × (new / old − 1)` and round to one decimal place. Each bar spans `990 × median milliseconds / 5000` SVG units. Keep the 110-second stress case separate and report its timeout as a timeout.
 
-[The earlier Docker Desktop chart](benchmark-comparison.svg) uses the [December 12 comparison](../docs/benchmarks.md#docker-desktop). Its reductions use `100 × (1 − Wisp / Docker Desktop)` and each bar spans `990 × value / axis maximum` SVG units. Use the same scale within each pair. The two charts have different test conditions.
+[The earlier Docker Desktop chart](benchmark-comparison.svg) uses the [December 12 comparison](../docs/benchmarks.md#docker-desktop). Its reductions use `100 × (1 − Wisp / Docker Desktop)` and each bar spans `990 × value / axis maximum` SVG units. Use the same scale within each pair. Keep the earlier stopped-engine comparison separate from the latest running-engine chart.
 
 ## Smoke test
 
@@ -46,7 +48,8 @@ The homepage and repository README share [the 0.3.1 comparison](benchmark-v0.3.1
 3. Switch themes, follow both homepage actions and navigate with the keyboard. In the guide search for `idle_timeout`, press Enter to open a matching section and clear the search. Check a command copy control where available.
 4. Repeat at a narrow width, with reduced motion and with scripts disabled. The guide and links should remain readable.
 5. Check every local link and fragment, unique titles and descriptions, and one H1 per page. Parse the XML sitemap and each JSON-LD block. Verify the set of canonical URLs matches all HTML pages, using the root URL for the homepage.
-6. From the repository root, run `node --test tests/website/downloads.test.cjs`. With a simulated latest release, verify one x64 installer request after three seconds. Check manual clicks before and during the timer, retry, cancellation and navigation. Confirm that missing, incomplete or mismatched pairs, an ARM-only release, an API failure or an offline browser never start a download.
-7. Verify the warning and manual links with and without JavaScript. Check the public GitHub release, follow the MSI link and compare its SHA-256 with the checksum file and packaged software inventory.
+6. From the repository root, run `node --test tests/website/downloads.test.cjs tests/website/benchmarks.test.cjs`. With a simulated latest release, verify one x64 installer request after three seconds. Check manual clicks before and during the timer, retry, cancellation and navigation. Confirm that missing, incomplete or mismatched pairs, an ARM-only release, an API failure or an offline browser never start a download.
+7. Select all three homepage chart views with the keyboard. Repeat on a narrow screen and with scripts off. Check that the selected chart, heading, table and links agree.
+8. Verify the warning and manual links with and without JavaScript. Check the public GitHub release, follow the MSI link and compare its SHA-256 with the checksum file and packaged software inventory.
 
 Based on Wisp by arellak (https://github.com/arellak/Wisp). See the repository LICENSE and NOTICE for distribution terms.

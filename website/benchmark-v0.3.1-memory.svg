@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000"
+     role="img" aria-labelledby="title description" font-family="Inter, Arial, sans-serif" fill="#f5f7fb">
+  <title id="title">Wisp 0.3.1 vs Docker Desktop 4.26.1 · Windows process memory</title>
+  <desc id="description">Median Windows private working set in MiB, excluding the WSL virtual machine. Both engines ran at idle.
+    Idle · Wisp 13.4 MiB, Docker Desktop 235.7 MiB.
+    Compose · Wisp 13.7 MiB, Docker Desktop 260.0 MiB.
+    During build · Wisp 17.5 MiB, Docker Desktop 248.2 MiB.
+    After build · Wisp 13.6 MiB, Docker Desktop 257.5 MiB.
+    Three runs each on one Windows 11 PC. Wisp measured 20 December 2026, Docker Desktop 12 December 2026.</desc>
+  <rect width="1600" height="1000" fill="#0c0f15"/>
+  <text x="76" y="58" font-size="24" font-weight="600" fill="#acb6c6">Wisp 0.3.1 vs Docker Desktop 4.26.1</text>
+  <text x="76" y="123" font-size="54" font-weight="750">Windows process memory</text>
+  <text x="76" y="169" font-size="26" fill="#acb6c6">Median private working set in MiB · Excludes the WSL virtual machine</text>
+  <text x="1524" y="58" font-size="21" font-weight="600" text-anchor="end" fill="#acb6c6">WINDOWS 11  /  WSL 2</text>
+  <g font-size="26" font-weight="600">
+    <rect x="1075" y="111" width="28" height="22" fill="#70a7ff"/>
+    <text x="1117" y="133">Wisp</text>
+    <rect x="1257" y="111" width="28" height="22" fill="#9daabf"/>
+    <text x="1299" y="133">Docker Desktop</text>
+  </g>
+  <path d="M76 204H1524 M76 856H1524" stroke="#394352" stroke-width="2"/>
+  <g fill="#acb6c6" font-size="22" text-anchor="middle">
+    <text x="360" y="247">0</text>
+    <text x="500" y="247">50</text>
+    <text x="640" y="247">100</text>
+    <text x="780" y="247">150</text>
+    <text x="920" y="247">200</text>
+    <text x="1060" y="247">250</text>
+    <text x="1200" y="247">300</text>
+  </g>
+  <path d="M360 268V825" stroke="#69778a" stroke-width="2"/>
+  <path d="M500 268V825 M640 268V825 M780 268V825 M920 268V825 M1060 268V825 M1200 268V825" stroke="#2b3441" stroke-width="2"/>
+  <path d="M76 408H1524 M76 550H1524 M76 692H1524" stroke="#252d39"/>
+  <g transform="translate(0 280)">
+    <text x="76" y="45" font-size="31" font-weight="700">Idle</text>
+    <text x="76" y="82" font-size="22" fill="#acb6c6">Both engines running</text>
+    <rect x="360" y="5" width="37.60" height="38" fill="#70a7ff"/>
+    <text x="412.60" y="33" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="700">13.4 MiB</text>
+    <rect x="360" y="57" width="660.02" height="38" fill="#9daabf"/>
+    <text x="1035.02" y="85" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="500">235.7 MiB</text>
+    <text x="1524" y="60" font-size="28" font-weight="600" text-anchor="end" fill="#83b5ff">94.3% less</text>
+  </g>
+  <g transform="translate(0 422)">
+    <text x="76" y="45" font-size="31" font-weight="700">Compose</text>
+    <text x="76" y="82" font-size="22" fill="#acb6c6">Three services</text>
+    <rect x="360" y="5" width="38.31" height="38" fill="#70a7ff"/>
+    <text x="413.31" y="33" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="700">13.7 MiB</text>
+    <rect x="360" y="57" width="728.04" height="38" fill="#9daabf"/>
+    <text x="1103.04" y="85" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="500">260.0 MiB</text>
+    <text x="1524" y="60" font-size="28" font-weight="600" text-anchor="end" fill="#83b5ff">94.7% less</text>
+  </g>
+  <g transform="translate(0 564)">
+    <text x="76" y="45" font-size="31" font-weight="700">During build</text>
+    <text x="76" y="82" font-size="22" fill="#acb6c6">1 GiB random layer</text>
+    <rect x="360" y="5" width="49.05" height="38" fill="#70a7ff"/>
+    <text x="424.05" y="33" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="700">17.5 MiB</text>
+    <rect x="360" y="57" width="694.98" height="38" fill="#9daabf"/>
+    <text x="1069.98" y="85" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="500">248.2 MiB</text>
+    <text x="1524" y="60" font-size="28" font-weight="600" text-anchor="end" fill="#83b5ff">92.9% less</text>
+  </g>
+  <g transform="translate(0 706)">
+    <text x="76" y="45" font-size="31" font-weight="700">After build</text>
+    <text x="76" y="82" font-size="22" fill="#acb6c6">Last minute of five</text>
+    <rect x="360" y="5" width="38.03" height="38" fill="#70a7ff"/>
+    <text x="413.03" y="33" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="700">13.6 MiB</text>
+    <rect x="360" y="57" width="720.93" height="38" fill="#9daabf"/>
+    <text x="1095.93" y="85" font-size="26" stroke="#0c0f15" stroke-width="6" paint-order="stroke" font-weight="500">257.5 MiB</text>
+    <text x="1524" y="60" font-size="28" font-weight="600" text-anchor="end" fill="#83b5ff">94.7% less</text>
+  </g>
+  <g font-size="23" fill="#acb6c6">
+    <text x="76" y="905">With the engine stopped, Wisp’s Windows daemon used 6.4 MiB. The idle bars above show both engines running.</text>
+    <text x="76" y="943">One PC · Three runs each · Wisp on 20 Dec 2026 · Docker Desktop on 12 Dec 2026 · Different engine versions</text>
+    <text x="76" y="979" font-size="20">Source · wisp-stack.org/benchmarks.html#desktop</text>
+  </g>
+</svg>
