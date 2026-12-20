@@ -50,6 +50,15 @@ table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: 
 th, td { padding: 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
 th:first-child { width: 42% }
 th { background: var(--soft); color: var(--fg); font-weight: 600 }
+.timings { font-variant-numeric: tabular-nums }
+.timings caption { text-align: left; font-size: .9em; margin-bottom: 8px }
+.timings th[scope="row"] { background: transparent; font-weight: 500 }
+.timings td, .timings th:not(:first-child) { text-align: right }
+.timings td:last-child { color: var(--fg); font-weight: 600 }
+@media (max-width: 430px) {
+  .timings th, .timings td { padding-inline: 3px }
+  .timings th:first-child { width: 40% }
+}
 @media (max-width: 860px) {
   :root { scroll-padding-top: 88px }
   main { display: block; padding: 0 0 48px }

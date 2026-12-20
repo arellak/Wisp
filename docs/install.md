@@ -2,11 +2,14 @@
 
 Wisp ships as a per-user MSI, `Wisp-<version>-x64.msi` ([#58](https://github.com/arellak/Wisp/issues/58)). It installs for your Windows account only and never asks for administrator rights.
 
+> [!WARNING]
+> [Wisp v0.3.1](https://github.com/arellak/Wisp/releases/tag/v0.3.1) is **still unstable**. The Windows x64 MSI is unsigned and automatic updates are disabled. Use a disposable test environment. Back up your data and keep production workloads elsewhere. Installing the MSI upgrades an existing copy in place.
+
 ## Requirements
 
 **Performance reports are enabled by default.** To opt out before launch, check **Turn off sharing Wisp performance and PC specs** in setup or pass `WISP_NO_TELEMETRY=1` to a silent install. Upgrades keep a saved opt-out. See [the report contents and privacy controls](telemetry.md). Local builds without a configured receiver send nothing.
 
-- 64-bit Windows 10 or 11.
+- Windows 10 22H2 or Windows 11 on x64.
 - WSL 2.0.0 or later, with the Virtual Machine Platform feature, and hardware virtualization enabled in the firmware.
 
 Setup checks for WSL and Virtual Machine Platform and shows a notice when one is missing. It leaves Windows features unchanged. If starting the engine reports that WSL is missing, open **Dashboard → Install WSL…**. Review the command, confirm **Install WSL** and approve the Windows prompt. Only this separate step requests elevation. You can cancel it. Restart Windows yourself after a successful install.
@@ -21,10 +24,15 @@ Then run `wisp doctor` in a new terminal. It also checks hardware virtualization
 
 ## Download and verify
 
+[Wisp-0.3.1-x64.msi](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi) · [SHA-256](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi.sha256) · [Software inventory](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.cdx.json)
+
+Open **Wisp** from the Start menu for the standard engine. The [optional performance profile](fast.md#start-the-installed-profile) starts separately from PowerShell and has its own persistent disk. Close any active profile before upgrading.
+
 Wisp is **not code-signed yet** ([#56](https://github.com/arellak/Wisp/issues/56)), so Microsoft Defender SmartScreen warns when you open the MSI ("Windows protected your PC"). Check the download before you run it:
 
 ```powershell
-Get-FileHash .\Wisp-0.1.0-x64.msi -Algorithm SHA256
+Get-FileHash .\Wisp-0.3.1-x64.msi -Algorithm SHA256
+Get-Content .\Wisp-0.3.1-x64.msi.sha256
 ```
 
 Use the actual version and architecture in the file name. Compare the hash with the matching `.msi.sha256` on the release page. Stop if it differs. If the hash matches and you trust the release, choose **More info → Run anyway** when SmartScreen warns. The signature on an automatic update manifest is independent of Windows code signing.
@@ -51,12 +59,14 @@ The final page can open Wisp. The first engine start imports the bundled distro.
 Silent install, with the same choices as properties:
 
 ```powershell
-msiexec /i Wisp-0.1.0-x64.msi /qn WISP_AUTOSTART=1 WISP_USE_CONTEXT=""
+msiexec /i Wisp-0.3.1-x64.msi /qn WISP_AUTOSTART=1 WISP_USE_CONTEXT=""
 ```
 
 Steps that run `wisp.exe` never fail the install. If one fails, it is in the MSI log (`msiexec /i ... /l*v setup.log`), and `wisp doctor` shows what is missing.
 
 ## Automatic updates
+
+**Version 0.3.1 requires manual updates.** Download and verify each new installer from [GitHub Releases](https://github.com/arellak/Wisp/releases). The process below applies to builds with a configured update key and signed release manifests.
 
 wispd looks for a new release once a day ([config.md](config.md#updates) has the settings). It downloads `latest.json` and `latest.json.sig` from the latest GitHub release of `arellak/Wisp` over HTTPS, checks the manifest's ed25519 signature against the key built into Wisp, then downloads the MSI it names and checks its SHA256 and size. Only then do the tray and the app show **Update available**. A manifest or MSI that fails a check is never offered; Settings → About shows why.
 
@@ -108,7 +118,7 @@ A newer MSI replaces the installed version; every Wisp MSI shares one upgrade co
 
 ## Uninstall
 
-Remove Wisp in **Settings → Apps**, or run `msiexec /x Wisp-0.1.0-x64.msi`. Setup runs `wisp uninstall --keep-data --yes` before it deletes the files ([#61](https://github.com/arellak/Wisp/issues/61)), which:
+Remove Wisp in **Settings → Apps**, or run `msiexec /x Wisp-0.3.1-x64.msi`. Setup runs `wisp uninstall --keep-data --yes` before it deletes the files ([#61](https://github.com/arellak/Wisp/issues/61)), which:
 
 - stops wispd and the engine
 - removes the `wisp` docker context and switches docker back to the context it used before `wisp context use`, or to `default` when that one is gone
@@ -129,7 +139,7 @@ A silent uninstall cannot ask, so Setup keeps the data and a reinstall picks up 
 To remove them too, use one of these. **They delete every image, container and volume in Wisp's engine.**
 
 - Before removing Wisp in Settings, run `wisp uninstall` in a terminal. It shows what it removes and asks you to type `UNINSTALL WISP`. `--yes` skips the question, `--keep-data` keeps the data. Then remove Wisp in Settings → Apps.
-- Uninstall with the data in one step: `msiexec /x Wisp-0.1.0-x64.msi WISP_REMOVE_DATA=1`.
+- Uninstall with the data in one step: `msiexec /x Wisp-0.3.1-x64.msi WISP_REMOVE_DATA=1`.
 - After Wisp is gone: `wsl --unregister wisp`, then delete `%LOCALAPPDATA%\Wisp` and `%APPDATA%\Wisp`. Check first with `wsl -l -v` that `wisp` is the distro you mean.
 
 `wisp uninstall` unregisters the distro only when its disk is in Wisp's folder, and deletes the data only after the distro is gone.
@@ -181,7 +191,7 @@ reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run $env:TEMP\run.befo
 [Environment]::GetEnvironmentVariable('Path', 'User') | Set-Content $env:TEMP\path.before.txt
 ```
 
-1. **Install.** Double-click the MSI, with logging: `msiexec /i Wisp-0.1.0-x64.msi /l*v $env:TEMP\wisp-install.log`. Expect a SmartScreen warning and no UAC prompt. The options page shows that WSL is ready; leave the context option on and autostart off; finish with **Open Wisp** checked.
+1. **Install.** Double-click the MSI, with logging: `msiexec /i Wisp-0.3.1-x64.msi /l*v $env:TEMP\wisp-install.log`. Expect a SmartScreen warning and no UAC prompt. The options page shows that WSL is ready; leave the context option on and autostart off; finish with **Open Wisp** checked.
    - `%LOCALAPPDATA%\Wisp\bin` holds the files listed above; Start Menu has **Wisp**.
    - In a **new** terminal: `where.exe docker` lists `%LOCALAPPDATA%\Wisp\bin\docker.exe` (after any system `PATH` entry), `docker context show` prints `wisp`, `docker compose version` and `docker buildx version` print the pinned versions, `docker run --rm hello-world` works.
    - `config.json` lists the plugin folder in `cliPluginsExtraDirs`, a `config.json.wisp-backup-<time>` backup exists, and `%USERPROFILE%\.docker\cli-plugins` is unchanged.
@@ -190,7 +200,7 @@ reg export HKCU\Software\Microsoft\Windows\CurrentVersion\Run $env:TEMP\run.befo
 3. **Upgrade.** Install a newer verified MSI while wispd runs. Check that one Wisp entry remains in Installed apps, the Run value and the selected context stay, earlier images remain and `docker --context wisp run --rm hello-world` works. Record any files-in-use or restart prompt.
 4. **No WSL.** On a VM without WSL, expect a notice on the options and final pages. The MSI must install without elevation or changing Windows features. Select **Start engine** in the tray. Check that the Dashboard offers **Install WSL…** only for missing WSL. Cancel the confirmation and verify there is no elevation prompt. Retry and cancel Windows elevation, then retry and approve it. Expect a manual restart instruction. Restart the VM, start the engine again and verify the distro imports and `hello-world` runs.
 5. **Uninstall.** Remove Wisp in Settings → Apps. `%LOCALAPPDATA%\Wisp\bin`, the license files, the shortcut, the `PATH` entry and the Run value are gone; `%LOCALAPPDATA%\Wisp\distro` and `wsl -l` still show the `wisp` distro; `HKCU\Software\Wisp\Installer` is gone. `docker context show` prints the context from before step 1. `cargo xtask uninstall-check --keep-data` passes.
-6. **Uninstall with data.** Install again, run `docker run --rm hello-world`, then `msiexec /x Wisp-0.1.0-x64.msi WISP_REMOVE_DATA=1`. `wsl -l` has no `wisp`, and `cargo xtask uninstall-check` passes. Also try `wisp uninstall` (type the phrase) before removing Wisp in Settings.
+6. **Uninstall with data.** Install again, run `docker run --rm hello-world`, then `msiexec /x Wisp-0.3.1-x64.msi WISP_REMOVE_DATA=1`. `wsl -l` has no `wisp`, and `cargo xtask uninstall-check` passes. Also try `wisp uninstall` (type the phrase) before removing Wisp in Settings.
 7. **Automatic update.** Install release N, publish release N+1 with `latest.json` and `latest.json.sig`, and wait for the check (or press **Check now** in Settings → About). The app shows **Wisp N+1 is available**; install it with a container running. Expect the containers warning, no UAC prompt, the app closing and wispd coming back as N+1 with the engine running and the data kept. Replace one byte of the uploaded MSI or manifest and check again: the app shows the rejection and offers nothing.
 8. **Rollback.** Publish an N+1 whose engine fails to start (for example a distro tarball whose dockerd exits), update to it, and start the engine. The app offers **Go back to N**; confirm, and expect N installed with the data kept.
 9. **Restore.** Compare `config.json`, the Run key and the user `PATH` with the saved copies, and restore them if needed.

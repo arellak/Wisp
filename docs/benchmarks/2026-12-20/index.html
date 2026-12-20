@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Wisp 0.3.1 · WSL 2 performance</title>
+<style>
+:root{
+ color-scheme:light dark;
+ --paper:#f7f9fc;--ink:#17243c;--sub:#4c607a;--line:#d5dfeb;--surface:#fff;
+ --seriesA:#8598b2;--seriesB:#225edb;--green:#00694f;--red:#a03e24;--link:#174dc1;--faint:#eaf1ff;
+ --track:#eef2f8;--target:#a86812;--mono:"Cascadia Mono",Consolas,monospace;
+ --grid:minmax(155px,1.3fr) minmax(200px,3fr) 92px 92px 79px
+}
+@media (prefers-color-scheme:dark){
+ :root{--paper:#121922;--surface:#192433;--ink:#f1f5fc;--sub:#adbed4;--line:#34465e;--seriesA:#8d9eba;--seriesB:#76aaff;--green:#75dab0;--red:#ffad97;--link:#99bcff;--faint:#213759;--track:#28364c;--target:#ffd080}
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.53 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:var(--surface);border-bottom:1px solid var(--line)}
+nav,main,footer{max-width:1076px;width:92%;margin:auto}
+nav,nav div,.split,.brand,.links{display:flex;align-items:center;gap:15px;flex-wrap:wrap}
+nav,.split{justify-content:space-between}
+nav{min-height:65px;padding:13px 0}
+.brand{font-size:21px;font-weight:720;letter-spacing:-.03em;gap:7px}
+.brand svg{height:31px;width:31px}
+.brand small,.meta{font-size:14px;letter-spacing:0;font-weight:480;color:var(--sub)}
+.brand small{margin-left:10px;padding-left:17px;border-left:1px solid var(--line)}
+a{color:var(--link);font-size:14px;font-weight:600;text-underline-offset:4px}
+a:hover{text-decoration-thickness:2px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(30px,4.2vw,45px);letter-spacing:-.045em;line-height:1.16;max-width:930px;margin:10px 0 12px}
+h2{font-size:clamp(21px,3vw,26px);font-weight:680;letter-spacing:-.032em;line-height:1.25}
+h3{font-size:18px;letter-spacing:-.015em}
+p{max-width:85ch;overflow-wrap:anywhere}
+.intro{padding:36px 0 25px}
+.intro p{color:var(--sub);font-size:17px}
+.intro strong{color:var(--ink)}
+section{padding:25px 28px;background:var(--surface);border:1px solid var(--line);border-radius:14px;margin-bottom:20px;scroll-margin-top:14px}
+.split{gap:12px;margin-bottom:10px}
+.note,details,.lede{font-size:14px;color:var(--sub)}
+.lede{margin:6px 0 17px}
+.note{margin-top:13px}
+label{color:var(--sub);font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+select{font:inherit;font-weight:600;border:1px solid var(--line);border-radius:7px;padding:9px 23px 9px 11px;background:var(--paper);color:var(--ink);max-width:100%}
+select,summary{cursor:pointer}
+summary{font-weight:600;color:var(--link);padding:11px 0 2px}
+summary+p,details p+p{margin-top:7px}
+.chart{margin-top:16px}
+.row{display:grid;grid-template-columns:var(--grid);gap:10px;align-items:center;min-height:62px;padding:10px 0;border-top:1px solid var(--line)}
+.head{font-size:13px;color:var(--sub);padding-top:0;min-height:0;border-top:0}
+.num,.change{text-align:right;font-size:15px;white-space:nowrap}
+.num{font-family:var(--mono)}
+.v2,.change{font-weight:650}
+.v2{color:var(--link)}
+.down{color:var(--green)}
+.up{color:var(--red)}
+.operation{font-size:15px;font-weight:580}
+.scale{display:flex;justify-content:space-between;gap:5px;font-size:12px}
+.axis{position:relative;display:grid;gap:4px}
+.rail{height:10px;background:var(--track);border-radius:2px;overflow:hidden}
+.rail i{background:var(--seriesA);display:block;height:100%}
+.rail+.rail i{background:var(--seriesB)}
+.target:after{content:"";position:absolute;left:5.555556%;top:-4px;bottom:-4px;border-left:2px dashed var(--target)}
+.key{display:flex;gap:15px;flex-wrap:wrap;margin-top:12px;align-items:center;font-size:13px;color:var(--sub)}
+.key span:before{content:"";display:inline-block;width:16px;height:9px;background:var(--seriesA);margin-right:6px;border-radius:2px}
+.key span+span:before{background:var(--seriesB)}
+.key .goal:before{background:none;border-left:2px dashed var(--target);height:12px;width:0;vertical-align:-1px}
+.smalllabel{display:none}
+.callout{display:grid;grid-template-columns:minmax(235px,4fr) minmax(300px,5fr);gap:34px;border-top:1px solid var(--line);padding-top:23px;margin-top:24px;align-items:start}
+.important{display:block;color:var(--green);font-size:27px;font-weight:660;letter-spacing:-.025em;line-height:1.3;margin:10px 0 6px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:right;padding:8px 0 8px 10px;border-bottom:1px solid var(--line);font-weight:500;overflow-wrap:anywhere}
+th:first-child{text-align:left;padding-left:0}
+td:last-child{font-weight:650;color:var(--link)}
+thead th{color:var(--sub);font-size:13px;font-weight:550;padding-top:0}
+tr:last-child td,tbody tr:last-child th{border-bottom:0}
+code{font:normal .91em var(--mono);overflow-wrap:anywhere}
+.foot{padding:2px 0 35px;color:var(--sub)}
+.foot p{font-size:14px;margin-top:11px}
+.links{gap:10px 18px}
+@media(max-width:850px){
+ :root{--grid:minmax(140px,1.4fr) minmax(114px,2fr) 79px 79px 67px}
+ section{padding:20px}
+ .num,.change{font-size:14px}
+ .callout{gap:24px}
+}
+@media(max-width:720px){
+ section{padding:18px 15px}
+ .head{display:none}
+ .row:not(.head){grid-template-columns:1fr 1fr auto;gap:7px 8px;padding:14px 0}
+ .operation{grid-row:1;grid-column:1/3}
+ .change{grid-column:3;grid-row:1}
+ .axis{grid-row:2;grid-column:1/-1;margin:4px 0}
+ .num{grid-row:3;text-align:left;white-space:normal}
+ .v2{grid-column:2/4;text-align:right}
+ .smalllabel{display:inline-block;color:var(--sub);font:13px "Segoe UI",sans-serif}
+ .callout{grid-template-columns:1fr;gap:18px}
+ .key{gap:9px 15px}
+ .intro{padding:24px 0 20px}
+ .intro p{font-size:15px}
+ .brand small{font-size:13px}
+ select{font-size:16px;min-height:44px}
+ th,td{font-size:13px}
+ nav{gap:9px}
+}
+@media print{body{background:var(--surface)}nav div a,footer a,details,select,label{display:none}section{break-inside:avoid}*{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header><nav aria-label="Results">
+  <div class="brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#2563eb"/><path d="M20 38c6-10 18-10 24-20" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/></svg> Wisp <small>0.3.1 / Windows x64</small></div>
+  <div><a href="#engine">Engine</a><a href="#idle">Idle usage</a><a href="#fast">Storage</a><a href="#data">Data</a></div>
+</nav></header>
+<main>
+<div class="intro">
+  <div class="meta">20 December 2026 &nbsp;·&nbsp; Windows 11 &nbsp;·&nbsp; WSL 2</div>
+  <h1>Engine shutdown fell from 4.73 s to 164 ms</h1>
+  <p>With a large Windows bind mount, standard Wisp 0.3.1 stopped the engine <strong>96.5% sooner</strong> at the median. Starting it again still took about 1.3 seconds.</p>
+</div>
+<section id="engine" aria-labelledby="engine-title">
+  <div class="split">
+    <h2 id="engine-title">Standard Wisp under directory load</h2>
+    <label>Six-second trials <select id="trial"><option value="all">Median of 3</option><option value="0">Run 1</option><option value="1">Run 2</option><option value="2">Run 3</option></select></label>
+  </div>
+  <p class="lede">Two Alpine services, five bind mounts and 20,480 shard directories. Each trial requested a Compose stop six seconds after startup finished. Lower times are better.</p>
+  <div class="key"><span>0.3.0</span><span>0.3.1</span>Elapsed time in milliseconds</div>
+  <div class="chart" id="standard-chart" role="group" aria-label="Standard Wisp timings" aria-live="polite"></div>
+  <p class="note">The first container list includes a warm engine restart. Its timing ranges overlap across versions. A small difference in three trials is inconclusive.</p>
+  <div class="callout">
+    <div><h3>After 110 seconds of watching files</h3>
+      <span class="important">Compose stopped in 550 ms</span>
+      <p class="note">The old agent ran out of file descriptors and missed 49 readings. Compose timed out during stop. The new agent kept enough descriptors free for engine connections.</p>
+    </div>
+    <table aria-label="One long trial per version"><thead><tr><th>One trial each</th><th>0.3.0</th><th>0.3.1</th></tr></thead>
+    <tbody>
+      <tr><th>Open descriptors</th><td>10,240</td><td>290</td></tr>
+      <tr><th>Failed accepts</th><td>1,179</td><td>0</td></tr>
+      <tr><th>Missed readings</th><td>49</td><td>0</td></tr>
+      <tr><th>Compose stop</th><td>25 s timeout</td><td>550 ms</td></tr>
+      <tr><th>Engine stop</th><td>Unreached</td><td>186 ms</td></tr>
+    </tbody></table>
+  </div>
+  <details><summary>Test scope and watch limits</summary>
+    <p>Each trial used an isolated 2 GiB engine. The two processes handled TERM promptly. Applications that take time to exit can still use their configured grace period.</p>
+    <p>The descriptor limit was 10,240. Version 0.3.1 pinned 262 directories. A Windows save produced a Linux file event in a normal source directory. Tools watching deep paths in very large trees may need polling.</p>
+    <p>Version 0.3.0 ran first. All short trials completed the timing sequence, but the old version failed the watch coverage check and its second run also logged a transport timeout. Run numbers identify the order within each version. The longer trial used a 25-second deadline for Compose stop.</p>
+  </details>
+</section>
+<section id="idle" aria-labelledby="idle-title">
+  <div class="split">
+    <h2 id="idle-title">An idle engine still uses memory</h2>
+    <label>0.3.1 readings <select id="reading"><option value="all">Median of 9</option><option value="0">Run 1</option><option value="1">Run 2</option><option value="2">Run 3</option></select></label>
+  </div>
+  <div class="callout" style="border-top:0;padding-top:4px;margin-top:8px">
+    <div><p id="usage" aria-live="polite"></p>
+      <p class="note">The total includes engine services and file cache. The working set excludes inactive file cache. These figures overlap.</p>
+      <p class="note">With VS Code Container Tools open, a list request every minute can keep the engine awake. In two profiles, hiding the sidebar allowed it to stay stopped. Plain pings stayed passive after a successful cached response.</p>
+    </div>
+    <table aria-label="Engine readings after restart"><thead><tr><th>Engine reading</th><th id="idle-count">9 samples</th></tr></thead><tbody id="memory"></tbody></table>
+  </div>
+</section>
+<section id="fast" aria-labelledby="fast-title">
+  <div class="split">
+    <h2 id="fast-title">Optional profile on persistent storage</h2>
+    <label>20 calls per profile <select id="stat"><option value="median">Median</option><option value="p95">95th percentile</option></select></label>
+  </div>
+  <p class="lede">The same 0.3.1 package on two new disks. The profile and build context moved to NVMe for the second run. All five medians remained above 100 ms.</p>
+  <div class="key"><span>USB</span><span>NVMe</span><span class="goal">100 ms target</span>Elapsed time in milliseconds</div>
+  <div class="chart" id="fast-chart" role="group" aria-label="Storage timings" aria-live="polite"></div>
+  <p class="note">All 200 timed calls succeeded. Only one finished below 100 ms, a USB network disconnect at 97.69 ms. Both profiles preserved a named volume across a clean restart.</p>
+  <details><summary>How to read the storage comparison</summary>
+    <p>Only cases with previous medians above 100 ms were selected. The two profiles used an internal bridge and a local Alpine image. Round zero was a warm-up. The median averages the middle two calls. The 95th percentile is the 19th sorted call.</p>
+    <p>USB ran first. Both profiles used the same Windows executables. Cache warmth, scheduling and other activity can change the times. This comparison measures different profile locations on one machine.</p>
+  </details>
+</section>
+</main>
+<footer id="data" class="foot">
+  <div class="links"><a href="README.md">Full report</a><a download href="standard.csv">Standard trials</a><a download href="idle.csv">Idle readings</a><a download href="storage.csv">Storage timings</a><a download href="https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi.sha256">MSI checksum</a></div>
+  <p>Wisp 0.3.1 at <code>7ce290b</code> · Unstable · Unsigned installer · Automatic updates disabled</p>
+  <noscript>Open the full report for the numeric tables if scripting is disabled.</noscript>
+</footer>
+<script>
+'use strict';
+const data={"standard":[[[4926.4976,511.6052,3204.3455,1250.2648],[2881.46,547.7655,5601.9258,1256.9021],[2879.5921,474.8688,4725.0625,1415.4864]],[[932.8979,450.0866,164.1453,1286.2596],[1001.9533,420.0233,172.9012,1297.4813],[889.7119,478.8421,151.7738,1430.1484]]],"idle":[[1,207032320,50880512,31584256,171241472,0.1551170700507493],[2,207290368,51138560,31592448,171241472,0.14379011141859416],[3,207290368,51138560,31600640,171241472,0.1482349989529591],[1,207400960,51277824,32145408,171229184,0.15933913245140358],[2,207654912,51531776,32169984,171229184,0.1515512762646809],[3,207654912,51531776,32186368,171229184,0.15052338359774875],[1,207929344,51834880,32489472,171237376,0.16228946602917113],[2,207929344,51834880,32489472,171237376,0.14083894631677168],[3,207929344,51834880,32489472,171237376,0.15780597213377467]],"fast":[[[268.5532,272.715,267.6136,277.3773,270.6276,268.5227,270.5904,287.5853,268.3005,279.6162,284.8926,278.054,275.0324,273.8918,277.7535,268.0393,271.7785,267.5732,272.9498,271.4219],[127.3217,130.1852,129.1721,127.2008,138.4035,148.7206,142.8023,131.2137,133.8056,125.3717,136.565,125.7468,125.4571,138.527,132.632,126.3387,123.4497,124.5882,131.2511,122.4123]],[[426.3919,407.9503,446.3295,426.5548,430.2614,393.5532,430.9726,414.6875,412.0504,417.3056,457.8802,430.5977,438.2327,425.7766,421.5635,416.2412,399.0857,427.3174,447.625,430.301],[316.3339,273.9934,252.3763,283.5805,279.4666,285.0216,285.2674,248.7561,271.4055,269.246,298.3624,321.488,301.0888,269.2759,248.5227,286.0746,251.1597,264.6683,281.0935,285.1825]],[[162.4096,147.1067,133.2844,116.1308,138.4775,143.86,135.7897,128.5544,137.1091,154.2111,135.1004,118.3319,133.935,117.3172,161.1491,97.6947,130.58,147.8653,126.2763,105.5635],[120.3463,116.2923,162.8303,106.6968,122.8841,132.405,108.7525,132.414,152.7147,111.7467,134.4932,128.9295,123.128,100.374,128.3708,157.0709,125.0614,126.2295,120.597,103.3535]],[[1133.4971,1074.8711,1044.6853,1044.6594,1052.6341,1078.2772,1046.422,1060.5504,1068.7815,1079.5046,1057.6271,1065.7188,1077.6894,1097.5999,1068.1644,1082.8922,1068.6923,1055.3699,1056.8316,1113.7619],[421.5445,443.2384,399.0175,429.426,447.7752,429.5089,506.0564,425.9663,396.6173,457.7832,438.3857,450.4874,431.4471,443.2258,445.7063,433.922,421.8453,435.6939,428.99,435.1673]],[[1654.2723,1655.4219,1634.0786,1593.0837,1555.0814,1588.7379,2504.371,1580.9691,1645.8309,1563.1024,1700.7488,1622.4496,1544.405,1589.1052,1553.7267,1606.0152,1591.9274,1603.1624,1625.3348,1615.5684],[949.1279,885.5682,951.0007,822.2761,858.3572,886.0768,936.1797,942.1526,882.7493,919.3748,902.5589,836.44,952.7366,851.4789,861.7442,907.3121,866.5289,933.2603,913.8734,957.0997]]]};
+const el=id=>document.getElementById(id);
+const fmt=(n,d=2)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const median=values=>{
+ const sorted=values.slice().sort((a,b)=>a-b), mid=Math.floor(sorted.length/2);
+ return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
+};
+function chart(id,names,rows,keys,limit){
+ const head=['Operation','<div class="scale"><span>0</span><span>'+fmt(limit/2,0)+'</span><span>'+fmt(limit,0)+' ms</span></div>',keys[0],keys[1],'Change'];
+ const lines=['<div class="row head" aria-hidden="true">'+head.map((h,i)=>'<div'+(i>=2?' style="text-align:right"':'')+'>'+h+'</div>').join('')+'</div>'];
+ rows.forEach(([a,b],i)=>{
+    const pct=(b/a-1)*100, title=names[i];
+    const change=(pct>0?'+':pct<0?'−':'')+fmt(Math.abs(pct),1)+'%';
+    const track=[a,b].map(n=>'<div class="rail"><i style="width:'+n/limit*100+'%"></i></div>').join('');
+    const values=[a,b].map((n,j)=>'<div class="num v'+(j+1)+'"><span class="smalllabel" aria-hidden="true">'+keys[j]+' </span>'+fmt(n)+'</div>').join('');
+    const label=title+', '+keys[0]+' '+fmt(a)+' milliseconds, '+keys[1]+' '+fmt(b)+' milliseconds, change '+change;
+    lines.push('<div class="row" role="group" aria-label="'+label+'"><div class="operation">'+title+'</div><div class="axis'+(id==='fast-chart'?' target':'')+'" aria-hidden="true">'+track+'</div>'+values+'<div class="change '+(pct<0?'down':'up')+'">'+change+'</div></div>');
+ });
+ el(id).innerHTML=lines.join('');
+}
+function standard(){
+ const pick=el('trial').value;
+ const names=['Engine stop','Compose up','Compose stop','First docker ps -aq'];
+ const rows=[2,0,1,3].map(i=>data.standard.map(v=>pick==='all'?median(v.map(t=>t[i])):v[+pick][i]));
+ chart('standard-chart',names,rows,['0.3.0','0.3.1'],6000);
+}
+function idle(){
+ const n=el('reading').value;
+ const view=n==='all'?data.idle:data.idle.slice(+n*3,+n*3+3);
+ const value=i=>median(view.map(v=>v[i]))/(i===5?1:1048576);
+ const memory=['Total memory','Working set','Anonymous memory','File-backed memory','CPU, one core'];
+ el('idle-count').textContent='Median of '+view.length;
+ el('memory').innerHTML=memory.map((name,i)=>'<tr><th>'+name+'</th><td>'+fmt(value(i+1),i===4?3:2)+(i===4?'%':' MiB')+'</td></tr>').join('');
+ el('usage').innerHTML='No running containers after restart<span class="important">'+fmt(value(2))+' MiB working set</span>';
+}
+function fast(){
+ const names=['Run without network','Run on bridge','Disconnect bridge','Build without network','Build on bridge'];
+ const s=el('stat').value;
+ const rows=data.fast.map(pair=>pair.map(series=>s==='median'?median(series):series.slice().sort((a,b)=>a-b)[18]));
+ chart('fast-chart',names,rows,['USB','NVMe'],1800);
+}
+for(const [id,render] of [['trial',standard],['reading',idle],['stat',fast]]){
+ el(id).addEventListener('change',render);
+ render();
+}
+</script>
+</body>
+</html>

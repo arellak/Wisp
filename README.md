@@ -9,16 +9,18 @@
 [![License](https://img.shields.io/github/license/arellak/Wisp?label=License)](LICENSE)
 
 > [!WARNING]
-> **Work in progress (WIP). Use Wisp at your own discretion and risk.**
-> Wisp has no stable release yet. Development builds may break, change settings or cause data loss. Use a disposable test environment and keep production workloads elsewhere.
+> **Wisp v0.3.1 is still unstable.**
+> Development builds may break, change settings or cause data loss. Use a disposable test environment and keep production workloads elsewhere.
 >
-> Back up important data before testing. Migration can [skip data stored in anonymous volumes](https://github.com/arellak/Wisp/issues/170). Keep the original engine and its data until you have verified the copy and tested a restore.
+> Back up important data before testing. Keep your original engine and its data until you have verified the copy and tested a restore.
 
 Wisp is an independent, open-source alternative to Docker Desktop for Windows x64, written in Rust. It runs the Moby engine in a dedicated WSL 2 distribution. A small tray daemon starts the engine on demand and can stop it when idle. Use the Docker CLI, Compose or Wisp’s desktop app to manage containers.
 
 **Project status** · [Website](https://wisp-stack.org/) · [Roadmap](https://github.com/arellak/Wisp/issues/1) · [Known issues](https://github.com/arellak/Wisp/issues) · [Releases](https://github.com/arellak/Wisp/releases) · [Security policy](SECURITY.md) · [License](#license)
 
-The [release security review](https://github.com/arellak/Wisp/issues/77) is still open. The installation guide describes the planned release process. Until a release is published, see [Development](#development) for source builds.
+**[Download Wisp v0.3.1 for Windows x64](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi)** · [SHA-256](https://github.com/arellak/Wisp/releases/download/v0.3.1/Wisp-0.3.1-x64.msi.sha256) · [Release notes](https://github.com/arellak/Wisp/releases/tag/v0.3.1) · [Installation and verification](docs/install.md#download-and-verify)
+
+This installer is **unsigned** and requires manual updates. The [release security review](https://github.com/arellak/Wisp/issues/77) is still open. The Start menu opens standard Wisp. The [experimental performance profile](docs/fast.md#start-the-installed-profile) is optional and has separate storage.
 
 ## User guide
 
@@ -30,9 +32,21 @@ The [release security review](https://github.com/arellak/Wisp/issues/77) is stil
 - [Troubleshooting](docs/guide/troubleshooting.md): every `wisp doctor` check and the diagnostics bundle
 - [Configuration reference](docs/config.md)
 
+## Wisp 0.3.1 benchmarks
+
+With two Compose services and five Windows bind mounts, median engine stop time dropped from **4.73 s to 164 ms**. The first `docker ps -aq` after shutdown still took about **1.3 s**. These are three trials per version on one Windows 11 PC with WSL 2 on 20 December 2026. All three 0.3.0 runs completed the timings but failed the subsequent watch checks.
+
+[![Standard Wisp, three trials per version. Engine stop went from 4725.06 to 164.15 ms (96.5% shorter). Compose up went from 2881.46 to 932.90 ms (67.6% shorter). Compose stop went from 511.61 to 450.09 ms (12.0% shorter). First docker ps -aq went from 1256.90 to 1297.48 ms (3.2% longer).](website/benchmark-v0.3.1.svg)](docs/benchmarks/2026-12-20/README.md)
+
+In a separate 110-second trial per version, 0.3.0 ran out of file descriptors and Compose stop timed out at 25 s. Wisp 0.3.1 stopped both services in **550 ms**. After restart in the shorter trials, the idle Linux engine used **198.04 MiB** including cache, or **49.14 MiB** excluding inactive file cache. Median CPU use was **0.152% of one core**.
+
+The optional profile also ran five operations on persistent USB and NVMe storage. All five medians remained above 100 ms on both drives. The storage comparison used the same 0.3.1 package throughout.
+
+[Method and raw data](docs/benchmarks/2026-12-20/README.md) · [Interactive results to open locally](docs/benchmarks/2026-12-20/index.html) · [Benchmark history](docs/benchmarks.md)
+
 ## Wisp vs Docker Desktop
 
-These are medians of three runs on one Windows 11 PC on 12 December 2026. Host memory excludes the WSL VM. At idle, Wisp had stopped its engine and Docker Desktop was still running its engine. The two products used different engine versions.
+This earlier comparison predates 0.3.1. These are medians of three runs on one Windows 11 PC on 12 December 2026. Host memory excludes the WSL VM. At idle, Wisp had stopped its engine and Docker Desktop was still running its engine. The two products used different engine versions.
 
 [![Windows benchmarks for Wisp and Docker Desktop 4.26.1. Idle host memory was 6.5 MiB vs 235.7 MiB (97.2% less). Compose host memory was 13.8 MiB vs 260 MiB (94.7% less). Building a large image took 95.2 s vs 103 s (7.6% less time).](website/benchmark-comparison.svg)](website/benchmark-comparison.svg)
 
@@ -47,7 +61,7 @@ These are medians of three runs on one Windows 11 PC on 12 December 2026. Host m
 | GUI open / closed | ≤ 60 MB / 0 MB |
 | Warm / cold start to the first `docker ps` | ≤ 3 s / ≤ 6 s ([amended](docs/adr/009-resource-budget.md#amendment-2026-12-12-start-targets) from 1.5 s / 4 s) |
 
-On the [benchmark machine](docs/benchmarks.md), the idle daemon used 6.5 MiB with the engine stopped. The median was [2.80 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.33 s for a cold start](https://github.com/arellak/Wisp/issues/168), within the amended targets; the original 1.5 s and 4 s were not reached. Results depend on the machine and other WSL workloads.
+In the [earlier measurements](docs/benchmarks.md#results-against-the-adr-009-budgets), the idle daemon used 6.5 MiB with the engine stopped. The median was [2.80 s for a warm start](https://github.com/arellak/Wisp/issues/158) and [5.33 s for a cold start](https://github.com/arellak/Wisp/issues/168), within the amended targets; the original 1.5 s and 4 s were not reached. Results depend on the machine and other WSL workloads.
 
 ## Architecture
 
@@ -86,7 +100,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/README.
 
 The [experimental WSL profile](docs/fast.md) keeps a Windows client running between commands and uses its own distro, data and endpoints. Its built-in Linux agent runs short isolated tasks offline by default. A task can opt into [one private TCP service](docs/fast.md#one-private-tcp-peer). The [persistent Fast disk](docs/fast.md#persistent-fast-disk) is an optional x64 setup. The [installer with Fast](docs/fast.md#start-the-installed-profile) keeps the standard Wisp shortcut. Start Fast from PowerShell.
 
-The [latest comparison](docs/benchmarks/2026-12-16-fast/README.md) measures networking, complete container lifecycles and uncached builds on two persistent Fast versions. Open the [interactive timings](docs/benchmarks/2026-12-16-fast/index.html) locally to explore all 144 workloads. See the [three-version comparison](docs/benchmarks/2026-12-15-three-way/README.md) for stock Wisp and the older Wisp shim, and the [recovery checks](docs/benchmarks/2026-12-15-recheck/README.md) for persistence.
+The [16 December comparison](docs/benchmarks/2026-12-16-fast/README.md) measures networking, complete container lifecycles and uncached builds on two persistent Fast versions. Open the [interactive timings](docs/benchmarks/2026-12-16-fast/index.html) locally to explore all 144 workloads. See the [three-version comparison](docs/benchmarks/2026-12-15-three-way/README.md) for stock Wisp and the older Wisp shim, and the [recovery checks](docs/benchmarks/2026-12-15-recheck/README.md) for persistence.
 
 Prerequisites:
 

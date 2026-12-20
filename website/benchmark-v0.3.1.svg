@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000"
+     role="img" aria-labelledby="title description" font-family="Inter, Arial, sans-serif" fill="#f5f7fb">
+  <title id="title">Wisp 0.3.0 and 0.3.1 under Windows bind mount load</title>
+  <desc id="description">Median elapsed milliseconds for three trials per version on 20 December 2026.
+    Engine stop went from 4725.06 to 164.15 ms.
+    Compose up went from 2881.46 to 932.90 ms.
+    Compose stop went from 511.61 to 450.09 ms.
+    First docker ps -aq went from 1256.90 to 1297.48 ms.</desc>
+  <rect width="1600" height="1000" fill="#0c0f15"/>
+  <text x="76" y="80" font-size="52" font-weight="750">Wisp under bind mount load</text>
+  <text x="78" y="128" font-size="25" fill="#acb6c6">Windows 11 · WSL 2 · Median time in milliseconds · Lower is better</text>
+  <g font-size="26" font-weight="600">
+    <rect x="1045" y="62" width="30" height="23" fill="#949fb2"/>
+    <text x="1088" y="84">Wisp 0.3.0</text>
+    <rect x="1300" y="62" width="30" height="23" fill="#70a7ff"/>
+    <text x="1343" y="84">Wisp 0.3.1</text>
+  </g>
+  <path d="M76 164H1524 M76 856H1524" stroke="#394352" stroke-width="2"/>
+  <g fill="#acb6c6" font-size="21" text-anchor="middle">
+    <text x="386" y="208">0</text>
+    <text x="584" y="208">1000</text>
+    <text x="782" y="208">2000</text>
+    <text x="980" y="208">3000</text>
+    <text x="1178" y="208">4000</text>
+    <text x="1376" y="208">5000</text>
+  </g>
+  <path d="M386 229V822" stroke="#69778a" stroke-width="2"/>
+  <path d="M584 229V822 M782 229V822 M980 229V822 M1178 229V822 M1376 229V822" stroke="#2b3441" stroke-width="2"/>
+  <path d="M76 373H1524 M76 526H1524 M76 679H1524" stroke="#252d39"/>
+  <g transform="translate(0 241)">
+    <text x="76" y="45" font-size="30" font-weight="700">Engine stop</text>
+    <text x="77" y="84" font-size="25" fill="#83b5ff">96.5% shorter</text>
+    <rect x="386" y="4" width="935.56" height="40" fill="#949fb2"/>
+    <text x="1336.56" y="33" font-size="26" font-weight="500">4725.06 ms</text>
+    <rect x="386" y="58" width="32.50" height="40" fill="#70a7ff"/>
+    <text x="433.50" y="87" font-size="26" font-weight="700">164.15 ms</text>
+  </g>
+  <g transform="translate(0 394)">
+    <text x="76" y="45" font-size="30" font-weight="700">Compose up</text>
+    <text x="77" y="84" font-size="25" fill="#83b5ff">67.6% shorter</text>
+    <rect x="386" y="4" width="570.53" height="40" fill="#949fb2"/>
+    <text x="971.53" y="33" font-size="26" font-weight="500">2881.46 ms</text>
+    <rect x="386" y="58" width="184.71" height="40" fill="#70a7ff"/>
+    <text x="585.71" y="87" font-size="26" font-weight="700">932.90 ms</text>
+  </g>
+  <g transform="translate(0 547)">
+    <text x="76" y="45" font-size="30" font-weight="700">Compose stop</text>
+    <text x="77" y="84" font-size="25" fill="#83b5ff">12.0% shorter</text>
+    <rect x="386" y="4" width="101.30" height="40" fill="#949fb2"/>
+    <text x="502.30" y="33" font-size="26" font-weight="500">511.61 ms</text>
+    <rect x="386" y="58" width="89.12" height="40" fill="#70a7ff"/>
+    <text x="490.12" y="87" font-size="26" font-weight="700">450.09 ms</text>
+  </g>
+  <g transform="translate(0 700)">
+    <text x="76" y="45" font-size="30" font-weight="700">First docker ps -aq</text>
+    <text x="77" y="84" font-size="25" fill="#ffcb71">3.2% longer</text>
+    <rect x="386" y="4" width="248.87" height="40" fill="#949fb2"/>
+    <text x="649.87" y="33" font-size="26" font-weight="500">1256.90 ms</text>
+    <rect x="386" y="58" width="256.90" height="40" fill="#70a7ff"/>
+    <text x="657.90" y="87" font-size="26" font-weight="700">1297.48 ms</text>
+  </g>
+  <g font-size="23" fill="#acb6c6">
+    <text x="76" y="902">20 Dec 2026 · Standard engine · Two services · Five bind mounts · Three trials per version on one PC</text>
+    <text x="76" y="940">Compose stop started after six seconds. The first docker ps -aq includes restarting the engine.</text>
+    <text x="76" y="977">Wisp 0.3.0 returned timings but failed post-run checks. Full results at wisp-stack.org/benchmarks.html</text>
+  </g>
+</svg>

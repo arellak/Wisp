@@ -2,18 +2,18 @@
 
 > Wisp by arellak is an independent, open-source Docker Desktop alternative for Windows x64. It runs Linux containers on demand with Moby in a dedicated WSL 2 distribution. It includes a native Windows app, a tray daemon, the Docker CLI, Compose and Buildx.
 
-Wisp is in development. Check GitHub Releases for current installer availability. Use a disposable test environment and back up data before trying migration. Wisp requires Windows 10 22H2 or Windows 11, hardware virtualization and WSL 2.0.0 or later.
+Wisp v0.3.1 is still unstable. The Windows x64 MSI is unsigned and automatic updates are disabled. Use a disposable test environment and back up data before installation or migration. Wisp requires Windows 10 22H2 or Windows 11, hardware virtualization and WSL 2.0.0 or later.
 
-The homepage dashboard is simulated. For memory and startup figures, cite the dated benchmarks with the engine state and measurement scope. The 6.5 MiB figure is the Windows tray daemon with the engine stopped.
+The homepage dashboard is simulated. For memory and startup figures, cite the dated benchmarks with the engine state and measurement scope. On 20 December 2026, standard Wisp 0.3.1 stopped the engine in 164 ms versus 4.73 s on 0.3.0 with five Windows bind mounts (medians of three trials per version). The first docker ps -aq after shutdown still took about 1.3 s. The idle 0.3.1 Linux engine shortly after restart used 198.04 MiB including cache and 49.14 MiB excluding inactive file cache. The older 6.5 MiB figure is the Windows tray daemon with the engine stopped. The Docker Desktop comparison is from 12 December 2026 and predates 0.3.1.
 
 ## Wisp on Windows
 
 - [Project overview](https://wisp-stack.org/): Features, development status and frequently asked questions.
-- [Windows downloads](https://wisp-stack.org/downloads.html): Latest published Windows x64 MSI when available, installation guidance and optional project support.
-- [User guide](https://wisp-stack.org/docs.html): Source build, configuration, commands, troubleshooting and removal.
+- [Windows downloads](https://wisp-stack.org/downloads.html): Windows x64 MSI, instability warning, SHA-256 checksum, release notes and setup.
+- [User guide](https://wisp-stack.org/docs.html): Installation, source build, configuration, commands, troubleshooting and removal.
 - [First container](https://wisp-stack.org/docker-without-desktop.html): Try the wisp context without changing your default.
 - [Wisp vs Docker Desktop](https://wisp-stack.org/wisp-vs-docker-desktop.html): Compatibility, trade-offs and side-by-side use.
-- [Benchmarks](https://wisp-stack.org/benchmarks.html): Memory, warm and cold startup times, hardware and limitations.
+- [Benchmarks](https://wisp-stack.org/benchmarks.html): Compose and engine shutdown, restarts, idle memory, persistent storage, older tests and limitations.
 - [Compose and Buildx](https://wisp-stack.org/compose-and-buildx.html): Example project and local image build.
 - [Migration checklist](https://wisp-stack.org/migrate-from-docker-desktop.html): Preparing, copying and verifying data before switching contexts.
 
@@ -22,6 +22,8 @@ The homepage dashboard is simulated. For memory and startup figures, cite the da
 - [Impressum](https://wisp-stack.org/impressum.html): Site operator and contact details.
 - [Privacy](https://wisp-stack.org/privacy.html): Hosting, release checks, browser storage and desktop reporting.
 - [Source repository](https://github.com/arellak/Wisp): Project status, source code and release information.
+- [Wisp v0.3.1](https://github.com/arellak/Wisp/releases/tag/v0.3.1) includes the installer, checksum and software inventory.
+- [20 December measurements](https://github.com/arellak/Wisp/tree/main/docs/benchmarks/2026-12-20) include standard version comparisons and optional profile USB and NVMe data from the same package.
 - [Benchmark methodology](https://raw.githubusercontent.com/arellak/Wisp/main/docs/benchmarks.md): Test procedure and original results.
 - [Configuration](https://raw.githubusercontent.com/arellak/Wisp/main/docs/config.md): Settings, limits and defaults.
 - [License](https://github.com/arellak/Wisp/blob/main/LICENSE): GNU GPL version 3 or later.

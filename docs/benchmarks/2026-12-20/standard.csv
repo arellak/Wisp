@@ -1,0 +1,9 @@
+wisp_version,trial,requested_hold_s,observed_hold_s,compose_up_ms,compose_stop_ms,engine_stop_ms,first_docker_ps_after_stop_ms,compose_stop_timed_out_at_25s,vsock_accept_errors_emfile,missing_stats_during_watch,test_passed
+0.3.0,1,6,6.001748,4926.4976,511.6052,3204.3455,1250.2648,false,0,,false
+0.3.0,2,6,6.002452,2881.4600,547.7655,5601.9258,1256.9021,false,0,,false
+0.3.0,3,6,6.006478,2879.5921,474.8688,4725.0625,1415.4864,false,0,,false
+0.3.0,1,110,110.004818,2917.6501,,,,true,1179,49,false
+0.3.1,1,6,6.009035,932.8979,450.0866,164.1453,1286.2596,false,0,0,true
+0.3.1,2,6,6.001780,1001.9533,420.0233,172.9012,1297.4813,false,0,0,true
+0.3.1,3,6,6.004551,889.7119,478.8421,151.7738,1430.1484,false,0,0,true
+0.3.1,1,110,110.006513,935.9825,549.5665,186.2786,1222.5159,false,0,0,true
