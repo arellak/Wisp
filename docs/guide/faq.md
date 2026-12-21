@@ -44,7 +44,9 @@ To start the engine yourself, run `wisp start` or use *Start* in the app or *Sta
 
 ### Why does opening my IDE start the engine?
 
-An IDE may ask for more than a health check. For example, the VS Code Containers view can refresh the container list (`/containers/json`), and IntelliJ can query `/version` when connecting. These requests need a live engine. Repeated list requests also reset the idle timer. See the [IDE checks](../research/ide-polling.md) for the versions tested.
+An editor can ask for live Docker data even when no container is running. Run `wisp status` to see which request started the engine. A container list (`/containers/json`) or a version query (`/version`) needs a live engine. Once Wisp has cached a successful ping, a plain `/_ping` check can leave it stopped.
+
+If you use VS Code, try hiding the Containers sidebar while you work. In the [Container Tools 2.5.3 check](../research/ide-polling.md), an open view requested a fresh list after one minute. That refresh interval is shorter than Wisp's default five-minute idle timeout. No further list request woke Wisp during the 88 seconds after the sidebar was hidden.
 
 If you want the engine to stay stopped, disconnect the IDE's Docker connection or disable the extension for that workspace. To prevent **all** clients from starting the engine, run `wisp config set engine.lazy_start false`. Use `wisp config set engine.lazy_start true` to restore the default.
 

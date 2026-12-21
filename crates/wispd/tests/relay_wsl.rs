@@ -6,6 +6,8 @@
 
 #[path = "relay_wsl/console.rs"]
 mod console;
+#[path = "support/daemon.rs"]
+mod daemon;
 #[path = "../../../tests/integration/run.rs"]
 mod integration_run;
 #[path = "relay_wsl/network_checks.rs"]
@@ -22,10 +24,11 @@ mod watch_pressure;
 use std::{
     io,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
+use daemon::{TestDaemon, cli_dist, wait_with_input};
 use network_checks::{NetworkCheck, network_checks, network_result, run_network_checks};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -68,102 +71,10 @@ fn only_the_offline_alias_fixture_pins_the_gateway() {
     }
 }
 
-struct Guard {
-    child: Child,
-    job: Option<KillOnCloseJob>,
-    distro: String,
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        drop(self.job.take());
-        let _ = self.child.wait();
-        let result = cleanup_distro(
-            || {
-                let listed = Command::new("wsl.exe")
-                    .args(["--list", "--quiet"])
-                    .env("WSL_UTF8", "1")
-                    .output()?;
-                if !listed.status.success() {
-                    return Err(std::io::Error::other(format!(
-                        "WSL listing failed ({})",
-                        listed.status,
-                    )));
-                }
-                let names = wisp_platform::wsl::decode_output(&listed.stdout);
-                Ok(wisp_platform::wsl::parse_distro_list(&names).contains(&self.distro))
-            },
-            || {
-                let status = Command::new("wsl.exe")
-                    .args(["--unregister", &self.distro])
-                    .stdout(Stdio::null())
-                    .status()?;
-                if !status.success() {
-                    return Err(std::io::Error::other(format!(
-                        "WSL unregister failed ({status})",
-                    )));
-                }
-                Ok(())
-            },
-        );
-        if let Err(error) = result {
-            eprintln!(
-                "warning: check for leftover distro {} ({error})",
-                self.distro,
-            );
-        }
-    }
-}
-
-fn cleanup_distro(
-    mut registered: impl FnMut() -> std::io::Result<bool>,
-    unregister: impl FnOnce() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    if registered()? {
-        unregister()?;
-        if registered()? {
-            return Err(std::io::Error::other("still registered after cleanup"));
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn cleanup_checks_registration_and_reports_failures() {
-    let fail = || std::io::Error::other("simulated WSL error");
-    cleanup_distro(|| Ok(false), || panic!("already gone")).unwrap();
-    assert!(cleanup_distro(|| Err(fail()), || panic!("listing failed")).is_err());
-    assert!(cleanup_distro(|| Ok(true), || Err(fail())).is_err());
-    assert!(cleanup_distro(|| Ok(true), || Ok(())).is_err());
-    let mut states = [true, false].into_iter();
-    cleanup_distro(|| Ok(states.next().unwrap()), || Ok(())).unwrap();
-    assert_eq!(states.len(), 0);
-}
-
 struct Docker {
     exe: PathBuf,
     host: String,
     config: tempfile::TempDir,
-}
-
-fn cli_dist(cpu: &str, override_dir: Option<PathBuf>) -> PathBuf {
-    override_dir.unwrap_or_else(|| {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
-        match cpu {
-            "aarch64" => base.join("arm64"),
-            "x86_64" => base,
-            _ => panic!("unsupported host architecture {cpu}"),
-        }
-    })
-}
-
-#[test]
-fn standalone_cli_matches_the_native_bundle_and_respects_overrides() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
-    assert_eq!(cli_dist("aarch64", None), base.join("arm64"));
-    assert_eq!(cli_dist("x86_64", None), base);
-    let custom = PathBuf::from("staging/arm64");
-    assert_eq!(cli_dist("aarch64", Some(custom.clone())), custom);
 }
 
 impl Docker {
@@ -228,43 +139,6 @@ impl Docker {
 
 fn wait(command: Command, limit: Duration) -> Output {
     wait_with_input(command, None, limit).unwrap()
-}
-
-fn wait_with_input(
-    command: Command,
-    input: Option<&[u8]>,
-    limit: Duration,
-) -> std::io::Result<Output> {
-    let (mut child, job) = KillOnCloseJob::spawn(command)?;
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        // A client can fill stdout before it has consumed all of stdin.
-        let writer = input.map(|bytes| {
-            use std::io::Write;
-            let mut stdin = child.stdin.take().unwrap();
-            scope.spawn(move || stdin.write_all(bytes))
-        });
-        scope.spawn(move || {
-            let _ = done.send(child.wait_with_output());
-        });
-        let result = finished.recv_timeout(limit);
-        // Close before joining the reader. A plugin can outlive docker.exe and
-        // hold its output pipes open, even when the direct child has exited.
-        drop(job);
-        match result {
-            Ok(output) => {
-                if let Some(writer) = writer {
-                    writer.join().unwrap()?;
-                }
-                output
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("a docker command did not finish within {limit:?}"),
-            )),
-            Err(_) => Err(std::io::Error::other("docker output reader stopped")),
-        }
-    })
 }
 
 #[test]
@@ -1131,7 +1005,7 @@ async fn relay_scenario(fixture: Fixture) {
             "select one relay scenario",
         );
     }
-    let tarball = if !fast && (login || reset || rootfs.is_some()) {
+    let tarball = if !fast && daemon::use_private_network(rootfs.is_some(), login || reset) {
         assert!(!(login && reset), "select one lifecycle test at a time");
         assert!(std::env::var_os("WISP_TEST_PORT_MATRIX").is_none());
         assert!(std::env::var_os("WISP_TEST_HOST_HTTP_PORT").is_none());
@@ -1186,11 +1060,6 @@ async fn relay_scenario(fixture: Fixture) {
     };
     let endpoint = Endpoint::named(&name).unwrap();
     let test_distro = wisp_platform::wsl::DistroName::new(&distro).unwrap();
-    assert!(
-        !wisp_platform::wsl::cli::is_registered(&test_distro)
-            .await
-            .unwrap(),
-    );
     let executable = bin.map_or_else(
         || PathBuf::from(env!("CARGO_BIN_EXE_wispd")),
         |bin| bin.join("wispd.exe"),
@@ -1203,19 +1072,13 @@ async fn relay_scenario(fixture: Fixture) {
         .env_remove("WISP_AUTOSTART_NAME")
         .env_remove("WISP_FAST_EGRESS")
         .env("WISP_HOME", home.path())
-        .env("WISP_DISTRO", &distro)
         .env("WISP_DISTRO_BUNDLE", &tarball)
         .env("WISP_DOCKER_PIPE", &pipe)
         .env("WISP_LOG", "info,wisp_agent=warn")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    let (child, job) = KillOnCloseJob::spawn(daemon).unwrap();
-    let guard = Guard {
-        child,
-        job: Some(job),
-        distro,
-    };
+    let guard = TestDaemon::start(daemon, distro).await;
     let client = connect(&endpoint).await;
 
     let mut probe = follow_until_ready(&pipe).await;
@@ -1244,7 +1107,7 @@ async fn relay_scenario(fixture: Fixture) {
         let containers = tokio::task::block_in_place(|| docker.run(&["ps", "--quiet"]));
         assert!(containers.trim().is_empty(), "{containers}");
         assert_eq!(client.get_state().await.unwrap(), EngineState::Running);
-        client.shutdown().await.unwrap();
+        guard.shutdown(&client).await;
         return;
     }
     let started = Instant::now();
@@ -1321,7 +1184,7 @@ async fn relay_scenario(fixture: Fixture) {
             })
             .await;
         }
-        client.shutdown().await.unwrap();
+        guard.shutdown(&client).await;
         if runtime_only {
             integration_run::complete();
         }
@@ -1353,7 +1216,7 @@ async fn relay_scenario(fixture: Fixture) {
         check_reset(&client, &docker, &guard.distro).await;
     }
     if reset || (!integration && !checks.is_empty()) {
-        client.shutdown().await.unwrap();
+        guard.shutdown(&client).await;
         return;
     }
     let docker_ref = &docker;
@@ -1368,7 +1231,7 @@ async fn relay_scenario(fixture: Fixture) {
         })
         .await;
         tokio::task::block_in_place(|| check_wsl_bridge(&tarball, home.path(), &pipe));
-        client.shutdown().await.unwrap();
+        guard.shutdown(&client).await;
         integration_run::complete();
         return;
     }
@@ -1405,5 +1268,5 @@ async fn relay_scenario(fixture: Fixture) {
         eprintln!("[{transport:?}] GET /_ping keep-alive p50 through the relay: {p50:?}");
     }
     tokio::task::block_in_place(|| docker_ref.run(&["rmi", BIG_IMAGE]));
-    client.shutdown().await.unwrap();
+    guard.shutdown(&client).await;
 }
